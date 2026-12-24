@@ -18,7 +18,7 @@ from ..security import totp
 from ..security.crypto import box, hash_password, new_token, sha256_hex, verify_password
 from ..services import authflow
 from ..services.audit import audit
-from .deps import ROLE_LABELS, ROLES, SESSION_COOKIE, Principal, admin_session, client_ip, cookie_secure, login_limiter, need
+from .deps import ROLE_LABELS, ROLES, SESSION_COOKIE, Principal, admin_session, client_ip, cookie_secure, in_networks, login_limiter, need, network_ip
 
 router = APIRouter(prefix="/api/v1", tags=["auth"])
 
@@ -51,6 +51,10 @@ async def _pending_session(request: Request, session: AsyncSession) -> tuple[Adm
 async def login(body: LoginIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
     ip = client_ip(request)
     await login_limiter.check(session, ip)
+    if not in_networks(network_ip(request), settings().admin_networks):   # до проверки пароля: извне его здесь не подобрать
+        audit(session, "admin.login", actor=body.login.strip().lower(), ip=ip, result="fail", severity="warning", reason="network")
+        await session.commit()
+        raise HTTPException(403, {"code": "network", "message": "Панель управления недоступна из вашей сети"})
     user, reason = await authflow.primary(session, body.login, body.password)
     if reason or user is None or not user.admin_role:
         audit(session, "admin.login", actor=body.login.strip().lower(), ip=ip, result="fail", severity="warning",
@@ -155,6 +159,8 @@ async def session_push(session: AsyncSession, row: AdminSession, user: User, ip:
     devices = (await session.scalars(select(Device).where(Device.user_id == user.id, Device.status == "active"))).all()
     if not devices:
         raise HTTPException(400, {"code": "no_factor", "message": "Нет привязанных устройств"})
+    if await authflow.push_flooded(session, user):
+        raise HTTPException(429, {"code": "push_limited", "message": authflow.REASONS["push_limited"]})
     req = AuthRequest(login=user.login, channel=channel, client_name=title, source_ip=ip, resource_name=title, status="pending",
                       session_ref=row.id)
     await authflow.start_push(session, user, req, devices)

@@ -1,6 +1,6 @@
 """Каталог LDAP / Active Directory: проверка пароля bind'ом, поиск пользователя, группы с вложенностью, пошаговая диагностика.
 
-* ldap3 блокирующий — каждая операция целиком выполняется в asyncio.to_thread. Настройки каталога снимаются в потоке событийного
+* ldap3 блокирующий — каждая операция целиком выполняется в потоке _executor. Настройки каталога снимаются в потоке событийного
   цикла (_snapshot): объект SQLAlchemy в рабочий поток не передаётся.
 * Несколько контроллеров — ldap3 ServerPool(FIRST, exhaust=60): недоступный контроллер пропускается 60 с. Пул хранится на каталог.
 * TLS: ldaps или starttls; при verify_tls сертификат проверяется (CERT_REQUIRED) по ca_cert, а без него — по системному набору CA,
@@ -20,6 +20,7 @@ import ssl
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from ldap3 import (
@@ -43,6 +44,8 @@ log = logging.getLogger(__name__)
 # ldap3 по умолчанию ждёт 10 с между проходами пула; у нас проход один (active=1), пауза только задерживала бы ответ «недоступен»
 set_config_parameter("POOLING_LOOP_TIMEOUT", 0)
 
+# свои потоки: общий пул to_thread на сервере с 2 ядрами — 6 потоков, и молчащий контроллер остановил бы все входы, в том числе локальные
+_executor = ThreadPoolExecutor(32, thread_name_prefix="ldap")
 LDAP_MATCHING_RULE_IN_CHAIN = "1.2.840.113556.1.4.1941"
 MAX_GROUP_DEPTH = 10
 POOL_EXHAUST_SECONDS = 60
@@ -642,7 +645,7 @@ async def authenticate(directory, login: str, password: str) -> DirectoryUser:
         raise LdapError("invalid_credentials", "пустой пароль")
     parse_login(login)
     cfg = _snapshot(directory)
-    return await asyncio.to_thread(_authenticate, cfg, login, password)
+    return await asyncio.get_running_loop().run_in_executor(_executor, _authenticate, cfg, login, password)
 
 
 async def lookup(directory, login: str, check: bool = False) -> DirectoryUser | None:
@@ -653,11 +656,11 @@ async def lookup(directory, login: str, check: bool = False) -> DirectoryUser | 
     except LdapError:
         return None
     cfg = _snapshot(directory)
-    return await asyncio.to_thread(_lookup, cfg, login, check)
+    return await asyncio.get_running_loop().run_in_executor(_executor, _lookup, cfg, login, check)
 
 
 async def diagnose(directory, login: str | None = None, password: str | None = None) -> list[dict]:
     """Шаги dns → tcp → tls (по каждому хосту) → bind → base_dn → user_search → user_bind → groups; до первой критичной ошибки.
     Неверная настройка каталога — LdapError(config_error) до сетевых шагов."""
     cfg = _snapshot(directory)
-    return await asyncio.to_thread(_diagnose, cfg, (login or "").strip() or None, password or None)
+    return await asyncio.get_running_loop().run_in_executor(_executor, _diagnose, cfg, (login or "").strip() or None, password or None)

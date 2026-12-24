@@ -17,13 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session
-from ..models import (ApiClient, AuditEvent, AuthRequest, Device, Group, LdapDirectory, OneTimeToken, Policy, RadiusClient, Resource,
+from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, LdapDirectory, OneTimeToken, Policy, RadiusClient, Resource,
                       TotpFactor, User)
+from ..radius.packet import parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
 from ..services import authflow
 from ..services.audit import audit
-from .deps import AREAS, ROLE_LABELS, Principal, need
+from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
 
 router = APIRouter(prefix="/api/v1")
 NOT_FOUND = {"code": "not_found", "message": "Объект не найден"}
@@ -118,7 +119,8 @@ async def list_users(q: str = "", source: str | None = None, factor: str | None 
     if source in ("local", "ldap"):
         stmt = stmt.where(User.source == source)
     if factor == "none":   # ни активного телефона, ни активного TOTP
-        stmt = stmt.where(~select(Device.id).where(Device.user_id == User.id, Device.status == "active").exists(),
+        stmt = stmt.where(User.status == "active",
+                          ~select(Device.id).where(Device.user_id == User.id, Device.status == "active").exists(),
                           ~select(TotpFactor.id).where(TotpFactor.user_id == User.id, TotpFactor.status == "active").exists())
     rows, total = await _page(session, stmt, page, size)
     ids = [u.id for u in rows]
@@ -204,6 +206,8 @@ async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depend
         if user.source != "local":
             raise HTTPException(422, {"code": "not_local", "message": "Пароль доменного пользователя меняется в каталоге"})
         user.password_hash = await asyncio.to_thread(hash_password, body.password)
+        # прежний пароль мог быть известен постороннему: его открытые сеансы закрываются
+        await session.execute(delete(AdminSession).where(AdminSession.user_id == user.id))
     if body.group_ids is not None:
         await _set_groups(session, user, body.group_ids)
     audit(session, "user.updated", actor=p.name, target=user.login, ip=p.ip, fields=sorted(k for k in changes if k != "password"),
@@ -347,10 +351,23 @@ class GroupIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str = Field("", max_length=2000)
     directory_group: str | None = Field(None, max_length=1024)
+    radius_attributes: list[str] = Field([], max_length=16)
+
+    @field_validator("radius_attributes")
+    @classmethod
+    def _radius_attributes(cls, lines: list[str]) -> list[str]:
+        return ["=".join(parse_reply_attribute(line)) for line in lines if line.strip()]
 
 
 def group_out(g: Group, members: int = 0) -> dict:
-    return {"id": str(g.id), "name": g.name, "description": g.description, "directory_group": g.directory_group, "members": members}
+    return {"id": str(g.id), "name": g.name, "description": g.description, "directory_group": g.directory_group,
+            "radius_attributes": g.radius_attributes or [], "members": members}
+
+
+async def _policies_with(session: AsyncSession, group: Group) -> list[Policy]:
+    name = group.name.strip().lower()
+    return [x for x in (await session.scalars(select(Policy))).all()
+            if name in {g.strip().lower() for g in [*x.groups, *x.exclude_groups]}]
 
 
 @router.get("/groups", tags=["groups"])
@@ -376,9 +393,13 @@ async def create_group(body: GroupIn, p: Principal = Depends(need("groups:write"
 async def update_group(group_id: uuid.UUID, body: GroupIn, p: Principal = Depends(need("groups:write")),
                        session: AsyncSession = Depends(get_session)):
     group = _404(await session.get(Group, group_id))
+    policies = await _policies_with(session, group) if body.name != group.name else []
+    for policy in policies:   # политики ссылаются на группу по имени: без переноса запрет или исключение молча перестали бы действовать
+        for field in ("groups", "exclude_groups"):
+            setattr(policy, field, [body.name if g.strip().lower() == group.name.strip().lower() else g for g in getattr(policy, field)])
     for k, v in body.model_dump().items():
         setattr(group, k, v)
-    audit(session, "group.updated", actor=p.name, target=group.name, ip=p.ip)
+    audit(session, "group.updated", actor=p.name, target=group.name, ip=p.ip, policies=[x.name for x in policies])
     await session.commit()
     return group_out(group)
 
@@ -386,6 +407,9 @@ async def update_group(group_id: uuid.UUID, body: GroupIn, p: Principal = Depend
 @router.delete("/groups/{group_id}", tags=["groups"], status_code=204)
 async def delete_group(group_id: uuid.UUID, p: Principal = Depends(need("groups:write")), session: AsyncSession = Depends(get_session)):
     group = _404(await session.get(Group, group_id))
+    if used := await _policies_with(session, group):
+        raise HTTPException(409, {"code": "group_in_use", "message": "Группа используется в политиках: "
+                                  + ", ".join(f"«{x.name}»" for x in used) + ". Сначала уберите её оттуда"})
     audit(session, "group.deleted", actor=p.name, target=group.name, ip=p.ip)
     await session.delete(group)
     await session.commit()
@@ -774,7 +798,8 @@ async def list_requests(login: str = "", status: str = "", channel: str = "", re
         if val:
             stmt = stmt.where(col == val)
     rows, total = await _page(session, stmt, page, size)
-    return {"items": [request_out(r) for r in rows], "total": total}
+    names = dict((await session.execute(select(Policy.id, Policy.name).where(Policy.id.in_({r.policy_id for r in rows if r.policy_id})))).all())
+    return {"items": [{**request_out(r), "policy": names.get(r.policy_id)} for r in rows], "total": total}
 
 
 @router.get("/auth-requests/problems", tags=["requests"])
@@ -839,7 +864,7 @@ async def dashboard(_: Principal = Depends(need("system:read")), session: AsyncS
         "users": await count(User), "devices": await count(Device, Device.status == "active"),
         "totp": await count(TotpFactor, TotpFactor.status == "active"), "resources": await count(Resource),
         "radius_clients": await count(RadiusClient, RadiusClient.enabled), "locked_users": await count(User, User.locked_until > datetime.now(UTC)),
-        "users_without_factor": await session.scalar(select(func.count()).select_from(User).where(
+        "users_without_factor": await session.scalar(select(func.count()).select_from(User).where(User.status == "active",
             ~select(Device.id).where(Device.user_id == User.id, Device.status == "active").exists(),
             ~select(TotpFactor.id).where(TotpFactor.user_id == User.id, TotpFactor.status == "active").exists())),
         "last24h": by_status,
@@ -852,7 +877,7 @@ async def dashboard(_: Principal = Depends(need("system:read")), session: AsyncS
 @router.get("/system/diagnostics", tags=["system"])
 async def diagnostics(_: Principal = Depends(need("system:read")), session: AsyncSession = Depends(get_session)):
     from ..services.health import checks   # noqa: PLC0415
-    return await checks(session)
+    return await checks(session, sorted(untrusted_proxies))
 
 
 @router.get("/system/publication", tags=["system"])

@@ -178,6 +178,14 @@ html { scrollbar-color: var(--line-strong) transparent; }
 .nav a:hover { background: color-mix(in srgb, var(--surface) 75%, transparent); color: var(--text); }
 .nav a[aria-current="page"] { background: var(--glass-strong); color: var(--accent-ink);
   box-shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 8px 18px -10px color-mix(in srgb, var(--accent) 60%, transparent); }
+/* невысокий экран ноутбука (не сенсорный): все разделы видны без прокрутки меню */
+@media (max-height: 960px) and (min-width: 1024px) and (not (pointer: coarse)) {
+  .side-head { height: 56px; }
+  .nav { padding-top: 0; }
+  .nav a { min-height: 36px; }
+  .nav-group + .nav-group { margin-top: var(--s1); }
+  .side-foot { padding: var(--s2) var(--s3); }
+}
 .side-foot { flex: none; padding: var(--s3); border-top: 1px solid var(--glass-line); display: grid; gap: var(--s2); }
 .side-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: 0 var(--s1); }
 .who { display: flex; align-items: center; gap: var(--s3); min-width: 0; }

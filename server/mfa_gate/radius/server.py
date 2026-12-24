@@ -4,6 +4,8 @@
 - Message-Authenticator обязателен по умолчанию (защита от BlastRADIUS); неверный — пакет отбрасывается: так проявляется неверный секрет.
 - Повтор пакета (тот же адрес, Identifier и Request Authenticator) не создаёт новую транзакцию: ждёт ту же обработку и получает тот же ответ.
 - Push: запрос держится открытым до решения или push_timeout; таймаут шлюза должен быть больше.
+- Пароль вида «пароль,123456» — пароль и код TOTP одной строкой: для клиентов, которые не умеют показывать запрос кода.
+- Status-Server (RFC 5997) — проверка доступности сервера шлюзом; без Message-Authenticator отбрасывается.
 - first_factor=gateway (docs/adr/0016): пароль проверил сам шлюз; пустой User-Password — push или Access-Challenge, 6–8 цифр — OTP.
 """
 from __future__ import annotations
@@ -30,6 +32,7 @@ from . import packet as rp
 
 log = logging.getLogger("mfa_gate.radius")
 OTP_RE = re.compile(r"\d{6,8}")
+PASSWORD_OTP_RE = re.compile(r"(.+),(\d{6})", re.DOTALL)
 DEDUP_TTL = 90.0          # дольше, чем push_timeout + повторы шлюза
 CLIENTS_RELOAD = 15.0
 
@@ -107,15 +110,18 @@ class RadiusProtocol(asyncio.DatagramProtocol):
             self.stats["dropped"] += 1
             log.warning("некорректный пакет от %s: %s", addr[0], exc)
             return
-        if pkt.code != rp.ACCESS_REQUEST:
+        if pkt.code not in (rp.ACCESS_REQUEST, rp.STATUS_SERVER):
             self.stats["dropped"] += 1
             return
 
         # подлинность — до кэша повторов: мусор и подделки не должны его раздувать
         ma = rp.verify_message_authenticator(data, pkt, client.secret)
-        if ma is False or (ma is None and settings().radius_require_message_authenticator):
+        if ma is False or (ma is None and (pkt.code == rp.STATUS_SERVER or settings().radius_require_message_authenticator)):
             self.stats["dropped"] += 1
             await self._audit_bad_authenticator(client, addr, "missing" if ma is None else "invalid")
+            return
+        if pkt.code == rp.STATUS_SERVER:
+            self._send(rp.encode_response(rp.ACCESS_ACCEPT, pkt, client.secret, []), addr)
             return
         key = (addr[0], addr[1], pkt.identifier, pkt.authenticator)
         now = time.monotonic()
@@ -173,6 +179,12 @@ class RadiusProtocol(asyncio.DatagramProtocol):
                 attrs.append((rp.REPLY_MESSAGE, message.encode()[:253]))
             return rp.encode_response(code, pkt, client.secret, attrs)
 
+        async def accept(request_id: uuid.UUID) -> bytes:
+            async with smaker() as session:
+                lines = await authflow.radius_attributes(session, request_id)
+            return reply(rp.ACCESS_ACCEPT, extra=rp.encode_reply_attributes(lines))
+
+        smaker = sessionmaker()
         login = (pkt.text(rp.USER_NAME) or "").strip()
         raw_password = pkt.get(rp.USER_PASSWORD)
         gateway = client.row.first_factor == "gateway"   # пароль уже проверил этот шлюз (режимы «только логин» / «логин и код»)
@@ -184,7 +196,6 @@ class RadiusProtocol(asyncio.DatagramProtocol):
             return reply(rp.ACCESS_REJECT, "Некорректный пароль")
         nas_ip = rp.decode_ip(pkt.get(rp.NAS_IP_ADDRESS)) or addr[0]
         source_ip = pkt.text(rp.CALLING_STATION_ID)
-        smaker = sessionmaker()
 
         state = pkt.get(rp.STATE)
         if state is not None:   # ответ на Access-Challenge: State = id транзакции, пароль = OTP
@@ -198,10 +209,12 @@ class RadiusProtocol(asyncio.DatagramProtocol):
                     return reply(rp.ACCESS_REJECT, "Неизвестная транзакция")
                 outcome = await authflow.answer_challenge(session, request_id, password)
                 await session.commit()
-            return reply(rp.ACCESS_ACCEPT if outcome.status == "accept" else rp.ACCESS_REJECT, outcome.message)
+            return await accept(request_id) if outcome.status == "accept" else reply(rp.ACCESS_REJECT, outcome.message)
 
         # в режиме шлюза поле пароля — пусто (нужен push или Access-Challenge) либо OTP; остальное не пароль для нас и игнорируется
         otp = password.strip() if gateway and OTP_RE.fullmatch(password.strip()) else None
+        if not gateway and (combined := PASSWORD_OTP_RE.fullmatch(password)):
+            password, otp = combined.groups()
         async with smaker() as session:
             outcome = await authflow.begin(session, login=login, password=None if gateway else password, otp=otp, resource=client.resource,
                                            channel="radius", client_name=client.row.name, source_ip=source_ip, nas_ip=nas_ip)
@@ -209,7 +222,7 @@ class RadiusProtocol(asyncio.DatagramProtocol):
             await session.commit()
 
         if outcome.status == "accept":
-            return reply(rp.ACCESS_ACCEPT)
+            return await accept(outcome.request_id)
         if outcome.status == "reject":
             return reply(rp.ACCESS_REJECT, outcome.message)
         if outcome.status == "challenge":
@@ -222,7 +235,7 @@ class RadiusProtocol(asyncio.DatagramProtocol):
             left = (req.expires_at - datetime.now(UTC)).total_seconds() if req and req.expires_at else 0
         req = await authflow.wait_decision(smaker, outcome.request_id, time.monotonic() + max(left, 0))
         if req is not None and req.status == "approved":
-            return reply(rp.ACCESS_ACCEPT)
+            return await accept(req.id)
         if req is not None and req.status == "pending":
             async with smaker() as session:
                 await authflow.expire(session, req.id)

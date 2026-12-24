@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
@@ -40,6 +40,7 @@ REASONS = {
     "invalid_otp": "Неверный или уже использованный одноразовый код.",
     "push_denied": "Пользователь отклонил запрос.",
     "push_expired": "Нет ответа на push в отведённое время.",
+    "push_limited": "Слишком много неподтверждённых запросов на телефон. Повторите через 10 минут.",
     "resource_disabled": "Ресурс отключён.",
 }
 
@@ -138,6 +139,7 @@ async def primary(session: AsyncSession, login: str, password: str) -> tuple[Use
     if not directories:
         await asyncio.to_thread(verify_password, password, None)   # время ответа как у существующей учётной записи
         return user, "unknown_user"
+    await session.commit()   # каталог может отвечать секундами: соединение с БД на это время возвращается в пул
     unavailable = False
     for directory in directories:
         try:
@@ -178,6 +180,7 @@ async def trusted_identity(session: AsyncSession, login: str) -> tuple[User | No
     directories = (await session.scalars(select(LdapDirectory).where(LdapDirectory.enabled).order_by(LdapDirectory.priority))).all()
     if user is not None and user.directory_id:
         directories.sort(key=lambda d: d.id != user.directory_id)
+    await session.commit()   # как в primary: не держать соединение с БД, пока отвечает каталог
     reachable, gone, down = False, False, False   # gone — свой каталог ответил, что записи нет; down — каталог не ответил
     for directory in directories:
         try:
@@ -210,6 +213,17 @@ async def _groups(session: AsyncSession, user: User) -> set[str]:
     return effective_groups(user.groups, user.directory_groups or [], mapped)
 
 
+async def radius_attributes(session: AsyncSession, request_id: uuid.UUID) -> list[str]:
+    """Атрибуты групп пользователя для ответа шлюзу, группы — по имени: порядок в ответе постоянный."""
+    req = await session.get(AuthRequest, request_id)
+    user = await session.get(User, req.user_id) if req and req.user_id else None
+    if user is None:
+        return []
+    names = await _groups(session, user)
+    groups = (await session.scalars(select(Group).where(Group.radius_attributes != []).order_by(Group.name))).all()
+    return [line for g in groups if g.name.strip().lower() in names for line in g.radius_attributes]
+
+
 async def verify_totp(session: AsyncSession, user: User, code: str) -> bool:
     """Проверка по всем активным TOTP пользователя; принятый шаг фиксируется условным UPDATE (повтор кода не пройдёт)."""
     factors = (await session.scalars(select(TotpFactor).where(TotpFactor.user_id == user.id, TotpFactor.status == "active"))).all()
@@ -231,9 +245,21 @@ def _finish(session: AsyncSession, req: AuthRequest, status: str, reason: str | 
     if method:
         req.method = method
     ok = status in ("approved", "allowed")
+    notable = reason in ("mfa_bypass_unavailable", "push_limited")
     audit(session, "auth.accept" if ok else "auth.reject", actor=req.login, target=req.resource_name, ip=req.source_ip,
-          result="ok" if ok else "fail", severity="warning" if reason == "mfa_bypass_unavailable" else "info",
+          result="ok" if ok else "fail", severity="warning" if notable else "info",
           request_id=str(req.id), channel=req.channel, reason=reason, method=req.method)
+
+
+async def push_flooded(session: AsyncSession, user: User) -> bool:
+    """Защита от «усталости от push»: зная пароль, можно слать запросы, пока сотрудник не нажмёт «Подтвердить»."""
+    limit = settings().push_limit
+    if limit <= 0:
+        return False
+    recent = await session.scalar(select(func.count()).select_from(AuthRequest).where(
+        AuthRequest.user_id == user.id, AuthRequest.method == "push", AuthRequest.status.in_(("pending", "denied", "expired")),
+        AuthRequest.created_at > _now() - timedelta(minutes=10)))
+    return recent >= limit
 
 
 async def start_push(session: AsyncSession, user: User, req: AuthRequest, devices) -> None:
@@ -310,8 +336,12 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
             AuthRequest.expires_at > _now()).order_by(AuthRequest.created_at.desc()).limit(1))
         if existing is not None:
             return Outcome("pending", None, existing.id, "Ожидание подтверждения на телефоне")
-        await start_push(session, user, req, devices)
-        return Outcome("pending", None, req.id, "Подтвердите вход в приложении MFA Gate")
+        flooded = await push_flooded(session, user)
+        if not flooded:
+            await start_push(session, user, req, devices)
+            return Outcome("pending", None, req.id, "Подтвердите вход в приложении MFA Gate")
+    else:
+        flooded = False
 
     has_totp = await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
     if "totp" in decision.methods and has_totp:
@@ -321,6 +351,8 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
         await session.flush()
         return Outcome("challenge", None, req.id, "Введите одноразовый код")
 
+    if flooded:   # телефон есть, но запросы ему временно не шлём: on_unavailable=allow здесь открыл бы вход именно атакующему
+        return reject("push_limited")
     if decision.on_unavailable == "allow":
         session.add(req)
         _finish(session, req, "allowed", "mfa_bypass_unavailable", "policy")
@@ -353,6 +385,11 @@ async def answer_challenge(session: AsyncSession, request_id: uuid.UUID, otp: st
         _finish(session, req, "expired", "push_expired")
         return Outcome("reject", "push_expired", req.id, "Время на ввод кода истекло")
     user = await session.get(User, req.user_id)
+    # иначе, открыв заранее много запросов кода, можно перебирать коды и после блокировки
+    if user is not None and (user.status != "active" or (user.locked_until and user.locked_until > _now())):
+        reason = "user_disabled" if user.status != "active" else "locked"
+        _finish(session, req, "rejected", reason)
+        return Outcome("reject", reason, req.id, public_message(reason))
     if user is not None and await verify_totp(session, user, otp):
         _finish(session, req, "approved", None, "totp")
         await _login_ok(session, user)

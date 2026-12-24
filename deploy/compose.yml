@@ -45,6 +45,8 @@ x-app: &app
     MFA_GATE_OTP_CHALLENGE_TIMEOUT: ${MFA_GATE_OTP_CHALLENGE_TIMEOUT:-120}
     MFA_GATE_LOCKOUT_THRESHOLD: ${MFA_GATE_LOCKOUT_THRESHOLD:-8}
     MFA_GATE_LOCKOUT_MINUTES: ${MFA_GATE_LOCKOUT_MINUTES:-15}
+    MFA_GATE_PUSH_LIMIT: ${MFA_GATE_PUSH_LIMIT:-5}
+    MFA_GATE_ADMIN_NETWORKS: ${MFA_GATE_ADMIN_NETWORKS:-}
     MFA_GATE_ENROLLMENT_TTL_HOURS: ${MFA_GATE_ENROLLMENT_TTL_HOURS:-24}
     MFA_GATE_ADMIN_SESSION_MINUTES: ${MFA_GATE_ADMIN_SESSION_MINUTES:-30}
     MFA_GATE_AUDIT_RETENTION_DAYS: ${MFA_GATE_AUDIT_RETENTION_DAYS:-365}
@@ -98,9 +100,9 @@ services:
     environment:
       <<: *env
       MFA_GATE_RADIUS_HOST: 0.0.0.0
-      MFA_GATE_RADIUS_PORT: "1812"
-    ports:
-      - "${MFA_GATE_RADIUS_BIND:?}:${MFA_GATE_RADIUS_PORT:?}:1812/udp"
+      MFA_GATE_RADIUS_PORT: ${MFA_GATE_RADIUS_PORT:?}
+    ports:   # порт внутри = снаружи: ответ на push позже 30 с (срок UDP в conntrack) уходит с порта контейнера, чужой порт шлюз отбросит
+      - "${MFA_GATE_RADIUS_BIND:?}:${MFA_GATE_RADIUS_PORT:?}:${MFA_GATE_RADIUS_PORT:?}/udp"
     depends_on:
       migrate: {condition: service_completed_successfully}
     healthcheck:   # пульс обновляется каждые 10 с, если процесс жив и видит БД

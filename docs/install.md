@@ -127,6 +127,7 @@ sudo MFA_GATE_HTTP_PORT=8180 MFA_GATE_RADIUS_PORT=11812 MFA_GATE_PUBLIC_URL=http
 | `MFA_GATE_SERVER_NAME` | `MFA Gate` | имя в приложении и в записи TOTP |
 | `MFA_GATE_PUSH_TIMEOUT` | `45` | секунд на ответ на push; таймаут RADIUS на шлюзе должен быть больше (≥ 60) |
 | `MFA_GATE_TRUSTED_PROXIES` | `auto` | от каких адресов принимать `X-Forwarded-For` и `X-Forwarded-Proto`. `auto` — loopback и шлюз сети контейнера (reverse proxy на этом же хосте). Прокси на другом сервере: `auto,198.51.100.30/32`. Целые сети не указывайте |
+| `MFA_GATE_ADMIN_NETWORKS` | пусто — любой адрес | сети, из которых открывается панель; с остальных адресов вход и действующие сеансы получают отказ. Кабинет, REST API и Device API не затрагиваются |
 | `MFA_GATE_COOKIE_SECURE` | `auto` | `auto` — флаг `Secure` у cookie панели, если запрос пришёл по HTTPS (в том числе через доверенный прокси); `true` / `false` — принудительно |
 | `MFA_GATE_LOG_LEVEL` | `INFO` | уровень журнала |
 | `MFA_GATE_RADIUS_REQUIRE_MESSAGE_AUTHENTICATOR` | `true` | отбрасывать Access-Request без Message-Authenticator. `false` ослабляет защиту от BlastRADIUS |
@@ -138,6 +139,8 @@ sudo MFA_GATE_HTTP_PORT=8180 MFA_GATE_RADIUS_PORT=11812 MFA_GATE_PUBLIC_URL=http
 | `MFA_GATE_ENROLLMENT_TTL_HOURS` | `24` | срок QR-кода привязки телефона |
 | `MFA_GATE_ADMIN_SESSION_MINUTES` | `30` | сессия панели (продлевается при работе) |
 | `MFA_GATE_LOCKOUT_THRESHOLD`, `MFA_GATE_LOCKOUT_MINUTES` | `8`, `15` | блокировка после ошибок входа |
+| `MFA_GATE_PUSH_LIMIT` | `5` | сколько неподтверждённых push одному сотруднику допускается за 10 минут; дальше — код TOTP или отказ `push_limited`. `0` — без предела |
+| `MFA_GATE_BACKUP_KEEP` | `14` | сколько копий по расписанию хранить (`mfagatectl auto-backup`) |
 | `MFA_GATE_PUSH_HMS_APP_ID`, `MFA_GATE_PUSH_HMS_CLIENT_SECRET` | пусто | Huawei Push Kit (экспериментально) |
 | `MFA_GATE_AUDIT_RETENTION_DAYS` | `365` | срок хранения журнала аудита |
 | `MFA_GATE_AUTH_REQUEST_RETENTION_DAYS` | `180` | срок хранения истории входов |

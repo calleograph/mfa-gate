@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from .config import settings
 from .db import sessionmaker
-from .models import AdminSession, AuditEvent, RateLimit, AuthRequest, Device, Heartbeat, PushOutbox
+from .models import AdminSession, AuditEvent, RateLimit, AuthRequest, Device, Heartbeat, OneTimeToken, PushOutbox, TotpFactor
 from .security.crypto import box
 from .services import authflow, events
 from .services.push import PushError, build_providers
@@ -64,6 +64,8 @@ async def housekeeping() -> None:
             await authflow.expire(session, request_id)
         await session.execute(delete(AuthRequest).where(AuthRequest.created_at < now - timedelta(days=cfg.auth_request_retention_days)))
         await session.execute(delete(AdminSession).where(AdminSession.expires_at < now))
+        await session.execute(delete(OneTimeToken).where(OneTimeToken.expires_at < now - timedelta(days=30)))
+        await session.execute(delete(TotpFactor).where(TotpFactor.status == "pending", TotpFactor.created_at < now - timedelta(days=7)))
         await session.execute(delete(RateLimit).where(RateLimit.window_start < now - timedelta(hours=1)))
         await session.execute(delete(AuditEvent).where(AuditEvent.at < now - timedelta(days=cfg.audit_retention_days)))
         await session.execute(update(PushOutbox).where(PushOutbox.status == "queued", PushOutbox.created_at < now - timedelta(minutes=10))

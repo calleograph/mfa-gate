@@ -3,7 +3,7 @@
  "info": {
   "title": "MFA Gate API",
   "description": "REST API MFA Gate. Интеграции: Basic-аутентификация `key_id:secret` API-клиента, права — scopes. Панель управления использует те же методы с сессией администратора.",
-  "version": "0.1.0"
+  "version": "0.4.0"
  },
  "paths": {
   "/health/live": {
@@ -83,13 +83,53 @@
     }
    }
   },
+  "/api/v1/auth/password": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Change Password",
+    "description": "Смена собственного пароля (локальная учётная запись). До второго фактора — только для временного пароля.",
+    "operationId": "change_password_api_v1_auth_password_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasswordIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/auth/mfa": {
    "post": {
     "tags": [
      "auth"
     ],
     "summary": "Mfa",
-    "description": "TOTP-код или аварийный одноразовый код (выдаётся только командой mfagate emergency-access на сервере).",
+    "description": "TOTP-код или аварийный одноразовый код (выдаётся только командой mfagatectl emergency на сервере).",
     "operationId": "mfa_api_v1_auth_mfa_post",
     "requestBody": {
      "content": {
@@ -485,6 +525,23 @@
       }
      },
      {
+      "name": "factor",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "pattern": "^none$"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Factor"
+      }
+     },
+     {
       "name": "page",
       "in": "query",
       "required": false,
@@ -718,6 +775,84 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/users/{user_id}/reenroll": {
+   "post": {
+    "tags": [
+     "users"
+    ],
+    "summary": "Allow Reenroll",
+    "description": "Восстановление после потери телефона: на 24 ч сотрудник может сам настроить фактор в портале по одному паролю\n(по-прежнему только из сетей регистрации). Разрешение гаснет при подтверждении нового фактора.",
+    "operationId": "allow_reenroll_api_v1_users__user_id__reenroll_post",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/users/{user_id}/backup-codes": {
+   "delete": {
+    "tags": [
+     "users"
+    ],
+    "summary": "Reset Backup Codes",
+    "operationId": "reset_backup_codes_api_v1_users__user_id__backup_codes_delete",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
      },
      "422": {
       "description": "Validation Error",
@@ -2295,6 +2430,25 @@
     }
    }
   },
+  "/api/v1/system/publication": {
+   "get": {
+    "tags": [
+     "system"
+    ],
+    "summary": "Publication",
+    "operationId": "publication_api_v1_system_publication_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/device/v1/enroll": {
    "post": {
     "tags": [
@@ -2593,6 +2747,484 @@
      }
     }
    }
+  },
+  "/api/v1/portal/app": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "App Download",
+    "description": "Android-приложение той же версии, что и сервер: ссылки на APK и QR-коды для скачивания с экрана компьютера. Без входа.",
+    "operationId": "app_download_api_v1_portal_app_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/login": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Login",
+    "operationId": "login_api_v1_portal_login_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LoginIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/me": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Me",
+    "operationId": "me_api_v1_portal_me_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/logout": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Logout",
+    "operationId": "logout_api_v1_portal_logout_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/mfa": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Mfa",
+    "description": "Код TOTP или резервный код.",
+    "operationId": "mfa_api_v1_portal_mfa_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CodeIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/mfa/push": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Mfa Push",
+    "operationId": "mfa_push_api_v1_portal_mfa_push_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/mfa/push/{request_id}": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Mfa Push Status",
+    "operationId": "mfa_push_status_api_v1_portal_mfa_push__request_id__get",
+    "parameters": [
+     {
+      "name": "request_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Request Id"
+      }
+     },
+     {
+      "name": "wait",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 25,
+       "minimum": 0,
+       "default": 0,
+       "title": "Wait"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/totp": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Totp Start",
+    "operationId": "totp_start_api_v1_portal_totp_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/totp/{factor_id}/confirm": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Totp Confirm",
+    "operationId": "totp_confirm_api_v1_portal_totp__factor_id__confirm_post",
+    "parameters": [
+     {
+      "name": "factor_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Factor Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TotpConfirmIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/totp/{factor_id}": {
+   "delete": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Totp Delete",
+    "operationId": "totp_delete_api_v1_portal_totp__factor_id__delete",
+    "parameters": [
+     {
+      "name": "factor_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Factor Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/devices/enrollment": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Device Enrollment",
+    "operationId": "device_enrollment_api_v1_portal_devices_enrollment_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/devices/{device_id}/revoke": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Device Revoke",
+    "operationId": "device_revoke_api_v1_portal_devices__device_id__revoke_post",
+    "parameters": [
+     {
+      "name": "device_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Device Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/backup-codes": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Backup Codes",
+    "description": "Новый набор резервных кодов; прежние неиспользованные перестают действовать. Коды показываются один раз.",
+    "operationId": "backup_codes_api_v1_portal_backup_codes_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/history": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "History",
+    "operationId": "history_api_v1_portal_history_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/sessions": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Sessions",
+    "operationId": "sessions_api_v1_portal_sessions_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/sessions/{session_id}": {
+   "delete": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "End Session",
+    "operationId": "end_session_api_v1_portal_sessions__session_id__delete",
+    "parameters": [
+     {
+      "name": "session_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Session Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -2858,6 +3490,15 @@
        }
       ],
       "title": "Directory Group"
+     },
+     "radius_attributes": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 16,
+      "title": "Radius Attributes",
+      "default": []
      }
     },
     "type": "object",
@@ -3062,6 +3703,28 @@
     ],
     "title": "LoginIn"
    },
+   "PasswordIn": {
+    "properties": {
+     "current_password": {
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 1,
+      "title": "Current Password"
+     },
+     "new_password": {
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 12,
+      "title": "New Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "current_password",
+     "new_password"
+    ],
+    "title": "PasswordIn"
+   },
    "PolicyIn": {
     "properties": {
      "name": {
@@ -3175,9 +3838,17 @@
    "RadiusClientIn": {
     "properties": {
      "resource_id": {
-      "type": "string",
-      "format": "uuid",
-      "title": "Resource Id"
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Resource Id",
+      "description": "Пусто — ресурс VPN с именем клиента создаётся (или берётся существующий) сам"
      },
      "name": {
       "type": "string",
@@ -3216,6 +3887,15 @@
       ],
       "title": "Nas Identifier"
      },
+     "first_factor": {
+      "type": "string",
+      "enum": [
+       "mfa_gate",
+       "gateway"
+      ],
+      "title": "First Factor",
+      "default": "mfa_gate"
+     },
      "enabled": {
       "type": "boolean",
       "title": "Enabled",
@@ -3224,7 +3904,6 @@
     },
     "type": "object",
     "required": [
-     "resource_id",
      "name",
      "address"
     ],
@@ -3286,6 +3965,28 @@
      "code"
     ],
     "title": "TotpConfirm"
+   },
+   "TotpConfirmIn": {
+    "properties": {
+     "code": {
+      "type": "string",
+      "maxLength": 8,
+      "minLength": 6,
+      "title": "Code"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Name",
+      "default": "Приложение-аутентификатор"
+     }
+    },
+    "type": "object",
+    "required": [
+     "code"
+    ],
+    "title": "TotpConfirmIn"
    },
    "UserIn": {
     "properties": {

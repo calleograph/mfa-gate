@@ -109,7 +109,7 @@ CSP сервера: `default-src 'self'; img-src 'self' data:; style-src 'self';
 
 Изменения панели проверяются в браузере (agent-browser) на ширинах 320, 390, 768, 1024, 1280, 1440 и 1920 скриптом `~/.claude/design-standard/layout-audit.js`, в светлой и тёмной темах. Он не должен находить горизонтальную прокрутку, отступы вне шкалы и тап-цели меньше 40 px. Кроме того, в консоли браузера не должно быть ошибок, включая нарушения CSP. Поведение без secure context проверяется по не петлевому имени (например, Chrome с `--host-resolver-rules="MAP mfa-gate.test 127.0.0.1"` и адрес `http://mfa-gate.test:порт`).
 
-Скриншоты для README лежат в `docs/images/`: `overview-light.png`, `overview-dark.png`, `user-card.png` (1440×900) и `mobile.png` (390×844).
+Скриншоты для README лежат в `docs/images/`: `overview-light.png`, `overview-dark.png`, `user-card.png`, `publication.png`, `group-radius.png` (1440×900), `portal.png` (ширина 1280) и `mobile.png` (390×844).
 
 ## Чего не хватает в API
 

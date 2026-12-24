@@ -24,6 +24,7 @@ export const REASONS = {
   invalid_otp: 'Неверный одноразовый код',
   push_denied: 'Push отклонён',
   push_expired: 'Нет ответа на push',
+  push_limited: 'Слишком много push подряд',
   resource_disabled: 'Ресурс отключён',
 };
 export const SOURCE = { local: 'Локальный', ldap: 'Каталог' };

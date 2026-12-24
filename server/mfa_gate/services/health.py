@@ -38,7 +38,7 @@ async def _tcp(host: str, port: int, timeout: float = 2.0) -> str | None:
         return type(exc).__name__
 
 
-async def checks(session: AsyncSession) -> dict:
+async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = None) -> dict:
     cfg = settings()
     out: list[dict] = []
     started = time.monotonic()
@@ -93,6 +93,11 @@ async def checks(session: AsyncSession) -> dict:
                           "Чтобы подтверждать VPN из дома, телефону нужен внешний адрес: задайте MFA_GATE_DEVICE_URL"))
     else:
         out.append(_check("Адрес для телефонов", "ok", cfg.device_url))
+
+    if untrusted_proxies:
+        out.append(_check("Reverse proxy", "error", f"заголовки прокси приходят с недоверенных адресов: {', '.join(untrusted_proxies)}",
+                          "Если это ваш прокси, добавьте его: MFA_GATE_TRUSTED_PROXIES=auto,<адрес>/32 в deploy/.env и mfagatectl start. "
+                          "До этого адреса сотрудников в журнале неверны, а первичная настройка через этот прокси закрыта"))
 
     clients = await session.scalar(select(func.count()).select_from(RadiusClient).where(RadiusClient.enabled))
     out.append(_check("RADIUS-клиенты", "ok" if clients else "warning", f"активных: {clients}",

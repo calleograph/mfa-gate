@@ -6,7 +6,6 @@ MFA_GATE_PORTAL_ENROLL_GROUPS (docs/adr/0017). Добавлять и удаля�
 """
 from __future__ import annotations
 
-import ipaddress
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -26,7 +25,7 @@ from ..services import authflow
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, evaluate
 from .auth import CodeIn, LoginIn, check_lock, session_push, session_push_result
-from .deps import PORTAL_COOKIE, client_ip, cookie_secure, login_limiter, portal_session
+from .deps import PORTAL_COOKIE, client_ip, cookie_secure, in_networks, login_limiter, network_ip, portal_session
 from .manage import issue_enrollment
 
 router = APIRouter(prefix="/api/v1/portal", tags=["portal"])
@@ -47,17 +46,6 @@ def _backup_hash(user: User, code: str) -> str:
 def new_backup_codes() -> list[str]:
     raw = ("".join(secrets.choice(BACKUP_ALPHABET) for _ in range(10)) for _ in range(BACKUP_CODES))
     return [f"{c[:5]}-{c[5:]}" for c in raw]
-
-
-def _in_networks(ip: str, networks: str) -> bool:
-    nets = [n.strip() for n in networks.split(",") if n.strip()]
-    if not nets:
-        return True
-    try:
-        addr = ipaddress.ip_address(ip)
-        return any(addr in ipaddress.ip_network(n, strict=False) for n in nets)
-    except ValueError:
-        return False
 
 
 async def _groups(session: AsyncSession, user: User) -> set[str]:
@@ -86,7 +74,7 @@ async def _factors(session: AsyncSession, user: User) -> dict:
 
 
 async def _enroll_denied(session: AsyncSession, user: User, ip: str) -> str | None:
-    """Почему нельзя настроить первый фактор по одному паролю (None — можно)."""
+    """Почему нельзя настроить первый фактор по одному паролю (None — можно). ip — из network_ip()."""
     cfg = settings()
     if user.mfa_enrolled_at is not None:
         permit = await session.scalar(select(OneTimeToken.id).where(
@@ -94,8 +82,8 @@ async def _enroll_denied(session: AsyncSession, user: User, ip: str) -> str | No
             OneTimeToken.expires_at > datetime.now(UTC)).limit(1))
         if permit is None:
             return "reenroll"
-    if not _in_networks(ip, cfg.portal_enroll_networks):
-        return "network"
+    if not in_networks(ip, cfg.portal_enroll_networks):
+        return "network" if ip else "proxy"
     allowed = {g.strip().lower() for g in cfg.portal_enroll_groups.split(",") if g.strip()}
     if allowed and not (allowed & await _groups(session, user)):
         return "group"
@@ -132,7 +120,7 @@ async def _session(request: Request, session: AsyncSession, *, stages: tuple[str
     if stages == ("ready",) and not row.mfa_passed:
         raise HTTPException(401, {"code": "mfa_required", "message": "Требуется второй фактор"})
     if stages and "enroll" in stages and not row.mfa_passed:
-        state = await _state(session, row, user, client_ip(request))
+        state = await _state(session, row, user, network_ip(request))
         if state["stage"] != "enroll":
             raise HTTPException(403, {"code": "enroll_not_allowed", "message": "Настройка без второго фактора недоступна",
                                       "reason": state["enroll_denied"] or state["stage"]})
@@ -195,7 +183,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
                        expires_at=datetime.now(UTC) + timedelta(minutes=PENDING_MINUTES))
     session.add(row)
     await session.flush()
-    state = await _state(session, row, user, ip)
+    state = await _state(session, row, user, network_ip(request))
     if state["stage"] == "enroll_denied":
         audit(session, "portal.enroll_denied", actor=user.login, ip=ip, result="fail", severity="warning", reason=state["enroll_denied"])
     await session.commit()
@@ -206,7 +194,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
 @router.get("/me")
 async def me(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session)
-    return await _state(session, row, user, client_ip(request))
+    return await _state(session, row, user, network_ip(request))
 
 
 @router.post("/logout")

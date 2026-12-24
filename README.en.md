@@ -36,14 +36,14 @@ It installs with one command on your server and works with your Active Directory
 | **Employee portal** | domain sign-in, enrollment wizard, backup codes, own phones and apps, sign-in history, sessions |
 | **Phone approval** | Android app; the decision is signed with a hardware-backed key after fingerprint or PIN, and the server accepts only signed answers from a linked phone |
 | **TOTP codes** | any authenticator app (RFC 6238), offline, single use |
-| **VPN over RADIUS** | Cisco ASA, FortiGate, pfSense, OpenVPN, Windows NPS any RADIUS PAP gateway, including gateways that check the password themselves; BlastRADIUS protection; gateway retries never create a second push |
+| **VPN over RADIUS** | MikroTik, Cisco ASA, FortiGate, pfSense, OpenVPN, Windows NPS, any RADIUS PAP gateway, including gateways that check the password themselves; gateway permissions by directory group; the code can be typed right after the password; BlastRADIUS protection; gateway retries never create a second push |
 | **Active Directory / LDAP** | multiple controllers, LDAPS and StartTLS, nested groups, step-by-step connection diagnostics |
 | **Access policies** | where the second factor is required, who may sign in with a password only, who is denied; allowed methods |
 | **Safe first enrollment** | only from the company network, only for allowed groups and only while the employee has no factor yet |
 | **Admin panel** | users, phones, gateways, policies, sign-in history with the reason for every rejection, admin audit log, roles, light and dark themes, mobile-friendly |
 | **Addresses and publishing** | a page for network admins: which addresses and ports to open, for whom, with ready nginx and Caddy configs |
 | **REST API** | add the second factor to your own applications; OpenAPI, scoped keys with address restrictions |
-| **Operations** | one-command install, updates with automatic rollback, backups and restore, diagnostics, emergency admin access |
+| **Operations** | one-command install, updates with automatic rollback, daily backups and restore, diagnostics, emergency admin access |
 
 ## Installation
 
@@ -55,7 +55,7 @@ cd mfa-gate
 sudo ./install.sh
 ```
 
-The installer prints the admin panel address and a one-time password. Keep a copy of `deploy/data/secrets/master.key` away from the server: backups cannot be restored without it. Update from the project directory with `sudo git pull && sudo mfagatectl update 0.3.3` — a database backup is taken first and a failed update rolls back automatically.
+The installer prints the admin panel address and a one-time password. Keep a copy of `deploy/data/secrets/master.key` away from the server: backups cannot be restored without it. Update from the project directory with `sudo git pull && sudo mfagatectl update 0.4.0` — a database backup is taken first and a failed update rolls back automatically.
 
 ## Android app
 
@@ -63,7 +63,7 @@ The installer prints the admin panel address and a one-time password. Keep a cop
 
 ## What is tested
 
-Every change runs unit tests, tests against a real OpenLDAP and a full Docker end-to-end stack: installation, RADIUS sign-in with phone approval, codes, policies, the portal, update, rollback, backup and restore. Not yet verified on real hardware: specific VPN gateway models, a real Active Directory, the app on a range of phones, Firebase delivery. Details: [docs/testing.md](docs/testing.md).
+Every change runs unit tests, tests against a real OpenLDAP and a full Docker end-to-end stack: installation, RADIUS sign-in with phone approval, codes, policies, the portal, update, rollback, backup and restore. Verified on real systems: VPN sign-in through MikroTik (RouterOS 7.25.3: SSTP, L2TP, OpenVPN) with per-group permissions, and Active Directory with a single domain controller. Not yet verified: gateways of other vendors, Active Directory with several controllers, the app on a range of phones, Firebase delivery. Details: [docs/testing.md](docs/testing.md).
 
 ## License
 

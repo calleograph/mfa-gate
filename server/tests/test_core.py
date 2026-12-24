@@ -2,6 +2,7 @@
 import base64
 import os
 import uuid
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -161,12 +162,12 @@ def test_publication_map_and_proxy_snippets():
 
 
 def test_portal_enroll_networks_and_backup_codes():
-    from mfa_gate.api import portal
+    from mfa_gate.api import deps, portal
 
-    assert portal._in_networks("10.1.2.3", "10.0.0.0/8,192.168.0.0/16")
-    assert not portal._in_networks("203.0.113.9", "10.0.0.0/8")
-    assert portal._in_networks("203.0.113.9", "")          # пусто — без ограничения
-    assert not portal._in_networks("not-an-ip", "10.0.0.0/8")
+    assert deps.in_networks("10.1.2.3", "10.0.0.0/8,192.168.0.0/16")
+    assert not deps.in_networks("203.0.113.9", "10.0.0.0/8")
+    assert deps.in_networks("203.0.113.9", "")          # пусто — без ограничения
+    assert not deps.in_networks("not-an-ip", "10.0.0.0/8")
     codes = portal.new_backup_codes()
     assert len(set(codes)) == 10 and all(len(c) == 11 and c[5] == "-" for c in codes)
     assert portal._norm_code(" ABCDE-fghjk ") == "abcdefghjk"
@@ -197,6 +198,10 @@ async def test_trusted_identity_refreshes_from_directory(monkeypatch):
     async def scalars(_q):
         return SimpleNamespace(all=lambda: [d1])
     session.scalars = scalars
+
+    async def commit():
+        return None
+    session.commit = commit
 
     async def provision(_s, _d, found):
         return User(login=found.login, source="ldap", directory_id=d1.id, groups=[])
@@ -233,3 +238,36 @@ def test_portal_app_links_match_server_version():
     d = portal._app_links("9.8.7")
     assert [i["flavor"] for i in d["android"]] == ["gms", "foss"]
     assert d["android"][0]["url"].endswith("/download/v9.8.7/mfa-gate-authenticator-9.8.7-gms.apk") and "<svg" in d["android"][1]["qr_svg"]
+
+
+def test_untrusted_proxy_address_is_not_taken_for_company_network(monkeypatch):
+    """Прокси не в MFA_GATE_TRUSTED_PROXIES: его внутренний адрес не должен открывать первичную настройку запросам из интернета."""
+    import ipaddress
+
+    from starlette.requests import Request
+
+    from mfa_gate.api import deps
+
+    def req(peer: str, **headers) -> Request:
+        return Request({"type": "http", "method": "GET", "path": "/", "scheme": "http", "query_string": b"", "client": (peer, 1),
+                        "headers": [(k.replace("_", "-").encode(), v.encode()) for k, v in headers.items()]})
+
+    monkeypatch.setattr(deps, "_trusted", lambda: [ipaddress.ip_network("192.0.2.1/32")])
+    monkeypatch.setattr(deps, "untrusted_proxies", set())
+    lan = "10.0.0.0/8"
+    assert deps.in_networks(deps.network_ip(req("10.0.0.7")), lan)                                      # сотрудник напрямую
+    assert not deps.in_networks(deps.network_ip(req("10.0.0.5", x_forwarded_for="203.0.113.9")), lan)   # прокси без доверия
+    assert deps.untrusted_proxies == {"10.0.0.5"}                                                       # и он виден в диагностике
+    assert not deps.in_networks(deps.network_ip(req("10.0.0.5", x_real_ip="203.0.113.9")), lan)
+    assert not deps.in_networks(deps.network_ip(req("192.0.2.1", x_forwarded_for="203.0.113.9")), lan)  # доверенный: адрес клиента
+    assert deps.in_networks(deps.network_ip(req("192.0.2.1", x_forwarded_for="10.0.0.7")), lan)
+    assert deps.client_ip(req("192.0.2.1", x_forwarded_for="мусор".encode().hex())) == "192.0.2.1"
+    assert deps.is_https(req("192.0.2.1", x_forwarded_proto="https")) and not deps.is_https(req("10.0.0.5", x_forwarded_proto="https"))
+
+
+def test_radius_port_is_same_inside_and_outside_container():
+    """Подтверждение push позже 30 с: conntrack уже забыл запрос, и ответ уходит с порта контейнера — он обязан совпасть с опубликованным."""
+    compose = Path(__file__).resolve().parents[2] / "deploy" / "compose.yml"
+    if not compose.exists():
+        pytest.skip("нет каталога deploy рядом с тестами")
+    assert "${MFA_GATE_RADIUS_PORT:?}:${MFA_GATE_RADIUS_PORT:?}/udp" in compose.read_text()

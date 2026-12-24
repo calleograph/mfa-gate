@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func)
+from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -53,6 +53,8 @@ class Group(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     # имя или DN группы каталога: участники каталога считаются членами этой группы без ручного добавления
     directory_group: Mapped[str | None] = mapped_column(String(1024))
+    # «Имя=значение» (packet.REPLY_ATTRIBUTES): передаётся VPN-шлюзу в Access-Accept, шлюз назначает по ним права
+    radius_attributes: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     created_at: Mapped[datetime] = _created()
 
     users: Mapped[list[User]] = relationship(secondary="user_groups", back_populates="groups", lazy="raise")
@@ -209,15 +211,16 @@ class AuthRequest(Base):
     session_ref: Mapped[str | None] = mapped_column(String(64))                # вход в панель: id сессии, которой выдан этот push
     device_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"))
     policy_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("policies.id", ondelete="SET NULL"))
-    created_at: Mapped[datetime] = _created()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PushOutbox(Base):
     __tablename__ = "push_outbox"
+    __table_args__ = (Index("ix_push_outbox_queued", "id", postgresql_where=text("status = 'queued'")),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    auth_request_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("auth_requests.id", ondelete="CASCADE"))
+    auth_request_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("auth_requests.id", ondelete="CASCADE"), index=True)
     device_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"))
     status: Mapped[str] = mapped_column(String(16), default="queued")          # queued | sent | failed | skipped
     attempts: Mapped[int] = mapped_column(Integer, default=0)

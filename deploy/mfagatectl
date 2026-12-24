@@ -138,6 +138,10 @@ cmd_backup() {   # backup [метка] — pg_dump в каталог с мани
   printf 'version=%s\nschema=%s\ncreated=%s\nmaster_key_sha256=%s\n' "$MFA_GATE_VERSION" "$rev" "$ts" \
     "$(sha256sum "$DATA/secrets/master.key" | cut -c1-16)" > "$dir/manifest"
   chmod -R go-rwx "$dir"
+  if [[ "$label" == auto ]]; then   # по расписанию: хранятся последние N копий; ручные и сделанные перед обновлением не удаляются
+    find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*Z-auto' | sort -r | tail -n "+$((${MFA_GATE_BACKUP_KEEP:-14} + 1))" \
+      | while IFS= read -r old; do rm -rf -- "$old"; done
+  fi
   # shortcut: мастер-ключ в копию не кладётся (храните отдельно); при необходимости шифрованного комплекта — добавить gpg/age
   echo "$dir"
 }
@@ -151,12 +155,12 @@ cmd_restore() {   # restore <каталог копии>
   key_now="$(sha256sum "$DATA/secrets/master.key" | cut -c1-16)"
   key_then="$(grep '^master_key_sha256=' "$dir/manifest" | cut -d= -f2)"
   [[ "$key_now" == "$key_then" ]] || die "копия сделана с другим мастер-ключом: верните прежний data/secrets/master.key"
-  say "остановка api/radius/worker"
-  dc stop api radius worker
-  say "восстановление базы из $dir"
+  say "восстановление базы из $dir (сервисы работают, пока копия не загружена целиком)"
   dc exec -T postgres psql -U mfagate -d postgres -qc 'DROP DATABASE IF EXISTS mfa_gate_restore' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'CREATE DATABASE mfa_gate_restore' >/dev/null
-  dc exec -T postgres pg_restore -U mfagate -d mfa_gate_restore --no-owner < "$dir/db.dump" || die "pg_restore не выполнен, рабочая база не тронута"
+  dc exec -T postgres pg_restore -U mfagate -d mfa_gate_restore --no-owner < "$dir/db.dump" || die "pg_restore не выполнен, рабочая база не тронута, сервисы не останавливались"
+  say "остановка api/radius/worker"
+  dc stop api radius worker
   # подмена базы по имени: прежняя остаётся как mfa_gate_prev до следующего restore
   dc exec -T postgres psql -U mfagate -d postgres -qc \
     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='mfagate' AND pid<>pg_backend_pid();" >/dev/null
@@ -166,6 +170,32 @@ cmd_restore() {   # restore <каталог копии>
   dc up -d
   wait_healthy 180 || die "после восстановления сервисы не стали healthy: ./mfagatectl logs"
   say "восстановлено; прежняя база сохранена как mfa_gate_prev"
+}
+
+cmd_auto_backup() {   # auto-backup on [ЧЧ:ММ] | off | status — ежедневная копия таймером systemd
+  load_env
+  local unit="$COMPOSE_PROJECT_NAME-backup" dir=/etc/systemd/system at="${2:-03:30}"
+  case "${1:-status}" in
+    on)
+      command -v systemctl >/dev/null || die "нет systemd: добавьте в планировщик ежедневный запуск $HERE/mfagatectl backup auto"
+      [[ "$at" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "время в формате ЧЧ:ММ, получено: $at"
+      (( EUID == 0 )) || die "нужны права root: sudo mfagatectl auto-backup on"
+      printf '[Unit]\nDescription=MFA Gate backup (%s)\nAfter=docker.service\n\n[Service]\nType=oneshot\nEnvironment="MFA_GATE_ENV_FILE=%s"\nExecStart="%s" backup auto\n' \
+        "$COMPOSE_PROJECT_NAME" "$(realpath "$ENV_FILE")" "$HERE/mfagatectl" > "$dir/$unit.service"
+      printf '[Unit]\nDescription=MFA Gate daily backup (%s)\n\n[Timer]\nOnCalendar=*-*-* %s:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
+        "$COMPOSE_PROJECT_NAME" "$at" > "$dir/$unit.timer"
+      systemctl daemon-reload && systemctl enable --quiet "$unit.timer" && systemctl restart "$unit.timer" || die "таймер $unit.timer не включён"
+      say "ежедневная копия в $at, хранятся последние ${MFA_GATE_BACKUP_KEEP:-14} (MFA_GATE_BACKUP_KEEP), каталог $BACKUPS"
+      say "копии лежат на этом же сервере: забирайте их и мастер-ключ в другое место" ;;
+    off)
+      [[ -f "$dir/$unit.timer" ]] || { say "автоматические копии не включены"; return 0; }
+      (( EUID == 0 )) || die "нужны права root: sudo mfagatectl auto-backup off"
+      systemctl disable --now --quiet "$unit.timer" || true
+      rm -f "$dir/$unit.timer" "$dir/$unit.service"; systemctl daemon-reload
+      say "автоматические копии выключены; сделанные копии сохранены" ;;
+    status) if [[ -f "$dir/$unit.timer" ]]; then systemctl list-timers --no-pager "$unit.timer"; else say "автоматические копии не включены: sudo mfagatectl auto-backup on"; fi ;;
+    *) die "использование: mfagatectl auto-backup on [ЧЧ:ММ] | off | status" ;;
+  esac
 }
 
 cmd_update() {   # update <версия>
@@ -226,6 +256,8 @@ cmd_diagnose() {   # сводка в терминал + архив для под
     echo; echo "== публичный адрес"; curl -fsSI --max-time 5 "$MFA_GATE_PUBLIC_URL/health/live" | head -n1 || echo "недоступен с этого хоста: $MFA_GATE_PUBLIC_URL"
     echo "== диск"; df -h "$DATA" | tail -n1; du -sh "$DATA/postgres" 2>/dev/null || true
     echo "== резервные копии"; ls -1t "$BACKUPS" | grep -v '^diag-' | head -n5 || true
+    [[ -n "$(find "$BACKUPS" -mindepth 2 -maxdepth 2 -name db.dump -mtime -7 2>/dev/null | head -n1)" ]] \
+      || echo "WARN нет резервных копий за последние 7 дней: sudo mfagatectl auto-backup on"
   } 2>&1 | tee "$tmp/summary.txt"
   for svc in api radius worker migrate postgres; do dc logs --no-color --tail 300 "$svc" > "$tmp/$svc.log" 2>&1 || true; done
   sed -E 's/^([A-Z_]*(PASSWORD|SECRET|KEY)[A-Z_]*)=.*/\1=***/' "$ENV_FILE" > "$tmp/env.masked"
@@ -248,6 +280,7 @@ cmd_uninstall() {   # uninstall [--purge] — остановить и удали
   if [[ "${1:-}" == --purge ]]; then
     read -r -p "Удалить ВСЕ данные MFA Gate ($DATA, $BACKUPS) без возможности восстановления? Введите DELETE: " answer
     [[ "$answer" == DELETE ]] || die "отменено"
+    cmd_auto_backup off
     dc down -v --remove-orphans
     # файлы базы принадлежат пользователю контейнера postgres; удаляем через образ postgres (он уже есть локально)
     docker run --rm -v "$DATA:/d" -v "$BACKUPS:/b" postgres:16-alpine find /d /b -mindepth 1 -delete \
@@ -256,6 +289,7 @@ cmd_uninstall() {   # uninstall [--purge] — остановить и удали
     rm -f "$ENV_FILE"
     say "MFA Gate удалён вместе с данными"
   else
+    cmd_auto_backup off
     dc down --remove-orphans
     say "контейнеры удалены; данные сохранены в $DATA и $BACKUPS — повторный ./mfagatectl install вернёт систему"
   fi
@@ -273,6 +307,7 @@ usage() {
   rollback                вернуть версию и базу до последнего update
   check-update            проверить новую версию на GitHub
   backup                  резервная копия базы в MFA_GATE_BACKUPS
+  auto-backup on [ЧЧ:ММ] | off | status   ежедневная копия по расписанию, хранятся последние MFA_GATE_BACKUP_KEEP
   restore <каталог>       восстановить базу из копии
   diagnose                проверка и архив для поддержки без секретов
   admin <логин>           создать/восстановить главного администратора (временный пароль печатается один раз, при входе его нужно сменить)
@@ -296,12 +331,13 @@ main() {
     rollback) cmd_rollback ;;
     check-update) cmd_check_update ;;
     backup) cmd_backup "${1:-manual}" ;;
+    auto-backup) cmd_auto_backup "$@" ;;
     restore) cmd_restore "$@" ;;
     diagnose) cmd_diagnose ;;
     # -T: работают и без терминала (из скрипта, по ssh без -t); пароль, выданный здесь, при первом входе нужно сменить
     admin) load_env; dc exec -T api python -m mfa_gate create-admin --temporary "${1:?укажите логин}" ;;
     emergency) load_env; dc exec -T api python -m mfa_gate emergency-access "${1:?укажите логин}" ;;
-    radius-test) load_env; dc exec api python -m mfa_gate radius-test --host radius --port 1812 --user "${1:?укажите логин}" ;;
+    radius-test) load_env; dc exec api python -m mfa_gate radius-test --host radius --port "$MFA_GATE_RADIUS_PORT" --user "${1:?укажите логин}" ;;
     admin-init) cmd_admin_init ;;
     uninstall) cmd_uninstall "$@" ;;
     help|-h|--help) usage ;;

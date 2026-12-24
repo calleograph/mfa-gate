@@ -62,30 +62,56 @@ def _trusted() -> list:
     return [ipaddress.ip_network(n, strict=False) for n in items]
 
 
+# адреса, приславшие заголовки прокси без доверия: почти всегда reverse proxy, которого нет в MFA_GATE_TRUSTED_PROXIES
+# shortcut: память процесса, только для диагностики; при нескольких экземплярах api каждый видит прокси своих запросов
+untrusted_proxies: set[str] = set()
+PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
+
+
+def _from_trusted(request: Request) -> bool:
+    try:
+        peer = ipaddress.ip_address(request.client.host if request.client else "")
+    except ValueError:
+        return False
+    return any(peer in net for net in _trusted())
+
+
 def client_ip(request: Request) -> str:
     peer = request.client.host if request.client else "0.0.0.0"   # noqa: S104 — заглушка, если адрес клиента неизвестен
-    try:
-        if any(ipaddress.ip_address(peer) in net for net in _trusted()):
-            forwarded = request.headers.get("x-forwarded-for", "")
-            if forwarded:
-                last = forwarded.split(",")[-1].strip()   # последний адрес добавлен нашим прокси
-                return str(ipaddress.ip_address(last))     # мусор вместо адреса — ValueError, берём адрес соединения
-    except ValueError:
-        pass
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded and _from_trusted(request):
+        try:
+            return str(ipaddress.ip_address(forwarded.split(",")[-1].strip()))   # последний адрес добавлен нашим прокси
+        except ValueError:   # мусор вместо адреса — берём адрес соединения
+            pass
     return peer
+
+
+def network_ip(request: Request) -> str:
+    """Адрес для проверки «из какой сети». За недоверенным прокси он неизвестен (пусто): адрес самого прокси обычно внутренний,
+    и запрос из интернета прошёл бы как запрос из сети компании."""
+    if any(h in request.headers for h in PROXY_HEADERS) and not _from_trusted(request):
+        if request.client and len(untrusted_proxies) < 20:
+            untrusted_proxies.add(request.client.host)
+        return ""
+    return client_ip(request)
+
+
+def in_networks(ip: str, networks: str) -> bool:
+    nets = [n.strip() for n in networks.split(",") if n.strip()]
+    if not nets:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+        return any(addr in ipaddress.ip_network(n, strict=False) for n in nets)
+    except ValueError:
+        return False
 
 
 def is_https(request: Request) -> bool:
     """Схема запроса с учётом reverse proxy: X-Forwarded-Proto принимается только от доверенных адресов."""
-    peer = request.client.host if request.client else ""
-    try:
-        if any(ipaddress.ip_address(peer) in net for net in _trusted()):
-            proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-            if proto:
-                return proto == "https"
-    except ValueError:
-        pass
-    return request.url.scheme == "https"
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return proto == "https" if proto and _from_trusted(request) else request.url.scheme == "https"
 
 
 def cookie_secure(request: Request) -> bool:
@@ -143,6 +169,8 @@ async def _session_of(request: Request, session: AsyncSession, kind: str) -> tup
 
 
 async def admin_session(request: Request, session: AsyncSession = Depends(get_session)) -> tuple[AdminSession, User] | None:
+    if not in_networks(network_ip(request), settings().admin_networks):
+        return None
     return await _session_of(request, session, "admin")
 
 

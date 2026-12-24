@@ -128,7 +128,7 @@ async function filteredList(ctx, { title, desc, endpoint, filters, columns, empt
   return head;
 }
 
-const reqStatus = (r) => { const [s, t] = REQUEST_STATUS[r.status] || ['neutral', r.status]; return h('div', { class: 'cell-main' }, statusBadge(s, t), r.reason_text ? h('span', { class: 't2', text: r.reason_text }) : null); };
+const reqStatus = (r) => { const [s, t] = REQUEST_STATUS[r.status] || ['neutral', r.status]; return h('div', { class: 'cell-main' }, statusBadge(s, t), r.reason_text ? h('span', { class: 't2', text: r.reason_text }) : null, r.policy ? h('span', { class: 't2', text: `Политика: ${r.policy}` }) : null); };
 
 export function historyPage(ctx) {
   return filteredList(ctx, {
@@ -163,10 +163,11 @@ const FIX = {
   local_password: ['Неверный пароль. Задайте новый в карточке, если пользователь его забыл.', 'user', 'Найти пользователя'],
   unknown_user: ['Проверьте написание логина или заведите пользователя.', '#/users', 'К пользователям'],
   user_disabled: ['Учётная запись отключена. Включите её в карточке, если это ошибка.', 'user', 'Найти пользователя'],
-  policy_deny: ['Вход запрещён политикой — проверьте, какая политика сработала.', '#/policies', 'К политикам'],
+  policy_deny: ['Вход запрещён политикой — её название видно в истории входов этого пользователя.', '#/policies', 'К политикам'],
   invalid_otp: ['Проверьте время на телефоне пользователя; при повторах выпустите TOTP заново.', 'user', 'Найти пользователя'],
   push_denied: ['Пользователь отклонил запрос. Если он не входил сам — его пароль, вероятно, известен постороннему: смените пароль.', 'user', 'Найти пользователя'],
   push_expired: ['Телефон не ответил: проверьте интернет на нём и доставку push в диагностике.', '#/diagnostics', 'К диагностике'],
+  push_limited: ['Кто-то многократно запрашивал вход с верным паролем. Если это был не сам сотрудник — смените пароль; если телефон не получает запросы — проверьте доставку push.', 'user', 'Найти пользователя'],
   resource_disabled: ['Ресурс выключен — включите его, если доступ нужен.', '#/resources', 'К ресурсам'],
 };
 

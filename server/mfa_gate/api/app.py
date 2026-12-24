@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from ..config import settings
 from ..db import sessionmaker
@@ -44,13 +45,17 @@ def create_app() -> FastAPI:
         fields = [{"field": ".".join(str(x) for x in e["loc"][1:]), "message": e["msg"]} for e in exc.errors()]
         return JSONResponse({"code": "validation", "message": "Проверьте поля формы", "fields": fields}, status_code=422)
 
+    @app.exception_handler(IntegrityError)
+    async def conflict(_request: Request, _exc: IntegrityError):   # повтор имени при изменении или одновременном создании
+        return JSONResponse({"code": "exists", "message": "Объект с таким названием уже есть или был изменён одновременно"}, status_code=409)
+
     device_host = urlsplit(cfg.device_url).hostname
     split_hosts = device_host and device_host != urlsplit(cfg.public_url).hostname
 
     @app.middleware("http")
     async def device_host_only(request: Request, call_next):
         # внешний адрес телефонов отдаёт только Device API: ошибка в конфигурации прокси не откроет портал и панель из интернета
-        if split_hosts and (request.headers.get("host") or "").split(":")[0].lower() == device_host \
+        if split_hosts and (request.headers.get("host") or "").split(":")[0].rstrip(".").lower() == device_host \
                 and not request.url.path.startswith(("/api/device/", "/health/")):
             return JSONResponse({"code": "not_found", "message": "Не найдено"}, status_code=404)
         return await call_next(request)
@@ -64,8 +69,8 @@ def create_app() -> FastAPI:
         if not request.url.path.startswith("/api/docs"):
             response.headers.setdefault("Content-Security-Policy",
                                         "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
-        if request.url.path.startswith("/api/"):
-            response.headers.setdefault("Cache-Control", "no-store")
+        # страницы и модули — со сверкой по ETag (304): без заголовка браузер после обновления сервера сам решает, сколько держать старые
+        response.headers.setdefault("Cache-Control", "no-store" if request.url.path.startswith("/api/") else "no-cache")
         return response
 
     @app.get("/health/live", tags=["system"])

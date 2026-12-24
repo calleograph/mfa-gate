@@ -68,10 +68,10 @@ def cmd_worker(_args) -> None:
 
 async def _create_admin(login: str, password: str, display_name: str, temporary: bool = False) -> str:
     """Возвращает, что произошло: created | reset | promoted (обычный локальный пользователь стал главным администратором)."""
-    from sqlalchemy import select   # noqa: PLC0415
+    from sqlalchemy import delete, select   # noqa: PLC0415
 
     from .db import sessionmaker   # noqa: PLC0415
-    from .models import User   # noqa: PLC0415
+    from .models import AdminSession, User   # noqa: PLC0415
     from .security.crypto import hash_password   # noqa: PLC0415
     from .services.audit import audit   # noqa: PLC0415
     async with sessionmaker()() as session:
@@ -84,6 +84,8 @@ async def _create_admin(login: str, password: str, display_name: str, temporary:
             raise SystemExit("пользователь из каталога: назначьте роль в панели, пароль меняется в каталоге")
         user.password_hash, user.admin_role, user.status = hash_password(password), "superadmin", "active"
         user.must_change_password, user.failed_attempts, user.locked_until = temporary, 0, None
+        if user.id:   # восстановление доступа: сеансы, открытые со старым паролем, закрываются
+            await session.execute(delete(AdminSession).where(AdminSession.user_id == user.id))
         audit(session, "admin.created_cli", target=login, severity="warning", kind=kind)
         await session.commit()
     return kind

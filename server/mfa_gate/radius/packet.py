@@ -7,13 +7,20 @@ import secrets
 import struct
 from dataclasses import dataclass, field
 
-ACCESS_REQUEST, ACCESS_ACCEPT, ACCESS_REJECT, ACCESS_CHALLENGE = 1, 2, 3, 11
+ACCESS_REQUEST, ACCESS_ACCEPT, ACCESS_REJECT, ACCESS_CHALLENGE, STATUS_SERVER = 1, 2, 3, 11, 12
 
 USER_NAME, USER_PASSWORD, CHAP_PASSWORD, NAS_IP_ADDRESS = 1, 2, 3, 4
 REPLY_MESSAGE, STATE, CLASS, SESSION_TIMEOUT = 18, 24, 25, 27
-CALLING_STATION_ID, NAS_IDENTIFIER, MESSAGE_AUTHENTICATOR = 31, 32, 80
+CALLING_STATION_ID, NAS_IDENTIFIER, PROXY_STATE, MESSAGE_AUTHENTICATOR = 31, 32, 33, 80
 
 MAX_PACKET = 4096
+
+# атрибуты, которые группа может передать шлюзу: имя → (тип, код производителя, повторяется ли в одном ответе)
+VENDOR_SPECIFIC, MIKROTIK = 26, 14988
+REPLY_ATTRIBUTES: dict[str, tuple[int, int | None, bool]] = {
+    "Filter-Id": (11, None, True), "Class": (CLASS, None, True), "Framed-Pool": (88, None, False),
+    "Mikrotik-Group": (3, MIKROTIK, False), "Mikrotik-Address-List": (19, MIKROTIK, True),
+}
 
 
 class PacketError(ValueError):
@@ -51,6 +58,33 @@ def decode(data: bytes) -> Packet:
         attrs.append((atype, data[pos + 2:pos + alen]))
         pos += alen
     return Packet(code, identifier, data[4:20], attrs)
+
+
+def parse_reply_attribute(line: str) -> tuple[str, str]:
+    """«Filter-Id=staff» → (каноническое имя, значение); ValueError с понятным текстом — для формы группы."""
+    raw, sep, value = line.partition("=")
+    name = next((n for n in REPLY_ATTRIBUTES if n.lower() == raw.strip().lower()), None)
+    value = value.strip()
+    if not sep or name is None:
+        raise ValueError(f"«{line.strip()}»: нужна запись Имя=значение, имя — одно из: {', '.join(REPLY_ATTRIBUTES)}")
+    if not value or len(value.encode()) > 200 or not value.isprintable():
+        raise ValueError(f"{name}: значение от 1 до 200 байт, без управляющих символов")
+    return name, value
+
+
+def encode_reply_attributes(lines: list[str], limit: int = 16) -> list[tuple[int, bytes]]:
+    """Атрибуты групп пользователя для Access-Accept: без повторов; однозначные (пул, профиль) — только первый."""
+    out: list[tuple[int, bytes]] = []
+    seen: set[str] = set()
+    for line in dict.fromkeys(lines):
+        name, value = parse_reply_attribute(line)
+        atype, vendor, multiple = REPLY_ATTRIBUTES[name]
+        if name in seen and not multiple:
+            continue
+        seen.add(name)
+        data = value.encode()
+        out.append((atype, data) if vendor is None else (VENDOR_SPECIFIC, struct.pack("!IBB", vendor, atype, len(data) + 2) + data))
+    return out[:limit]
 
 
 def _encode_attrs(attributes: list[tuple[int, bytes]]) -> bytes:
@@ -114,7 +148,9 @@ def verify_message_authenticator(data: bytes, packet: Packet, secret: bytes) -> 
 
 def encode_response(code: int, request: Packet, secret: bytes, attributes: list[tuple[int, bytes]]) -> bytes:
     """Ответ с Message-Authenticator первым атрибутом (RFC 3579 + рекомендация против BlastRADIUS) и Response Authenticator."""
-    attrs = _encode_attrs([(MESSAGE_AUTHENTICATOR, b"\x00" * 16), *attributes])
+    # Proxy-State возвращается без изменений и в том же порядке (RFC 2865 §5.33): иначе промежуточный RADIUS-прокси отбросит ответ
+    proxy_state = [(t, v) for t, v in request.attributes if t == PROXY_STATE]
+    attrs = _encode_attrs([(MESSAGE_AUTHENTICATOR, b"\x00" * 16), *attributes, *proxy_state])
     length = 20 + len(attrs)
     header = struct.pack("!BBH", code, request.identifier, length)
     ma = hmac.new(secret, header + request.authenticator + attrs, hashlib.md5).digest()

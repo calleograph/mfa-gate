@@ -81,6 +81,16 @@ if run "$CTL" restore "$backup"; then
   [[ "$left" == 0 ]] && ok "восстановление вернуло состояние копии" || bad "восстановление: запись после копии осталась"
 else bad "restore"; fi
 
+cp -r "$backup" "$WORK/broken" && head -c 2000 "$backup/db.dump" > "$WORK/broken/db.dump" && ( cd "$WORK/broken" && sha256sum db.dump > SHA256SUMS )
+run "$CTL" restore "$WORK/broken" && bad "повреждённая копия принята" \
+  || { [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/health/ready")" == 200 ]] && ok "повреждённая копия отклонена, сервисы не останавливались" || bad "после неудачного restore сервис не работает"; }
+for d in 20200101 20200102 20200103; do mkdir -p "$WORK/backups/${d}T000000Z-auto"; done; mkdir -p "$WORK/backups/20200101T000000Z-manual"
+sed -i 's|^MFA_GATE_BACKUP_KEEP=.*|MFA_GATE_BACKUP_KEEP=2|' "$MFA_GATE_ENV_FILE"
+run "$CTL" backup auto
+left="$(cd "$WORK/backups" && ls -d ./*Z-auto | wc -l)"
+[[ "$left" == 2 && -d "$WORK/backups/20200103T000000Z-auto" && -d "$WORK/backups/20200101T000000Z-manual" ]] \
+  && ok "копии по расписанию: хранятся последние 2, ручные не тронуты" || bad "очистка копий: осталось $left"
+
 step "обновление и откат"
 docker tag mfa-gate:0.1.0 mfa-gate:0.1.1
 if run "$CTL" update 0.1.1; then

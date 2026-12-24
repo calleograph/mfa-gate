@@ -19,8 +19,9 @@ export async function overview(ctx) {
     { title: 'Подключите сотрудников', text: 'Сотрудники сами настраивают второй фактор в личном кабинете из сети компании; телефон можно привязать и из карточки пользователя.', href: '#/users', done: d.devices + d.totp > 0 },
   ];
   const doneCount = steps.filter((s) => s.done).length;
-  const nextIdx = steps.findIndex((s) => s.done === false);
-  const setupDone = nextIdx === -1;
+  // необязательные шаги не держат чек-лист на экране вечно: без каталога или политик система полностью рабочая
+  const setupDone = !steps.some((s) => s.done === false && !s.optional);
+  const nextIdx = steps.findIndex((s) => s.done === false && !s.optional);
 
   const progress = h('div', { class: 'progress' }, h('span', { class: 'bar', 'aria-hidden': 'true' }, h('i')), h('span', { text: `${doneCount} из ${steps.length}` }));
   progress.querySelector('i').style.setProperty('--p', String(doneCount / steps.length));

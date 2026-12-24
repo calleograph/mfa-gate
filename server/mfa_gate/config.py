@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8080"   # внутренний адрес портала сотрудника и панели (/admin/)
     device_url: str = ""          # внешний адрес Device API для телефонов (в QR привязки); пусто — как public_url
     server_name: str = "MFA Gate"
-    version: str = "0.3.3"
+    version: str = "0.4.0"
 
     # сколько ждать ответа на push; шлюзу нужен RADIUS-таймаут больше этого значения (рекомендуется >= 60 с)
     push_timeout: int = 45
@@ -32,11 +32,13 @@ class Settings(BaseSettings):
     portal_enroll_groups: str = ""
     admin_session_minutes: int = 30
     cookie_secure: str = "auto"   # auto — Secure, если запрос пришёл по HTTPS (в том числе через reverse proxy); true | false
+    admin_networks: str = ""      # из каких сетей открывается панель; пусто — из любых (ограничивает прокси или межсетевой экран)
     trusted_proxies: str = "auto"   # X-Forwarded-For/Proto принимаются только от них; auto — loopback и шлюз сети контейнера
 
     # блокировки после ошибок первого/второго фактора
     lockout_threshold: int = 8
     lockout_minutes: int = 15
+    push_limit: int = 5           # неподтверждённых push на пользователя за 10 минут, дальше — код или отказ; 0 — без ограничения
 
     push_fcm_credentials_file: str = ""   # service account JSON для FCM HTTP v1; пусто — FCM выключен
     push_hms_app_id: str = ""

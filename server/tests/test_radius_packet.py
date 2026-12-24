@@ -62,3 +62,25 @@ def test_response_is_verifiable_by_client():
 def test_malformed_packets_rejected(data):
     with pytest.raises(rp.PacketError):
         rp.decode(data)
+
+
+def test_response_returns_proxy_state_in_order():
+    request = rp.decode(rp.encode_request(7, b"secret", [(rp.PROXY_STATE, b"one"), (rp.USER_NAME, b"u"), (rp.PROXY_STATE, b"two")]))
+    reply = rp.decode(rp.encode_response(rp.ACCESS_REJECT, request, b"secret", [(rp.REPLY_MESSAGE, b"no")]))
+    assert [v for t, v in reply.attributes if t == rp.PROXY_STATE] == [b"one", b"two"]
+
+
+def test_password_with_code_in_one_field():
+    from mfa_gate.radius.server import PASSWORD_OTP_RE
+    assert PASSWORD_OTP_RE.fullmatch("p,a,ss,123456").groups() == ("p,a,ss", "123456")
+    for plain in ("password123456", "password,12345", "password,1234567", ",123456", "123456"):
+        assert PASSWORD_OTP_RE.fullmatch(plain) is None
+
+
+def test_group_attributes_for_gateway():
+    out = rp.encode_reply_attributes(["Filter-Id=staff", "filter-id = admins", "Framed-Pool=a", "Framed-Pool=b", "Mikrotik-Address-List=vpn-staff"])
+    assert out[:3] == [(11, b"staff"), (11, b"admins"), (88, b"a")], "пул — только первый"
+    assert out[3] == (26, b"\x00\x00\x3a\x8c" + bytes([19, 11]) + b"vpn-staff")   # RFC 2865 §5.26: Vendor-Id 14988, тип, длина, значение
+    for bad in ("Filter-Id", "Filter-Id=", "Session-Timeout=1", "Class=" + "я" * 101, "Class=a\nb"):
+        with pytest.raises(ValueError):
+            rp.parse_reply_attribute(bad)

@@ -326,6 +326,8 @@ def test_policy_deny_and_group_exception(ctx):
     try:
         pkt, _ = radius(f"eve-{RUN}", "Correct-Horse-Battery-1", ctx.radius_secret)
         assert pkt.code == rp.ACCESS_REJECT and "политик" in (pkt.text(rp.REPLY_MESSAGE) or "")
+        denied = ctx.ok(ctx.api.get("/api/v1/auth-requests", params={"login": f"eve-{RUN}", "reason": "policy_deny"}))["items"]
+        assert denied[0]["policy"] == deny["name"], "в истории видно, какая политика сработала"
         ctx.ok(ctx.api.put(f"/api/v1/policies/{deny['id']}", json={"name": f"allow {RUN}", "priority": 1, "resource_ids": [ctx.resource["id"]],
                                                                   "groups": [group["name"]], "action": "allow"}))
         pkt, _ = radius(f"eve-{RUN}", "Correct-Horse-Battery-1", ctx.radius_secret)
@@ -693,3 +695,112 @@ def test_portal_and_admin_addresses(ctx):
     assert httpx.get(f"{URL}/", headers={"Host": host}).status_code == 404, "внешний адрес телефонов не отдаёт портал"
     assert httpx.get(f"{URL}/api/v1/portal/me", headers={"Host": host}).status_code == 404
     assert httpx.get(f"{URL}/api/device/v1/ping", headers={"Host": host}).status_code == 401, "Device API доступен"
+
+
+def _totp_user(ctx, name: str) -> tuple[str, str]:
+    user = ctx.user(name)
+    issued = ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp"))
+    # подтверждаем кодом прошлого шага: текущий остаётся свободным для входа (окно ±1)
+    ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp/{issued['factor_id']}/confirm", json={"code": totp.code_at(issued["secret"], time.time() - 30)}))
+    return f"{name}-{RUN}", issued["secret"]
+
+
+def test_password_and_code_in_one_field(ctx):
+    login, secret = _totp_user(ctx, "olga")
+    code = totp.code_at(secret)
+    pkt, _ = radius(login, f"Correct-Horse-Battery-1,{code}", ctx.radius_secret)
+    assert pkt.code == rp.ACCESS_ACCEPT
+    pkt, _ = radius(login, f"Correct-Horse-Battery-1,{code}", ctx.radius_secret)
+    assert pkt.code == rp.ACCESS_REJECT, "принятый код повторно не действует"
+    pkt, _ = radius(login, f"wrong,{totp.code_at(secret, time.time() + 30)}", ctx.radius_secret)
+    assert pkt.code == rp.ACCESS_REJECT, "верный код не заменяет пароль"
+
+
+def test_open_challenges_do_not_bypass_lockout(ctx):
+    """Запросы кода, открытые до блокировки, не дают перебирать коды после неё."""
+    login, secret = _totp_user(ctx, "nina")
+    states = [radius(login, "Correct-Horse-Battery-1", ctx.radius_secret)[0].get(rp.STATE) for _ in range(9)]
+    good = totp.code_at(secret)
+    for state in states[:8]:
+        assert radius(login, "000000" if good != "000000" else "111111", ctx.radius_secret, state=state)[0].code == rp.ACCESS_REJECT
+    pkt, _ = radius(login, totp.code_at(secret), ctx.radius_secret, state=states[8])
+    assert pkt.code == rp.ACCESS_REJECT
+    last = ctx.ok(ctx.api.get("/api/v1/auth-requests", params={"login": login, "reason": "locked"}))
+    assert last["total"] == 1
+
+
+def test_push_flood_is_limited(ctx):
+    user = ctx.user("fred")
+    phone = ctx.enroll("fred")
+    body = {"login": f"fred-{RUN}", "password": "Correct-Horse-Battery-1"}
+    for _ in range(5):
+        assert ctx.ok(ctx.api.post("/api/v1/access-requests", json=body))["status"] == "pending"
+    blocked = ctx.ok(ctx.api.post("/api/v1/access-requests", json=body))
+    assert blocked["status"] == "rejected" and blocked["reason"] == "push_limited"
+    assert len(ctx.pending(phone)) == 5
+    # с TOTP сотрудник входит и во время ограничения
+    issued = ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp"))
+    ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp/{issued['factor_id']}/confirm", json={"code": totp.code_at(issued["secret"], time.time() - 30)}))
+    asked = ctx.ok(ctx.api.post("/api/v1/access-requests", json=body))
+    assert asked["status"] == "challenge"
+    assert ctx.ok(ctx.api.post(f"/api/v1/access-requests/{asked['id']}/otp", json={"code": totp.code_at(issued["secret"])}))["status"] == "accepted"
+
+
+def test_status_server_and_proxy_state(ctx):
+    data = bytearray(rp.encode_request(9, ctx.radius_secret.encode(), [(rp.PROXY_STATE, b"hop-1")]))
+    data[0] = rp.STATUS_SERVER
+    data[22:38] = b"\x00" * 16
+    data[22:38] = __import__("hmac").new(ctx.radius_secret.encode(), bytes(data), "md5").digest()
+    pkt, _ = radius("", "", ctx.radius_secret, raw=bytes(data))
+    assert pkt.code == rp.ACCESS_ACCEPT and pkt.get(rp.PROXY_STATE) == b"hop-1"
+
+
+def test_group_rename_keeps_policies_and_used_group_is_not_deleted(ctx):
+    group = ctx.ok(ctx.api.post("/api/v1/groups", json={"name": f"staff-{RUN}"}), 201)
+    other = ctx.ok(ctx.api.post("/api/v1/groups", json={"name": f"other-{RUN}"}), 201)
+    policy = ctx.ok(ctx.api.post("/api/v1/policies", json={"name": f"rename {RUN}", "enabled": False, "groups": [f"STAFF-{RUN}", "Чужая"],
+                                                           "exclude_groups": [group["name"]], "action": "deny"}), 201)
+    try:
+        ctx.ok(ctx.api.put(f"/api/v1/groups/{group['id']}", json={"name": f"team-{RUN}"}))
+        now = next(p for p in ctx.ok(ctx.api.get("/api/v1/policies"))["items"] if p["id"] == policy["id"])
+        assert now["groups"] == [f"team-{RUN}", "Чужая"] and now["exclude_groups"] == [f"team-{RUN}"]
+        assert ctx.api.put(f"/api/v1/groups/{other['id']}", json={"name": f"team-{RUN}"}).status_code == 409, "повтор имени — 409, а не 500"
+        used = ctx.api.delete(f"/api/v1/groups/{group['id']}")
+        assert used.status_code == 409 and used.json()["code"] == "group_in_use"
+    finally:
+        ctx.api.delete(f"/api/v1/policies/{policy['id']}")
+    ctx.ok(ctx.api.delete(f"/api/v1/groups/{group['id']}"), 204)
+    ctx.ok(ctx.api.delete(f"/api/v1/groups/{other['id']}"), 204)
+
+
+def test_group_attributes_reach_gateway(ctx):
+    body = {"name": f"gwattr-{RUN}", "radius_attributes": ["filter-id=staff", "Mikrotik-Address-List=vpn-staff"]}
+    bad = ctx.api.post("/api/v1/groups", json={**body, "radius_attributes": ["User-Name=root"]})
+    assert bad.status_code == 422
+    group = ctx.ok(ctx.api.post("/api/v1/groups", json=body), 201)
+    assert group["radius_attributes"][0] == "Filter-Id=staff"
+    ctx.user("gina", group_ids=[group["id"]])
+    phone = ctx.enroll("gina")
+    t, box = in_thread(radius, f"gina-{RUN}", "Correct-Horse-Battery-1", ctx.radius_secret, timeout=PUSH_TIMEOUT + 10)
+    ctx.ok(ctx.decide(phone, ctx.pending(phone)[0], "approve"))
+    t.join()
+    pkt, _ = box["result"]
+    assert pkt.code == rp.ACCESS_ACCEPT and pkt.get(11) == b"staff" and pkt.get(26).endswith(b"vpn-staff")
+    wrong, _ = radius(f"gina-{RUN}", "bad-password", ctx.radius_secret)
+    assert wrong.code == rp.ACCESS_REJECT and wrong.get(11) is None, "отказ не раскрывает группы"
+
+
+def test_password_reset_closes_sessions(ctx):
+    user = ctx.user("sam")
+    p = Portal()
+    p.login(f"sam-{RUN}")
+    ctx.ok(p.get("/me"))
+    ctx.ok(ctx.api.patch(f"/api/v1/users/{user['id']}", json={"password": "Another-Horse-Battery-2"}))
+    assert p.get("/me").status_code == 401
+
+
+def test_static_is_revalidated_after_update():
+    first = httpx.get(f"{URL}/assets/js/app.js")
+    assert first.headers["cache-control"] == "no-cache"
+    assert httpx.get(f"{URL}/assets/js/app.js", headers={"If-None-Match": first.headers["etag"]}).status_code == 304
+    assert httpx.get(f"{URL}/api/v1/portal/app").headers["cache-control"] == "no-store"

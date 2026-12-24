@@ -167,6 +167,10 @@ curl -fsS --max-time 10 "http://127.0.0.1:$MFA_GATE_HTTP_PORT/admin/" 2>>"$LOG" 
   || fail "панель не открывается" "sudo $CTL logs api"
 ss -H -lun "sport = :$MFA_GATE_RADIUS_PORT" | grep -q . && ok "RADIUS слушает UDP $MFA_GATE_RADIUS_PORT" || fail "RADIUS не слушает порт $MFA_GATE_RADIUS_PORT" "sudo $CTL logs radius"
 ln -sf "$CTL" /usr/local/bin/mfagatectl && ok "команда управления: mfagatectl (status, logs, update, backup, diagnose …)"
+if [[ ! -f "/etc/systemd/system/${COMPOSE_PROJECT_NAME:-mfa-gate}-backup.timer" ]]; then
+  "$CTL" auto-backup on >> "$LOG" 2>&1 && ok "ежедневная резервная копия в 03:30 (выключить: mfagatectl auto-backup off)" \
+    || echo "  резервные копии по расписанию не включены — позже: sudo mfagatectl auto-backup on"
+fi
 
 printf '\n'
 bold "Готово. MFA Gate $MFA_GATE_VERSION установлен."

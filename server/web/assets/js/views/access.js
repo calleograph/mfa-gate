@@ -21,9 +21,10 @@ export function groupsPage(ctx) {
       { name: 'name', label: 'Название', required: true },
       { name: 'description', label: 'Описание', type: 'textarea', rows: 2 },
       { name: 'directory_group', label: 'Группа каталога', mono: true, placeholder: 'CN=VPN Users,OU=Groups,DC=corp,DC=example,DC=org', hint: 'DN или CN группы AD/LDAP. Пусто — группа только локальная, участников добавляют в карточке пользователя.' },
+      { name: 'radius_attributes', label: 'Передавать VPN-шлюзу', type: 'tags', mono: true, placeholder: 'Filter-Id=vpn-staff', hint: 'Шлюз получит это при входе участника и назначит права. Имя=значение, Enter после каждого. Имена: Filter-Id, Class, Framed-Pool, Mikrotik-Group, Mikrotik-Address-List.' },
     ],
-    toBody: (v) => ({ name: v.name, description: v.description || '', directory_group: v.directory_group || null }),
-    deleteText: (g) => `Группа исчезнет у ${g.directory_group ? 'всех её участников, в том числе пришедших из каталога' : `${num(g.members)} участников`}, а политики, которые на неё ссылаются по имени, перестанут срабатывать для них.`,
+    toBody: (v) => ({ name: v.name, description: v.description || '', directory_group: v.directory_group || null, radius_attributes: v.radius_attributes || [] }),
+    deleteText: (g) => `Группа исчезнет у ${g.directory_group ? 'всех её участников, в том числе пришедших из каталога' : `${num(g.members)} участников`}. Группу, которая используется в политике, удалить нельзя.`,
   });
 }
 
