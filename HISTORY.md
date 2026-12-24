@@ -148,3 +148,8 @@
 - Основные файлы: `deploy/{compose.yml,mfagatectl,.env.example}`, `server/mfa_gate/{models,config}.py`, `server/mfa_gate/radius/{packet,server}.py`, `server/mfa_gate/services/authflow.py`, `server/mfa_gate/api/manage.py`, `server/migrations/versions/0006_group_radius_attributes.py`, `server/web/assets/js/views/{access,publication}.js`, `server/tests/*`, `wiki/**`, `docs/**`, `README*.md`.
 - Результат: ruff, юнит 70, LDAP 17, Docker-стенд 16/16 (сквозные 37).
 - Незавершено: телефон имитировала программа; доступ телефона через интернет, шлюзы других производителей, VPN-клиенты macOS, iOS и Android не проверены; ответ RADIUS после 30 с на сервере с несколькими адресами не проверен; ошибка 720 у L2TP в Windows после переключения с SSTP устраняется перезапуском службы RasMan, причина на стороне Windows.
+
+## 2026-12-25 — выпуск 0.4.0 и обновление тестового сервера
+- Сделано: CI зелёный, тег v0.4.0, выпуск не предварительный (APK на постоянном ключе, `SHA256SUMS` сходятся, образ `ghcr.io/calleograph/mfa-gate:0.4.0`); вики опубликована (87 страниц). Тестовый сервер обновлён 0.3.3 → 0.4.0 по инструкции, включены ежедневные копии.
+- Результат: данные совпали (пользователи 9, устройства 4, RADIUS-клиент 1), `/health/ready` — 0.4.0, диагностика без ошибок (предупреждения: HTTP, push не настроен, каталог без проверенного TLS); служба ежедневной копии на systemd отработала.
+- Основные файлы: `docs/testing.md`, `PROJECT.md`.
