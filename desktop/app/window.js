@@ -69,7 +69,7 @@ function loginForm() {
     h('div', { class: 'field' }, h('label', { for: 'profile', text: 'Подключение' }), h('div', { class: 'row' }, pick,
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Добавить профиль', title: 'Добавить профиль', on: { click: choose } }, icon('plus')),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Удалить профиль', title: 'Удалить профиль', on: { click: drop } }, icon('trash-2')))),
-    field('Логин', login), h('div', { class: 'field' }, h('label', { for: 'password', text: 'Пароль' }), h('div', { class: 'row' }, password, eye)),
+    field('Логин', login), h('div', { class: 'field' }, h('label', { for: 'password', text: 'Пароль' }), h('div', { class: 'secret' }, password, eye)),
     alertBox(fault || S.status.error), btn('Подключиться', 'primary'));
   queueMicrotask(() => (p.login ? password : login).focus());
   return [state('off', 'globe-lock', 'Не подключено', 'Логин и пароль — как на рабочем компьютере'), f];

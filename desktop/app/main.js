@@ -85,7 +85,7 @@ function updateTray() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 440, height: 720, minWidth: 360, minHeight: 560, show: false, icon: ICON, title: 'MFA Gate VPN', autoHideMenuBar: true,
+    width: 440, height: 760, minWidth: 360, minHeight: 560, show: false, icon: ICON, title: 'MFA Gate VPN', autoHideMenuBar: true,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b1220' : '#eaf2fd',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
   });

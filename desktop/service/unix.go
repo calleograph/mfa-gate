@@ -64,5 +64,6 @@ func dnsScript() []string {
 	if err != nil {
 		return nil
 	}
-	return []string{"script-security 2", "up " + quote(self+" dns-up"), "down " + quote(self+" dns-down")}
+	// двойные кавычки: OpenVPN разбирает строку дважды, а в пути установки есть пробелы
+	return []string{"script-security 2", "up " + quote(quote(self)+" dns-up"), "down " + quote(quote(self)+" dns-down")}
 }

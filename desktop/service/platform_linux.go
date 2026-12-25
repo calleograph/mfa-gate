@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 )
@@ -25,13 +26,19 @@ func platformCommand(cmd string) bool {
 		servers, domain := pushedDNS()
 		dev := os.Getenv("dev")
 		if len(servers) > 0 {
-			exec.Command("resolvectl", append([]string{"dns", dev}, servers...)...).Run()
-			if domain != "" {
-				exec.Command("resolvectl", "domain", dev, domain).Run()
-			} else {
-				exec.Command("resolvectl", "domain", dev, "~.").Run()
+			if domain == "" {
+				domain = "~."
 			}
+			resolvectl(append([]string{"dns", dev}, servers...)...)
+			resolvectl("domain", dev, domain)
 		}
 	}
 	return cmd == "dns-up" || cmd == "dns-down"
+}
+
+// полный путь: OpenVPN запускает сценарий без PATH; ошибка попадёт в журнал подключения, но не оборвёт его
+func resolvectl(args ...string) {
+	if out, err := exec.Command("/usr/bin/resolvectl", args...).CombinedOutput(); err != nil {
+		fmt.Printf("DNS не настроен: %v %s\n", err, out)
+	}
 }
