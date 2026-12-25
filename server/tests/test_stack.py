@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import itertools
 import json
 import os
 import secrets
@@ -567,8 +568,10 @@ def test_openvpn_script_deferred_auth(ctx, tmp_path):
 class Portal:
     """Браузер сотрудника: свой адрес через X-Forwarded-For (стенд доверяет шлюзу сети контейнера)."""
 
-    def __init__(self, ip: str = "10.20.30.40") -> None:
-        self.c = httpx.Client(base_url=URL, timeout=40, headers={"X-Forwarded-For": ip})
+    _seat = itertools.count(1)   # у каждого свой компьютер: иначе быстрый прогон упирается в лимит входов с одного адреса
+
+    def __init__(self, ip: str = "") -> None:
+        self.c = httpx.Client(base_url=URL, timeout=40, headers={"X-Forwarded-For": ip or f"10.20.30.{next(self._seat)}"})
         self.csrf = ""
 
     def login(self, login: str, password: str = "Correct-Horse-Battery-1", status: int = 200) -> dict:
