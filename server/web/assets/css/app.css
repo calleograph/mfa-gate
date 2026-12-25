@@ -854,3 +854,4 @@ button.choice:focus-visible, a.choice:focus-visible { outline: 2px solid var(--f
 .letter { white-space: pre-line; padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r2); background: var(--surface); overflow-wrap: anywhere; }
 h1 + .auth-panel { margin-top: var(--s4); }
 .step .btn-row { grid-column: 2; }
+@media (max-width: 479px) { .simple .choices { grid-template-columns: minmax(0, 1fr); } }
