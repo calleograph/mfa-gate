@@ -170,7 +170,10 @@ def test_password_then_code_in_separate_step(ctx, net):  # noqa: F811
     client.connected()
 
     deadline = time.monotonic() + 20   # список обновляется раз в 15 секунд
-    while login not in [c["login"] for c in (state := ctx.ok(ctx.api.get("/api/v1/vpn")))["clients"]]:
+    while True:
+        state = ctx.ok(ctx.api.get("/api/v1/vpn"))
+        if login in [c["login"] for c in state["clients"]]:
+            break
         assert state["running"] and time.monotonic() < deadline, state
         time.sleep(1)
     ctx.ok(ctx.api.patch(f"/api/v1/users/{ctx.users['vpn-totp']['id']}", json={"status": "disabled"}))
