@@ -495,9 +495,9 @@ async def decide(session: AsyncSession, request_id: uuid.UUID, device: Device, d
     if decision not in ("approve", "deny") or not verify_decision(device.public_key, message, signature):
         audit(session, "device.bad_signature", actor=req.login, target=str(device.id), result="fail", severity="warning", request_id=str(req.id))
         return "bad_signature"
-    if req.status != "pending":
+    if req.status not in ("pending", "expired"):
         return "already_decided"
-    if req.expires_at and req.expires_at <= _now():
+    if req.status == "expired" or req.expires_at and req.expires_at <= _now():
         return "expired"
     return await _settle(session, req, decision == "approve", device_id=device.id)
 

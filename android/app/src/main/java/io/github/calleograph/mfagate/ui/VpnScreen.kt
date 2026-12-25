@@ -82,7 +82,7 @@ fun VpnScreen() {
                     PrimaryButton("Выбрать файл профиля", choose, Modifier.wide())
                 }
                 s is VpnState.Connecting -> {
-                    Hero(if (s.text.startsWith("Подтвердите")) R.drawable.ic_phone else R.drawable.ic_vpn, "Подключаемся", s.text, busy = true)
+                    Hero(if (s.waiting) R.drawable.ic_phone else R.drawable.ic_vpn, if (s.waiting) "Ждём подтверждения" else "Подключаемся", s.text, busy = true)
                     SecondaryButton("Отмена", { Vpn.cancel(ctx) }, Modifier.wide())
                 }
                 s is VpnState.NeedFactor -> Factor(s)

@@ -186,4 +186,7 @@ jobs:
             prerelease="--prerelease"
             printf '\n> **APK в этом выпуске — тестовые:** подписаны одноразовым ключом сборки. Для испытаний; следующую версию поверх них установить не получится — потребуется переустановка приложения и повторная привязка.\n' >> notes.md
           fi
+          # повторная сборка старого тега не должна стать «последним выпуском»: по нему сервер ищет обновления
+          last="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
+          [ "$(printf '%s\n' "$last" "$GITHUB_REF_NAME" | sort -V | tail -1)" = "$GITHUB_REF_NAME" ] || prerelease="$prerelease --latest=false"
           gh release create "$GITHUB_REF_NAME" dist/*.{apk,exe,deb,pkg} dist/SHA256SUMS --title "MFA Gate $VERSION" --notes-file notes.md --verify-tag $prerelease

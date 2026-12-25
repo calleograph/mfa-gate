@@ -4,6 +4,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import io.github.calleograph.mfagate.core.ApiException
@@ -13,7 +15,11 @@ import io.github.calleograph.mfagate.core.PushInfo
 import io.github.calleograph.mfagate.core.remainingText
 import io.github.calleograph.mfagate.net.DeviceAuth
 import io.github.calleograph.mfagate.net.HttpDeviceApi
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import java.time.Instant
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -55,6 +61,21 @@ class DeviceApiTest {
         assertEquals("pk", body["public_key"]!!.jsonPrimitive.content)
         assertEquals("none", body["push"]!!.jsonObject["provider"]!!.jsonPrimitive.content)
         assertTrue("token" in body["push"]!!.jsonObject) // token: null передаётся явно
+    }
+
+    /** Тело, пришедшее позже заголовков, на телефоне роняло приложение: NetworkOnMainThreadException. */
+    @Test fun `тело ответа читается не в вызывающем потоке`() = runTest {
+        val readers = mutableSetOf<Thread>()
+        val spy = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.proceed(chain.request())
+            val source = object : ForwardingSource(r.body!!.source()) {
+                override fun read(sink: Buffer, byteCount: Long): Long { readers += Thread.currentThread(); return super.read(sink, byteCount) }
+            }
+            r.newBuilder().body(source.buffer().asResponseBody(r.body!!.contentType())).build()
+        }.build()
+        web.enqueue(json("""{"items":[]}""").setBodyDelay(200, TimeUnit.MILLISECONDS))
+        assertTrue(HttpDeviceApi("Test/1", spy).pending(auth, 1).isEmpty())
+        assertTrue(readers.isNotEmpty() && Thread.currentThread() !in readers)
     }
 
     @Test fun `long-poll с заголовком Device`() = runTest {

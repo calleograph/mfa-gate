@@ -2,6 +2,7 @@ package io.github.calleograph.mfagate.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -198,7 +199,9 @@ object Glass {
 
 @Composable
 fun MfaGateTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalGlass provides if (dark) DarkGlass else LightGlass) {
-        MaterialTheme(colorScheme = if (dark) DarkScheme else LightScheme, typography = AppTypography, shapes = AppShapes, content = content)
+    val scheme = if (dark) DarkScheme else LightScheme
+    // фон экранов прозрачный, поэтому цвет текста по умолчанию Material не выводит сам: без этого он чёрный и в тёмной теме
+    CompositionLocalProvider(LocalGlass provides if (dark) DarkGlass else LightGlass, LocalContentColor provides scheme.onBackground) {
+        MaterialTheme(colorScheme = scheme, typography = AppTypography, shapes = AppShapes, content = content)
     }
 }

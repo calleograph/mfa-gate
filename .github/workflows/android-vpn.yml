@@ -26,6 +26,7 @@ jobs:
         run: |
           python -m venv server/.venv && server/.venv/bin/pip install -q -r server/requirements-dev.txt
           mkdir "$RUNNER_TEMP/stand" && MFA_GATE_E2E_DIR="$RUNNER_TEMP/stand" scripts/e2e.sh --stand
+          sed -i 's/^MFA_GATE_PUSH_TIMEOUT=.*/MFA_GATE_PUSH_TIMEOUT=90/' "$RUNNER_TEMP/stand/.env"   # на эмуляторе всё медленно, 10 с мало
           MFA_GATE_ENV_FILE="$RUNNER_TEMP/stand/.env" deploy/mfagatectl vpn on 10.0.2.2
           cat "$RUNNER_TEMP/stand/test.env" >> "$GITHUB_ENV"
       - name: APK для эмулятора
@@ -41,7 +42,7 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"; mkdir "$ANDROID_AVD_HOME"   # иначе avdmanager и emulator ищут устройства в разных папках
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n t -k "system-images;android-35;default;x86_64" -d pixel_6
-      - name: Вход через VPN на эмуляторе
+      - name: Телефон и VPN на эмуляторе
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           "$ANDROID_HOME/emulator/emulator" -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -partition-size 4096 > "$RUNNER_TEMP/emu.log" 2>&1 &

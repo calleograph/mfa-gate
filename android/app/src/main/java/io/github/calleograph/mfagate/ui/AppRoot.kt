@@ -6,10 +6,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +22,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import io.github.calleograph.mfagate.ui.theme.Glass
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -41,14 +36,14 @@ import io.github.calleograph.mfagate.App
 import io.github.calleograph.mfagate.R
 import androidx.compose.ui.res.painterResource
 
-private data class Tab(val route: String, val label: String, val icon: ImageVector? = null, val drawable: Int = 0)
+private data class Tab(val route: String, val label: String, val icon: Int)
 
 private val tabs = listOf(
-    Tab("requests", "Запросы", Icons.Filled.Notifications),
-    Tab("codes", "Коды", drawable = R.drawable.ic_code),
-    Tab("vpn", "VPN", drawable = R.drawable.ic_vpn),
-    Tab("servers", "Серверы", Icons.AutoMirrored.Filled.List),
-    Tab("settings", "Настройки", Icons.Filled.Settings),
+    Tab("requests", "Запросы", R.drawable.ic_bell),
+    Tab("codes", "Коды", R.drawable.ic_code),
+    Tab("vpn", "VPN", R.drawable.ic_vpn),
+    Tab("servers", "Серверы", R.drawable.ic_server),
+    Tab("settings", "Настройки", R.drawable.ic_settings),
 )
 
 /**
@@ -116,7 +111,7 @@ private fun MainShell(app: App, nav: NavHostController, route: String?, locked: 
                                     restoreState = true
                                 }
                             },
-                            icon = { if (t.icon != null) Icon(t.icon, contentDescription = null) else Icon(painterResource(t.drawable), contentDescription = null) },
+                            icon = { Icon(painterResource(t.icon), contentDescription = null) },
                             label = { Text(t.label) },
                         )
                     }

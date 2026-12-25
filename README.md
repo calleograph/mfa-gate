@@ -73,6 +73,10 @@ MFA Gate защищает удалённый доступ организации
 | --- | --- |
 | ![Личный кабинет: способы входа, резервные коды, сеансы](docs/images/portal.png) | ![Карточка пользователя: телефоны, коды TOTP, последние входы](docs/images/user-card.png) |
 
+| Подтверждение на телефоне Android |
+| --- |
+| ![Уведомление, экран «Это вы входите?» и «Вход подтверждён»](wiki/images/phone-request.png) |
+
 | Программа MFA Gate VPN: вход | Выбор второго фактора |
 | --- | --- |
 | ![Программа MFA Gate VPN: логин, пароль и кнопка «Подключить»](wiki/images/program-vpn-login.png) | ![Программа MFA Gate VPN: подтвердить на телефоне или ввести код](wiki/images/program-vpn-choice.png) |
@@ -130,7 +134,7 @@ sudo ./install.sh
 ```bash
 cd mfa-gate
 sudo git pull
-sudo mfagatectl update 0.7.0
+sudo mfagatectl update 0.7.1
 ```
 
 Резервные копии, восстановление и диагностика: [Резервное копирование](wiki/Резервное-копирование.md), [Диагностика](wiki/Диагностика.md).

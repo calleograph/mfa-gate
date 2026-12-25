@@ -107,7 +107,7 @@ class GateVpnService : VpnService() {
             if (BuildConfig.DEBUG) Log.d("vpn", "$name error=$error fatal=$fatal")
             when (name) {
                 "DYNAMIC_CHALLENGE" -> challenge = Challenge.parse(info)
-                "AUTH_PENDING" -> Vpn.state.value = VpnState.Connecting(Vpn.asking(this@GateVpnService))
+                "AUTH_PENDING" -> Vpn.state.value = VpnState.Connecting(Vpn.asking(this@GateVpnService), waiting = true)
                 "ASSIGN_IP" -> Vpn.state.value = VpnState.Connecting(getString(R.string.vpn_network))
                 "RECONNECTING" -> if (connected) Vpn.state.value = VpnState.Connecting(getString(R.string.vpn_reconnecting))
                 "CONNECTED" -> {
@@ -119,8 +119,15 @@ class GateVpnService : VpnService() {
                     mainExecutor.execute(::watch)
                 }
                 "AUTH_FAILED" -> failure = info.ifBlank { getString(R.string.vpn_bad_password) }
-                else -> if (fatal && error) failure = failure ?: getString(R.string.vpn_failed, info.ifBlank { name })
+                else -> if (fatal && error) failure = failure ?: explain(name, info)
             }
+        }
+
+        /** Частые ошибки ядра — словами; остальные показываем как есть, чтобы их можно было назвать администратору. */
+        private fun explain(name: String, info: String) = when {
+            name == "CLIENT_HALT" -> getString(R.string.vpn_closed)
+            name == "CONNECTION_TIMEOUT" -> getString(R.string.vpn_no_answer)
+            else -> getString(R.string.vpn_failed, info.ifBlank { name })
         }
 
         override fun onLog(text: String) { if (BuildConfig.DEBUG) Log.d("vpn", text) }

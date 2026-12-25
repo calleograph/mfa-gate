@@ -44,11 +44,15 @@ interface DeviceApi {
 
 private val JSON_MT = "application/json".toMediaType()
 
-private suspend fun Call.await(): Response = suspendCancellableCoroutine { c ->
+/** Тело читается здесь же, в потоке OkHttp: продолжение идёт в главном потоке, где Android запрещает работу с сетью. */
+private suspend fun Call.await(): Pair<Response, String> = suspendCancellableCoroutine { c ->
     c.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) { if (!c.isCancelled) c.resumeWithException(e) }
-        override fun onResponse(call: Call, response: Response) { c.resume(response) }
+        override fun onResponse(call: Call, response: Response) {
+            val text = try { response.use { it.body.string() } } catch (e: IOException) { return onFailure(call, e) }
+            c.resume(response to text)
+        }
     })
 }
 
@@ -75,12 +79,9 @@ class HttpDeviceApi(private val userAgent: String, base: OkHttpClient = OkHttpCl
         val rb = Request.Builder().url(url).header("User-Agent", userAgent).header("Accept", "application/json")
         auth?.let { rb.header("Authorization", "Device ${it.deviceId}:${it.secret}") }
         rb.method(method, body?.toRequestBody(JSON_MT))
-        val resp = try { c.newCall(rb.build()).await() } catch (e: IOException) { throw ApiException(0, e.javaClass.simpleName) }
-        return resp.use {
-            val text = try { it.body.string() } catch (_: IOException) { throw ApiException(0, "read") }
-            if (!it.isSuccessful) throw ApiException.fromBody(it.code, text)
-            Reply(text, it.headers.getDate("Date")?.let { d -> d.time - System.currentTimeMillis() } ?: 0)
-        }
+        val (resp, text) = try { c.newCall(rb.build()).await() } catch (e: IOException) { throw ApiException(0, e.javaClass.simpleName) }
+        if (!resp.isSuccessful) throw ApiException.fromBody(resp.code, text)
+        return Reply(text, resp.headers.getDate("Date")?.let { it.time - System.currentTimeMillis() } ?: 0)
     }
 
     private inline fun <reified T> parse(r: Reply): T = try { ApiJson.decodeFromString<T>(r.text) } catch (_: Exception) {
