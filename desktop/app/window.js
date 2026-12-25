@@ -55,7 +55,7 @@ function noProfile() {
 function loginForm() {
   const p = S.profiles.find((x) => x.id === current) ?? S.profiles[0];
   current = p.id;
-  const pick = h('select', { class: 'select', id: 'profile', on: { change: () => { current = pick.value; fault = ''; render(); } } }, ...S.profiles.map((x) => h('option', { value: x.id, text: x.name === x.host ? x.name : `${x.name} — ${x.host}`, selected: x.id === current })));
+  const pick = h('select', { class: 'select', id: 'profile', on: { change: () => { current = pick.value; fault = ''; render(); } } }, ...S.profiles.map((x) => h('option', { value: x.id, text: S.profiles.some((y) => y !== x && y.name === x.name) ? `${x.name} — ${x.host}` : x.name, selected: x.id === current })));
   const login = h('input', { class: 'input', id: 'login', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, maxlength: 256, value: p.login });
   const password = h('input', { class: 'input', id: 'password', type: 'password', autocomplete: 'current-password', required: true, maxlength: 256 });
   const eye = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Показать пароль', on: { click: () => { const open = password.type === 'password'; password.type = open ? 'text' : 'password'; eye.setAttribute('aria-label', open ? 'Скрыть пароль' : 'Показать пароль'); eye.replaceChildren(icon(open ? 'eye-off' : 'eye')); } } }, icon('eye'));

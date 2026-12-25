@@ -118,7 +118,7 @@ sudo ./install.sh
 ```bash
 cd mfa-gate
 sudo git pull
-sudo mfagatectl update 0.4.1
+sudo mfagatectl update 0.5.0
 ```
 
 Резервные копии, восстановление и диагностика: [Резервное копирование](wiki/Резервное-копирование.md), [Диагностика](wiki/Диагностика.md).

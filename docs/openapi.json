@@ -3,7 +3,7 @@
  "info": {
   "title": "MFA Gate API",
   "description": "REST API MFA Gate. Интеграции: Basic-аутентификация `key_id:secret` API-клиента, права — scopes. Панель управления использует те же методы с сессией администратора.",
-  "version": "0.4.1"
+  "version": "0.5.0"
  },
  "paths": {
   "/health/live": {

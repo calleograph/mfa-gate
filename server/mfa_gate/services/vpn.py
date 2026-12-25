@@ -157,7 +157,7 @@ def enabled() -> bool:
 def profile(ca: str, tls_crypt: str) -> str:
     cfg = settings()
     name = re.sub(r"[^\w .-]", "", cfg.server_name).strip() or "MFA Gate"
-    return f"""# Профиль VPN «{name}»: импортируйте в OpenVPN, логин и пароль — как при входе в рабочий компьютер
+    return f"""# Профиль VPN «{name}»: откройте в программе MFA Gate VPN, логин и пароль — как при входе в рабочий компьютер
 client
 dev tun
 proto {cfg.vpn_proto}
