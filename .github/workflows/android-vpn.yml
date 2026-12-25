@@ -1,0 +1,51 @@
+name: Android VPN
+# Встроенный VPN приложения на эмуляторе: настоящий сервер MFA Gate в Docker, вход через интерфейс приложения.
+on:
+  push:
+    branches: [main, "wip/**"]
+    paths: ["android/**", "server/mfa_gate/vpn/**", "scripts/android_vpn_check.py", ".github/workflows/android-vpn.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Стенд сервера с VPN
+        run: |
+          python -m venv server/.venv && server/.venv/bin/pip install -q -r server/requirements-dev.txt
+          mkdir "$RUNNER_TEMP/stand" && MFA_GATE_E2E_DIR="$RUNNER_TEMP/stand" scripts/e2e.sh --stand
+          MFA_GATE_ENV_FILE="$RUNNER_TEMP/stand/.env" deploy/mfagatectl vpn on 10.0.2.2
+          cat "$RUNNER_TEMP/stand/test.env" >> "$GITHUB_ENV"
+      - name: APK для эмулятора
+        working-directory: android
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.31.6" "ndk;29.0.14206865" >/dev/null
+          ./gradlew --no-daemon -Pandroid.injected.build.abi=x86_64 :app:assembleFossDebug
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-35;default;x86_64" >/dev/null
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n t -k "system-images;android-35;default;x86_64" -d pixel_6
+      - name: Вход через VPN на эмуляторе
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          "$ANDROID_HOME/emulator/emulator" -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 > "$RUNNER_TEMP/emu.log" 2>&1 &
+          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          adb install -r "$(find android/app/build -name 'app-foss-debug.apk' | head -1)"
+          server/.venv/bin/python scripts/android_vpn_check.py "$RUNNER_TEMP/shots" || { adb logcat -d | grep -iE "mfagate|AndroidRuntime|vpn" | tail -60; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-vpn-screens
+          path: ${{ runner.temp }}/shots
