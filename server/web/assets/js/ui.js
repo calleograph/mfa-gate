@@ -363,9 +363,11 @@ export function form(fields, values = {}) {
   const controls = {};
   const wraps = {};
   const errors = {};
+  let box = el;
   for (const f of fields) {
-    if (f.type === 'section') { el.append(h('div', { class: 'form-section' }, h('h3', { text: f.label }), f.hint ? h('p', { text: f.hint }) : null)); continue; }
-    if (f.type === 'node') { el.append(f.node); continue; }
+    if (f.type === 'more') { box = h('div', { class: 'form' }); el.append(h('details', { class: 'form-more' }, h('summary', { text: f.label }), box)); continue; }   // всё, что ниже, свёрнуто
+    if (f.type === 'section') { box.append(h('div', { class: 'form-section' }, h('h3', { text: f.label }), f.hint ? h('p', { text: f.hint }) : null)); continue; }
+    if (f.type === 'node') { box.append(f.node); continue; }
     const id = `f${++fid}`;
     const hintId = f.hint ? id + '-h' : null;
     const errId = id + '-e';
@@ -429,7 +431,7 @@ export function form(fields, values = {}) {
     }
     controls[f.name] = control;
     if (!wraps[f.name]) wraps[f.name] = h('div', { class: 'field' + (f.half ? ' half' : '') }, labelEl, control, f.hint ? h('p', { class: 'hint', id: hintId, text: f.hint }) : null, err);
-    el.append(wraps[f.name]);
+    box.append(wraps[f.name]);
   }
   // у составных полей (теги, флажки) ошибка и фокус — на внутреннем элементе
   const target = (name) => { const c = controls[name]; return c?.focusTarget || c?.querySelector?.('input') || c; };
@@ -462,6 +464,7 @@ export function form(fields, values = {}) {
         e.hidden = false;
         e.append(icon('circle-alert'), h('span', { text: message }));
         target(name)?.setAttribute('aria-invalid', 'true');
+        wraps[name].closest('details')?.setAttribute('open', '');
         first ||= target(name);
       }
       first?.focus?.();

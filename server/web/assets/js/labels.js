@@ -30,7 +30,7 @@ export const REASONS = {
   push_limited: 'Слишком много push подряд',
   resource_disabled: 'Ресурс отключён',
 };
-export const SOURCE = { local: 'Локальный', ldap: 'Каталог' };
+export const SOURCE = { local: 'Отдельный', ldap: 'Доменный' };
 export const ROLES = { superadmin: 'Главный администратор', admin: 'Администратор', operator: 'Оператор', auditor: 'Аудитор' };
 export const RESOURCE_KIND = { vpn: 'VPN', server: 'Сервер', app: 'Приложение', other: 'Другое' };
 export const POLICY_ACTION = {

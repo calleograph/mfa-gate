@@ -25,11 +25,9 @@ export function policiesPage(ctx) {
       { label: 'Если способ не подключён', opt: true, render: (p) => (p.action !== 'mfa' ? h('span', { class: 'faint', text: 'не применяется' }) : p.on_unavailable === 'allow' ? risk('Пропустить по паролю') : 'Запретить вход') },
     ],
     fields: ({ resources }) => [
-      { name: 'name', label: 'Название', required: true, half: true, placeholder: 'Подрядчики — только код' },
-      { name: 'priority', type: 'number', label: 'Номер по порядку', half: true, min: 0, max: 100000, default: 100, hint: 'Меньше — проверяется раньше.' },
+      { name: 'name', label: 'Название', required: true, placeholder: 'Подрядчики — только код' },
       { name: 'resource_ids', type: 'checks', label: 'Ресурсы', options: resources.map((r) => ({ value: r.id, label: r.name })), hint: 'Ничего не выбрано — правило действует для всех.', emptyText: 'Ресурсов пока нет — правило будет действовать для всех.' },
-      { name: 'groups', type: 'tags', label: 'Только для групп', half: true, placeholder: 'VPN Users', hint: 'Пусто — для всех. Группы MFA Gate или каталога (CN либо DN).' },
-      { name: 'exclude_groups', type: 'tags', label: 'Кроме групп', half: true, placeholder: 'Contractors', hint: 'На участников этих групп правило не действует.' },
+      { name: 'groups', type: 'tags', label: 'Только для групп', placeholder: 'VPN Users', hint: 'Пусто — для всех. Группы MFA Gate или каталога (CN либо DN).' },
       { name: 'action', type: 'choices', label: 'Действие', default: 'mfa', options: [
         { value: 'mfa', label: 'Второй фактор', icon: 'shield-check', hint: 'Пароль и подтверждение на телефоне, в мессенджере или код.' },
         { value: 'deny', label: 'Запретить', icon: 'ban', hint: 'Вход отклоняется даже с верным паролем.' },
@@ -41,10 +39,13 @@ export function policiesPage(ctx) {
         { value: 'telegram', label: 'Telegram', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Telegram и MAX».' },
         { value: 'max', label: 'MAX', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Telegram и MAX».' },
       ] },
+      { type: 'more', label: 'Дополнительно' },
+      { name: 'exclude_groups', type: 'tags', label: 'Кроме групп', placeholder: 'Contractors', hint: 'На участников этих групп правило не действует.' },
       { name: 'on_unavailable', type: 'choices', label: 'Если у сотрудника не подключён ни один способ', default: 'deny', options: [
         { value: 'deny', label: 'Запретить вход', icon: 'lock', hint: 'Рекомендуется.' },
         { value: 'allow', label: 'Пропустить по паролю', icon: 'shield-alert', risk: true, hint: 'Риск: пользователь без привязанного телефона или кода входит только по паролю. Неотвеченный запрос на телефон всё равно отклоняется.' },
       ] },
+      { name: 'priority', type: 'number', label: 'Номер по порядку', half: true, min: 0, max: 100000, default: 100, hint: 'Если подходит несколько правил, действует то, у которого номер меньше.' },
       { name: 'enabled', type: 'switch', label: 'Правило включено', default: true },
     ],
     onFormReady(f) {

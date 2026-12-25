@@ -366,3 +366,10 @@ def test_messenger_session_does_not_give_admin_a_stronger_factor():
     for kind in ("telegram", "max"):
         with pytest.raises(HTTPException):
             _need_strong(Row(method=kind), Row(admin_role="auditor"))
+
+
+def test_tls_help_tells_what_to_do():
+    from mfa_gate.services.ldap import tls_help
+    assert "корневой сертификат домена" in tls_help("[SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate")
+    assert "другое имя" in tls_help("certificate verify failed: IP address mismatch, certificate is not valid for '192.0.2.1'")
+    assert tls_help("wrong version number") == "wrong version number"

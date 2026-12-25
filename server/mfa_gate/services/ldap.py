@@ -530,6 +530,20 @@ def _lookup(cfg: _Cfg, login: str, check: bool) -> DirectoryUser | None:
         _close(svc)
 
 
+_TLS_HELP = (
+    (("local issuer", "self-signed", "self signed", "unable to get issuer"),
+     "сервер MFA Gate не знает, кто выпустил сертификат контроллера. Вставьте корневой сертификат домена: «Изменить» → «Корневой сертификат домена»"),
+    (("mismatch", "doesn't match", "not valid for"), "сертификат контроллера выдан на другое имя. Укажите полное имя контроллера, как в его сертификате, а не IP-адрес"),
+    (("expired",), "срок действия сертификата контроллера истёк. Выпустите контроллеру новый сертификат"),
+)
+
+
+def tls_help(text: str) -> str:
+    """Что делать при ошибке TLS — простыми словами; исходный текст остаётся в скобках для специалиста."""
+    advice = next((help_ for words, help_ in _TLS_HELP if any(w in text.lower() for w in words)), None)
+    return f"{advice} ({text})" if advice else text
+
+
 def _diagnose(cfg: _Cfg, login: str | None, password: str | None) -> list[dict]:
     steps: list[dict] = []
 
@@ -556,7 +570,7 @@ def _diagnose(cfg: _Cfg, login: str | None, password: str | None) -> list[dict]:
             continue
         t = time.perf_counter()
         if cfg.encryption == "none":
-            step("tls", True, "шифрование выключено (encryption=none): пароли передаются открытым текстом", t, host, warn=True)
+            step("tls", True, "шифрование выключено: пароли передаются открытым текстом", t, host, warn=True)
         else:
             conn = Connection(_server(cfg, host), auto_bind=False, raise_exceptions=False, read_only=True, receive_timeout=cfg.timeout, auto_referrals=False)
             try:
@@ -564,14 +578,14 @@ def _diagnose(cfg: _Cfg, login: str | None, password: str | None) -> list[dict]:
                 if cfg.encryption == "starttls" and not conn.start_tls(read_server_info=False):
                     raise LdapError("tls_error", "сервер отклонил STARTTLS")
                 version = conn.socket.version() if hasattr(conn.socket, "version") else "TLS"
-                trust = "без проверки сертификата (verify_tls выключен)" if not cfg.verify_tls else \
-                    ("сертификат проверен по ca_cert" if cfg.ca_cert else "сертификат проверен по системному набору CA")
+                trust = "сертификат не проверяется" if not cfg.verify_tls else \
+                    ("сертификат проверен по корневому сертификату домена" if cfg.ca_cert else "сертификат проверен")
                 step("tls", True, f"{cfg.encryption}, {version}, {trust}", t, host, warn=not cfg.verify_tls)
             except LdapError as exc:
                 step("tls", False, exc.detail, t, host)
                 continue
             except (LDAPException, OSError) as exc:
-                step("tls", False, _transport_error(exc).detail, t, host)
+                step("tls", False, tls_help(_transport_error(exc).detail), t, host)
                 continue
             finally:
                 _close(conn)
@@ -592,11 +606,11 @@ def _diagnose(cfg: _Cfg, login: str | None, password: str | None) -> list[dict]:
         try:
             conn = _connect(cfg, _self_bind_name(cfg, login), password, pool)
         except LdapError as exc:
-            step("bind", False, f"bind_dn не задан, bind пользователем: {exc.code} ({exc.detail})", t)
+            step("bind", False, f"учётная запись домена не указана, вход проверяемым сотрудником не удался: {exc.code} ({exc.detail})", t)
             return steps
-        step("bind", True, "bind_dn не задан: пользователь вошёл своим паролем, поиск выполняется его правами", t, conn.server.host)
+        step("bind", True, "учётная запись домена не указана: сотрудник вошёл своим паролем, поиск идёт с его правами", t, conn.server.host)
     else:
-        step("bind", False, "bind_dn не задан: для проверки укажите логин и пароль пользователя", t)
+        step("bind", False, "учётная запись домена не указана: введите выше логин и пароль любого сотрудника и повторите", t)
         return steps
     host = conn.server.host
     try:
@@ -628,7 +642,7 @@ def _diagnose(cfg: _Cfg, login: str | None, password: str | None) -> list[dict]:
                 step("user_bind", False, f"{exc.code}: {exc.detail}" if exc.detail else exc.code, t, host)
                 return steps
         elif password:
-            step("user_bind", True, "пароль пользователя принят (bind пользователем выше)", t, host)
+            step("user_bind", True, "пароль пользователя принят", t, host)
         t = time.perf_counter()
         try:
             groups = _groups(conn, cfg, entry)
