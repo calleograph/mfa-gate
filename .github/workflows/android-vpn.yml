@@ -50,7 +50,7 @@ jobs:
             sleep 2
           done
           [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || { tail -40 "$RUNNER_TEMP/emu.log"; adb devices; df -h /; exit 1; }
-          adb install -r "$(find android/app/build -name 'app-foss-debug.apk' | head -1)"
+          adb install -r -t "$(find android/app/build -name 'app-foss-debug.apk' | head -1)"
           server/.venv/bin/python scripts/android_vpn_check.py "$RUNNER_TEMP/shots" || { adb logcat -d | grep -iE "mfagate|AndroidRuntime|vpn" | tail -60; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
