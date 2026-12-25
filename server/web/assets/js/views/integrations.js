@@ -67,16 +67,17 @@ export function resourcesPage(ctx) {
 // общие с каталогом ресурсов (views/catalog.js)
 export const radiusFields = ({ resources }, row) => [
   { name: 'name', label: 'Название', required: true, placeholder: 'Шлюз VPN в офисе', half: true },
-  { name: 'resource_id', type: 'select', label: 'Ресурс', half: true, options: resourceOptions(resources, 'Создать автоматически'), hint: 'Для правил входа. Не выбран — ресурс VPN с названием клиента создастся сам.' },
-  { name: 'address', label: 'Адрес шлюза', required: true, mono: true, half: true, placeholder: '192.0.2.10', hint: 'IP-адрес или сеть, например 198.51.100.0/28. Один адрес — один клиент.' },
-  { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе.' },
+  { name: 'address', label: 'Адрес шлюза', required: true, mono: true, half: true, placeholder: '192.0.2.10', hint: 'IP-адрес или сеть, например 198.51.100.0/28. Адрес, с которого шлюз обращается к MFA Gate.' },
   { name: 'first_factor', type: 'choices', label: 'Кто проверяет доменный пароль', default: 'mfa_gate', options: [
     { value: 'mfa_gate', label: 'MFA Gate', icon: 'shield-check', hint: 'Шлюз передаёт логин и пароль (PAP), MFA Gate проверяет их в каталоге и запрашивает второй фактор.' },
-    { value: 'gateway', label: 'Сам шлюз', icon: 'router', risk: true, hint: 'Шлюз уже проверил пароль и присылает только логин или логин и OTP-код. MFA Gate доверяет этому только для этого клиента.' },
+    { value: 'gateway', label: 'Сам шлюз', icon: 'router', risk: true, hint: 'Шлюз уже проверил пароль и присылает только логин или логин и OTP-код. MFA Gate доверяет в этом только этому шлюзу.' },
   ] },
+  { type: 'more', label: 'Дополнительно' },
   { name: 'secret', label: row ? 'Новый общий секрет' : 'Общий секрет', type: 'password', autocomplete: 'new-password', mono: true, trim: false,
     hint: row ? 'Оставьте пустым, чтобы не менять. Или используйте «Сменить секрет» в меню — MFA Gate сгенерирует новый.' : 'Оставьте пустым — MFA Gate сгенерирует надёжный секрет и покажет его один раз. Свой — от 16 символов.' },
-  { name: 'enabled', type: 'switch', label: 'Клиент включён', default: true },
+  { name: 'resource_id', type: 'select', label: 'Ресурс', half: true, options: resourceOptions(resources, 'Создать автоматически'), hint: 'Для правил входа. Не выбран — ресурс с названием шлюза создастся сам.' },
+  { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе.' },
+  { name: 'enabled', type: 'switch', label: 'Шлюз включён', default: true },
 ];
 export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, secret: v.secret || null, enabled: v.enabled });
 
@@ -92,7 +93,7 @@ export function radiusPage(ctx) {
     createLabel: 'Добавить шлюз', createTitle: 'Новый VPN-шлюз', createdText: 'Шлюз добавлен',
     name: (c) => c.name,
     extras: async (c) => ({ resources: await loadResources(c) }),
-    empty: { iconName: 'router', title: 'Шлюзов пока нет', text: 'Добавьте VPN-шлюз: укажите его название и адрес. Общий секрет будет показан один раз после создания.' },
+    empty: { iconName: 'router', title: 'Шлюзов пока нет', text: 'Добавьте VPN-шлюз: укажите его название и адрес. Общий секрет MFA Gate придумает сам и покажет после создания.' },
     columns: ({ resources }) => [
       { label: 'Шлюз', primary: true, render: (c) => cellMain(c.name, [c.first_factor === 'gateway' ? 'пароль проверяет шлюз' : null, c.nas_identifier ? `NAS-Identifier: ${c.nas_identifier}` : null].filter(Boolean).join(' · ') || null) },
       { label: 'Адрес', render: (c) => h('span', { class: 'td-mono', text: c.address }) },
@@ -179,10 +180,12 @@ export async function ldapPage(ctx) {
   const head = pageHead({
     title: 'Домен (AD)',
     desc: 'Каталоги, в которых MFA Gate проверяет доменный пароль, профиль и группы. Каталоги опрашиваются по возрастанию приоритета.',
-    actions: [writable ? button('Подключить каталог', { kind: 'primary', iconName: 'plus', onClick: () => ldapForm(ctx, null, load) }) : null],
+    actions: [writable ? button('Подключить домен', { kind: 'primary', iconName: 'plus', onClick: () => ldapForm(ctx, null, load, diagnoseNow) }) : null],
   });
   const list = h('div', { class: 'stack', 'aria-live': 'polite' });
   main.append(head, list);
+
+  const diagnoseNow = (d) => diagnose(d, true);
 
   async function load() {
     fill(list, h('div', { class: 'panel' }, loadingRegion(3)));
@@ -197,9 +200,9 @@ export async function ldapPage(ctx) {
     h1.append(h('span', { class: 'count', text: num(data.total) }));
     if (!data.items.length) {
       fill(list, h('div', { class: 'panel' }, empty({
-        iconName: 'network', title: 'Каталог не подключён',
+        iconName: 'network', title: 'Домен не подключён',
         text: 'Подключите Active Directory или OpenLDAP, чтобы сотрудники входили доменным паролем, а правила входа учитывали группы домена. Без каталога работают только локальные пользователи.',
-        action: writable ? button('Подключить каталог', { kind: 'primary', iconName: 'plus', onClick: () => ldapForm(ctx, null, load) }) : null,
+        action: writable ? button('Подключить домен', { kind: 'primary', iconName: 'plus', onClick: () => ldapForm(ctx, null, load, diagnoseNow) }) : null,
       })));
       return;
     }
@@ -251,13 +254,13 @@ export async function ldapPage(ctx) {
           fact('Base DN', h('span', { class: 'mono', text: d.base_dn })),
           fact('Сервисная запись', d.bind_dn ? h('span', { class: 'mono', text: d.bind_dn }) : h('span', { class: 'muted', text: 'нет — поиск от имени пользователя' })),
           fact('Вход по атрибуту', h('span', { class: 'mono', text: d.login_attribute })),
-          fact('Разрешённые группы', d.allowed_groups.length ? h('div', { class: 'chips' }, d.allowed_groups.map((g) => chip(g))) : h('span', { class: 'muted', text: 'все пользователи каталога' })),
+          fact('Кому можно входить', d.allowed_groups.length ? h('div', { class: 'chips' }, d.allowed_groups.map((g) => chip(g))) : h('span', { class: 'muted', text: 'всем сотрудникам домена' })),
           fact('Вложенные группы', d.nested_groups ? 'учитываются' : 'только прямые'),
           fact('Тайм-аут', `${d.timeout} с`))),
     });
   }
 
-  function diagnose(d) {
+  function diagnose(d, now = false) {
     const f = form([
       { name: 'login', label: 'Логин для проверки', half: true, autocomplete: 'off', hint: 'Необязательно. Без логина проверяются сеть, TLS и сервисная запись.' },
       { name: 'password', label: 'Пароль', type: 'password', half: true, autocomplete: 'new-password', trim: false, hint: 'Пароль никуда не сохраняется и не пишется в журнал.' },
@@ -292,50 +295,59 @@ export async function ldapPage(ctx) {
         }
       });
     });
+    if (now) run.click();
   }
 
   await load();
 }
 
-function ldapForm(ctx, d, reload) {
+function ldapForm(ctx, d, reload, diagnose) {
   const isNew = !d;
   const fields = [
-    { type: 'section', label: 'Подключение' },
+    { name: 'hosts', type: 'tags', label: 'Контроллер домена', required: true, mono: true, placeholder: 'dc1.corp.example.org', hint: 'Полное имя сервера, не IP-адрес. Если контроллеров несколько, добавьте все: при сбое первого спросим следующий.' },
+    { name: 'bind_dn', label: 'Учётная запись домена', half: true, placeholder: 'svc-mfa@corp.example.org', hint: 'Обычный пользователь без особых прав: от его имени MFA Gate ищет сотрудников и группы.' },
+    { name: 'bind_password', label: 'Пароль', type: 'password', half: true, autocomplete: 'new-password', trim: false,
+      hint: d?.has_bind_password ? 'Пароль сохранён. Оставьте пустым, чтобы не менять. При смене контроллера, порта, шифрования, сертификата или учётной записи введите заново.' : 'Хранится зашифрованным и никогда не показывается.' },
+    { name: 'ca_cert', type: 'textarea', label: 'Корневой сертификат домена', mono: true, rows: 3, placeholder: '-----BEGIN CERTIFICATE-----', hint: 'Чтобы убедиться, что отвечает настоящий контроллер. На контроллере выполните certutil -ca.cert ca.cer и certutil -encode ca.cer ca.txt, откройте ca.txt в Блокноте и вставьте весь текст сюда.' },
+    { name: 'allowed_groups', type: 'tags', label: 'Кому можно входить', placeholder: 'VPN Users', hint: 'Группы домена. Пусто — всем сотрудникам. Группа «Пользователи домена» (Domain Users) не подходит: возьмите обычную.' },
+    { type: 'more', label: 'Дополнительно' },
     { name: 'name', label: 'Название', required: true, half: true, placeholder: 'Домен corp.example.org' },
     { name: 'kind', type: 'select', label: 'Тип каталога', half: true, options: [{ value: 'ad', label: 'Active Directory' }, { value: 'openldap', label: 'OpenLDAP и совместимые' }] },
-    { name: 'hosts', type: 'tags', label: 'Контроллеры', required: true, mono: true, placeholder: 'dc1.corp.example.org', hint: 'Имена или адреса в порядке опроса. Недоступный контроллер пропускается на 60 секунд.' },
+    { name: 'base_dn', label: 'Где искать сотрудников (Base DN)', required: true, mono: true, placeholder: 'DC=corp,DC=example,DC=org', hint: isNew ? 'Заполняется само по имени контроллера или учётной записи.' : null },
     { name: 'encryption', type: 'choices', label: 'Шифрование', default: 'ldaps', options: [
       { value: 'ldaps', label: 'LDAPS', icon: 'lock', hint: 'Рекомендуется. Порт 636.' },
       { value: 'starttls', label: 'StartTLS', icon: 'lock', hint: 'Шифрование поверх порта 389.' },
       { value: 'none', label: 'Без шифрования', icon: 'shield-alert', risk: true, hint: 'Пароли идут по сети открытым текстом. Только для изолированной тестовой сети.' },
     ] },
+    { name: 'verify_tls', type: 'switch', label: 'Проверять сертификат контроллера', default: true, hint: 'Выключайте только для диагностики: без проверки пароли можно перехватить.' },
     { name: 'port', type: 'number', label: 'Порт', half: true, min: 1, max: 65535, default: 636 },
     { name: 'timeout', type: 'number', label: 'Тайм-аут, с', half: true, min: 1, max: 60, default: 5 },
-    { name: 'verify_tls', type: 'switch', label: 'Проверять сертификат контроллера', default: true, hint: 'Выключайте только для диагностики: без проверки пароли можно перехватить.' },
-    { name: 'ca_cert', type: 'textarea', label: 'Корневой сертификат (PEM)', mono: true, rows: 3, placeholder: '-----BEGIN CERTIFICATE-----', hint: 'Нужен, если сертификат контроллера выпущен внутренним центром сертификации.' },
-    { type: 'section', label: 'Сервисная учётная запись', hint: 'Для поиска пользователей и групп. Без неё поиск выполняется правами входящего пользователя, а заранее завести доменного пользователя нельзя.' },
-    { name: 'bind_dn', label: 'DN или UPN', mono: true, placeholder: 'CN=svc-mfa-gate,OU=Service,DC=corp,DC=example,DC=org' },
-    { name: 'bind_password', label: 'Пароль', type: 'password', autocomplete: 'new-password', trim: false,
-      hint: d?.has_bind_password ? 'Пароль сохранён. Оставьте пустым, чтобы не менять. При смене контроллера, порта, шифрования, сертификата или DN введите заново.' : 'Хранится зашифрованным и никогда не показывается.' },
-    { type: 'section', label: 'Поиск пользователей' },
-    { name: 'base_dn', label: 'Base DN', required: true, mono: true, placeholder: 'DC=corp,DC=example,DC=org' },
     { name: 'user_filter', label: 'Фильтр пользователей', mono: true },
     { name: 'login_attribute', label: 'Атрибут логина', mono: true, half: true },
     { name: 'id_attribute', label: 'Атрибут идентификатора', mono: true, half: true },
     { name: 'name_attribute', label: 'Атрибут имени', mono: true, half: true },
     { name: 'email_attribute', label: 'Атрибут почты', mono: true, half: true },
     { name: 'phone_attribute', label: 'Атрибут телефона', mono: true, half: true },
-    { type: 'section', label: 'Доступ' },
-    { name: 'allowed_groups', type: 'tags', label: 'Разрешённые группы', placeholder: 'VPN Users', hint: 'Пусто — входить могут все найденные пользователи. Можно указать CN или DN группы. Основная группа AD («Пользователи домена», Domain Users) не подходит: каталог не сообщает о ней — возьмите обычную группу.' },
-    { name: 'nested_groups', type: 'switch', label: 'Учитывать вложенные группы', default: true },
     { name: 'priority', type: 'number', label: 'Приоритет', half: true, min: 0, max: 1000, default: 10, hint: 'Меньше — раньше опрашивается.' },
-    { name: 'enabled', type: 'switch', label: 'Каталог включён', default: true, half: true },
+    { name: 'nested_groups', type: 'switch', label: 'Учитывать вложенные группы', default: true },
+    { name: 'enabled', type: 'switch', label: 'Каталог включён', default: true },
   ];
   formDialog({
-    title: isNew ? 'Подключить каталог' : `Изменить: ${d.name}`, size: 'lg', fields, submitLabel: isNew ? 'Подключить' : 'Сохранить',
+    title: isNew ? 'Подключить домен' : `Изменить: ${d.name}`, size: 'lg', fields, submitLabel: isNew ? 'Подключить' : 'Сохранить',
     values: d ? { ...d, ca_cert: d.ca_cert || '' } : { kind: 'ad', ...KIND_DEFAULTS.ad },
     onReady(f) {
       const c = f.controls;
+      // имя домена известно из имени контроллера (dc1.corp.example.org) или учётной записи (svc@corp.example.org)
+      let auto = null;
+      const guess = () => {
+        const fqdn = c.hosts.getValue().find((x) => /[a-z]/i.test(x) && x.split('.').length > 2);
+        const domain = (fqdn ? fqdn.split('.').slice(1).join('.') : c.bind_dn.value.split('@')[1] || '').trim().toLowerCase();
+        if (!domain) return;
+        const next = { base_dn: domain.split('.').map((x) => `DC=${x}`).join(','), name: `Домен ${domain}` };
+        for (const k of Object.keys(next)) if (!c[k].value || c[k].value === auto?.[k]) c[k].value = next[k];
+        auto = next;
+      };
+      if (isNew) for (const x of [c.hosts, c.bind_dn]) x.addEventListener('focusout', guess);
       c.encryption.addEventListener('change', () => {
         const enc = c.encryption.getValue();
         if (['636', '389', ''].includes(c.port.value)) c.port.value = enc === 'ldaps' ? '636' : '389';
@@ -349,7 +361,7 @@ function ldapForm(ctx, d, reload) {
       const body = { ...v, ca_cert: v.ca_cert || null };
       if (!v.bind_password) delete body.bind_password;
       const res = isNew ? await post('/ldap', body) : await put(`/ldap/${d.id}`, body);
-      toast(isNew ? 'Каталог подключён — запустите диагностику' : 'Изменения сохранены');
+      if (isNew) setTimeout(() => diagnose(res)); else toast('Изменения сохранены');   // проверяем сразу: форма закроется, и откроется окно с шагами
       reload();
       return res;
     },

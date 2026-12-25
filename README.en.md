@@ -57,7 +57,7 @@ Ubuntu 22.04+ or Debian 12, 1 vCPU, 1 GB RAM, 5 GB disk. The installer sets up D
 curl -fsSL https://raw.githubusercontent.com/calleograph/mfa-gate/main/install.sh | sudo bash
 ```
 
-The installer prints the admin panel address and a one-time password. Keep a copy of `deploy/data/secrets/master.key` away from the server: backups cannot be restored without it. Update from the project directory with `sudo git pull && sudo mfagatectl update 0.8.0` — a database backup is taken first and a failed update rolls back automatically.
+The installer prints the admin panel address and a one-time password. Keep a copy of `deploy/data/secrets/master.key` away from the server: backups cannot be restored without it. Update from the project directory with `sudo git pull && sudo mfagatectl update 0.8.1` — a database backup is taken first and a failed update rolls back automatically.
 
 ## Android app
 

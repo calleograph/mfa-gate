@@ -44,7 +44,7 @@ export async function usersList(ctx) {
   const toolbar = h('div', { class: 'toolbar' },
     h('div', { class: 'field tb-4' }, h('label', { for: 'u-q', text: 'Поиск' }), h('div', { class: 'search' }, icon('search'), searchInput)),
     h('div', { class: 'field tb-4' }, h('span', { class: 'label', text: 'Источник' }),
-      segmented([{ value: '', label: 'Все' }, { value: 'local', label: 'Локальные' }, { value: 'ldap', label: 'Из каталога' }], st.source, (v) => { st.source = v; st.page = 1; load(); }, 'Источник учётной записи')),
+      segmented([{ value: '', label: 'Все' }, { value: 'local', label: 'Отдельные' }, { value: 'ldap', label: 'Доменные' }], st.source, (v) => { st.source = v; st.page = 1; load(); }, 'Источник учётной записи')),
     h('div', { class: 'field tb-4' }, h('span', { class: 'label', text: 'Второй фактор' }),
       segmented([{ value: '', label: 'Любой' }, { value: 'none', label: 'Нет фактора' }], st.factor, (v) => { st.factor = v; st.page = 1; load(); }, 'Наличие второго фактора')));
   const results = h('div', { 'aria-live': 'polite' });
@@ -115,16 +115,18 @@ const roleOptions = [{ value: '', label: 'Нет — обычный пользо
 async function createUser(ctx) {
   const { can, navigate } = ctx;
   const groups = await groupOptions(can);
+  const domain = can('ldap:read') && (await get('/ldap').catch(() => null))?.total > 0;
   const fields = [
-    { name: 'source', type: 'choices', label: 'Источник учётной записи', default: 'local', options: [
-      { value: 'local', label: 'Локальный', icon: 'key', hint: 'Пароль хранится в MFA Gate.' },
-      { value: 'ldap', label: 'Из каталога', icon: 'network', hint: 'Имя, почта, телефон и группы подтянутся из LDAP/AD.' },
+    { name: 'source', type: 'choices', label: 'Какой у сотрудника пароль', default: domain ? 'ldap' : 'local', options: [
+      { value: 'ldap', label: 'Доменный', icon: 'network', hint: domain === false && can('ldap:read') ? 'Сначала подключите домен: «Настройки → Домен (AD)».' : 'Как при входе в компьютер. Имя, почта и группы подтянутся из домена.' },
+      { value: 'local', label: 'Отдельный', icon: 'key', hint: 'Для тех, кого нет в домене. Пароль хранится в MFA Gate.' },
     ] },
-    { name: 'login', label: 'Логин', required: true, mono: true, half: true, hint: 'Без пробелов. Для каталога — как sAMAccountName или UPN.' },
-    { name: 'display_name', label: 'Имя', half: true, hint: 'Для каталога можно не заполнять.' },
+    { name: 'login', label: 'Логин', required: true, mono: true, half: true, hint: 'Доменный — тот же, что для входа в компьютер.' },
+    { name: 'display_name', label: 'Имя', half: true },
+    { name: 'password', label: 'Пароль', type: 'password', autocomplete: 'new-password', trim: false, hint: 'Не короче 12 символов.' },
+    { type: 'more', label: 'Дополнительно' },
     { name: 'email', label: 'Почта', type: 'email', half: true },
     { name: 'phone', label: 'Телефон', type: 'tel', half: true },
-    { name: 'password', label: 'Пароль', type: 'password', autocomplete: 'new-password', trim: false, hint: 'Не короче 12 символов. Только для локальных пользователей.' },
     groups ? { name: 'group_ids', type: 'checks', label: 'Группы', options: groups, emptyText: 'Групп пока нет — их можно создать в разделе «Группы».' } : null,
     canRoles(can) ? { name: 'admin_role', type: 'select', label: 'Роль в панели управления', options: roleOptions, hint: 'Администратор обязан подключить второй фактор при первом входе.' } : null,
   ].filter(Boolean);
@@ -133,7 +135,7 @@ async function createUser(ctx) {
     onReady: (f) => {
       const sync = () => {
         const ldap = f.controls.source.getValue() === 'ldap';
-        f.show('password', !ldap);
+        for (const k of ['password', 'display_name', 'email', 'phone']) f.show(k, !ldap);   // остальное придёт из домена
       };
       f.controls.source.addEventListener('change', sync);
       sync();

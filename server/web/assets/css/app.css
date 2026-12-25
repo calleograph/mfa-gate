@@ -350,6 +350,8 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
 .form > .half { grid-column: span 6; }
 @media (max-width: 767px) { .form > .half { grid-column: span 12; } }
 .form > .form-section { grid-column: span 12; }
+.form > .form-more { grid-column: span 12; border-top: 1px solid var(--line); }
+.form-more[open] { padding-bottom: var(--s2); }
 .form-section { padding-top: var(--s2); border-top: 1px solid var(--line); }
 .form-section:first-child { border-top: 0; padding-top: 0; }
 .form-section h3 { margin-bottom: var(--s1); }

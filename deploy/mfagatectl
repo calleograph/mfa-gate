@@ -24,6 +24,7 @@ load_env() {
 
 # compose.override.yml рядом с compose.yml — локальные дополнения экземпляра (файл FCM, переменные HMS), в Git не хранится
 OVERRIDE_FILE="$HERE/compose.override.yml"
+export COMPOSE_PROGRESS="${COMPOSE_PROGRESS:-quiet}"   # без десятков строк о каждом контейнере; ошибки видны
 dc() {
   local files=(-f "$COMPOSE_FILE"); [[ -f "$OVERRIDE_FILE" ]] && files+=(-f "$OVERRIDE_FILE")
   [[ -n "${MFA_GATE_VPN_HOST:-}" ]] && files+=(--profile vpn)
@@ -85,7 +86,7 @@ ensure_image() {
   else
     say "локальная сборка образа $MFA_GATE_IMAGE:$MFA_GATE_VERSION"
   fi
-  dc build migrate || die "сборка образа не удалась"
+  COMPOSE_PROGRESS=plain dc build migrate || die "сборка образа не удалась"
   docker image inspect postgres:16-alpine >/dev/null 2>&1 || dc pull --quiet postgres || die "не удалось загрузить образ PostgreSQL"
 }
 
@@ -164,7 +165,7 @@ cmd_restore() {   # restore <каталог копии>; второй аргум
   key_then="$(grep '^master_key_sha256=' "$dir/manifest" | cut -d= -f2)"
   [[ "$key_now" == "$key_then" ]] || die "копия сделана с другим мастер-ключом: верните прежний data/secrets/master.key"
   say "восстановление базы из $dir (сервисы работают, пока копия не загружена целиком)"
-  dc exec -T postgres psql -U mfagate -d postgres -qc 'DROP DATABASE IF EXISTS mfa_gate_restore' >/dev/null
+  dc exec -T -e PGOPTIONS='-c client_min_messages=warning' postgres psql -U mfagate -d postgres -qc 'DROP DATABASE IF EXISTS mfa_gate_restore' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'CREATE DATABASE mfa_gate_restore' >/dev/null
   dc exec -T postgres pg_restore -U mfagate -d mfa_gate_restore --no-owner < "$dir/db.dump" || die "pg_restore не выполнен, рабочая база не тронута, сервисы не останавливались"
   say "остановка ${SERVICES[*]}"
@@ -172,7 +173,7 @@ cmd_restore() {   # restore <каталог копии>; второй аргум
   # подмена базы по имени: прежняя остаётся как mfa_gate_prev до следующего restore
   dc exec -T postgres psql -U mfagate -d postgres -qc \
     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='mfagate' AND pid<>pg_backend_pid();" >/dev/null
-  dc exec -T postgres psql -U mfagate -d postgres -qc 'DROP DATABASE IF EXISTS mfa_gate_prev' >/dev/null
+  dc exec -T -e PGOPTIONS='-c client_min_messages=warning' postgres psql -U mfagate -d postgres -qc 'DROP DATABASE IF EXISTS mfa_gate_prev' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'ALTER DATABASE mfagate RENAME TO mfa_gate_prev' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'ALTER DATABASE mfa_gate_restore RENAME TO mfagate' >/dev/null
   # только теперь: сорвись загрузка раньше, прежняя программа запустилась бы на новой базе
@@ -315,8 +316,8 @@ cmd_diagnose() {   # сводка в терминал + архив для под
     echo "== контейнеры"; dc ps --format 'table {{.Service}}\t{{.Status}}'
     echo "== проверки приложения"; dc exec -T api python -m mfa_gate diagnose || true
     echo "== готовность HTTP"; curl -fsS "$(local_url)/health/ready" || echo "недоступно"
-    echo; echo "== публичный адрес"; curl -fsSI --max-time 5 "$MFA_GATE_PUBLIC_URL/health/live" | head -n1 || echo "недоступен с этого хоста: $MFA_GATE_PUBLIC_URL"
-    echo "== диск"; df -h "$DATA" | tail -n1; du -sh "$DATA/postgres" 2>/dev/null || true
+    echo; echo "== публичный адрес"; curl -fsS --max-time 5 "$MFA_GATE_PUBLIC_URL/health/live" || echo "недоступен с этого хоста: $MFA_GATE_PUBLIC_URL"
+    echo; echo "== диск"; df -h "$DATA" | tail -n1; du -sh "$DATA/postgres" 2>/dev/null || true
     echo "== резервные копии"; ls -1t "$BACKUPS" | grep -v '^diag-' | head -n5 || true
     [[ -n "$(find "$BACKUPS" -mindepth 2 -maxdepth 2 -name db.dump -mtime -7 2>/dev/null | head -n1)" ]] \
       || echo "WARN нет резервных копий за последние 7 дней: sudo mfagatectl auto-backup on"
@@ -342,7 +343,7 @@ cmd_uninstall() {   # uninstall [--purge] — остановить и удали
   if [[ "${1:-}" == --purge ]]; then
     read -r -p "Удалить ВСЕ данные MFA Gate ($DATA, $BACKUPS) без возможности восстановления? Введите DELETE: " answer
     [[ "$answer" == DELETE ]] || die "отменено"
-    cmd_auto_backup off
+    cmd_auto_backup off >/dev/null   # его «копии сохранены» здесь неправда
     dc down -v --remove-orphans
     # файлы базы принадлежат пользователю контейнера postgres; удаляем через образ postgres (он уже есть локально)
     docker run --rm -v "$DATA:/d" -v "$BACKUPS:/b" postgres:16-alpine find /d /b -mindepth 1 -delete \

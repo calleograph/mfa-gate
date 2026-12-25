@@ -52,16 +52,26 @@ self="${BASH_SOURCE[0]:-}"   # пусто, когда скрипт пришёл 
 ROOT="$([[ -f "$self" ]] && cd "$(dirname "$self")" && pwd || true)"
 if [[ ! -x "$ROOT/deploy/mfagatectl" ]]; then
   STAGE="загрузка MFA Gate"
-  installed="$(readlink -f /usr/local/bin/mfagatectl 2>/dev/null || true)"
-  if [[ -n "$installed" && -f "$(dirname "$installed")/.env" ]]; then
-    ROOT="$(dirname "$(dirname "$installed")")"
-    echo "MFA Gate уже установлен в $ROOT — проверяем его. Обновить до новой версии: sudo mfagatectl update"
-  else
-    ROOT=/opt/mfa-gate repo=https://github.com/calleograph/mfa-gate
-    command -v git >/dev/null && command -v curl >/dev/null || { info "устанавливаем git и curl"; apt_get update && apt_get install -y git curl ca-certificates; } \
-      || fail "не удалось установить git и curl" "проверьте доступ в Интернет и повторите"
+  installed="$(readlink -f /usr/local/bin/mfagatectl 2>/dev/null || true)" repo=https://github.com/calleograph/mfa-gate
+  latest_tag() {
     tag="$(curl -fsSLI --max-time 30 -o /dev/null -w '%{url_effective}' "$repo/releases/latest" 2>> "$LOG" || true)"; tag="${tag##*/}"
     [[ "$tag" == v[0-9]* ]] || fail "не удалось узнать последнюю версию на github.com" "проверьте доступ в Интернет и повторите"
+  }
+  if [[ -n "$installed" && -f "$(dirname "$installed")/.env" ]]; then
+    ROOT="$(dirname "$(dirname "$installed")")"
+    if ! grep -q '^latest_version' "$installed"; then   # до 0.8.0 mfagatectl не умел скачивать новую версию сам
+      latest_tag
+      info "MFA Gate уже установлен в $ROOT — обновляем до ${tag#v}"
+      run git -C "$ROOT" fetch origin "refs/tags/$tag:refs/tags/$tag" && run git -C "$ROOT" checkout "$tag" \
+        || fail "не удалось обновить файлы в $ROOT" "верните изменённые вручную файлы (sudo git -C $ROOT status) и повторите"
+      exec "$installed" update "${tag#v}" < /dev/null
+    fi
+    echo "MFA Gate уже установлен в $ROOT — проверяем его. Обновить до новой версии: sudo mfagatectl update"
+  else
+    ROOT=/opt/mfa-gate
+    command -v git >/dev/null && command -v curl >/dev/null || { info "устанавливаем git и curl"; apt_get update && apt_get install -y git curl ca-certificates; } \
+      || fail "не удалось установить git и curl" "проверьте доступ в Интернет и повторите"
+    latest_tag
     info "скачиваем MFA Gate ${tag#v} в $ROOT"
     if [[ -d "$ROOT/.git" ]]; then
       run git -C "$ROOT" fetch origin "refs/tags/$tag:refs/tags/$tag" && run git -C "$ROOT" checkout "$tag" \
