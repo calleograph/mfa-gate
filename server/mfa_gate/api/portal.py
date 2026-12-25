@@ -26,7 +26,7 @@ from ..services import authflow, messenger, sso, vpn
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS, evaluate
 from .auth import CodeIn, LoginIn, check_lock, session_push, session_push_result
-from .deps import PORTAL_COOKIE, client_ip, cookie_secure, in_networks, login_limiter, network_ip, portal_session
+from .deps import PORTAL_COOKIE, check_login_rate, client_ip, cookie_secure, in_networks, network_ip, portal_session
 from .manage import issue_enrollment, vpn_profile_response
 
 router = APIRouter(prefix="/api/v1/portal", tags=["portal"])
@@ -170,7 +170,7 @@ async def app_download():
 @router.post("/login")
 async def login(body: LoginIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
     ip = client_ip(request)
-    await login_limiter.check(session, ip)
+    await check_login_rate(session, ip, body.login)
     user, reason = await authflow.primary(session, body.login, body.password)
     if not reason and user is not None:
         policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
@@ -217,8 +217,8 @@ async def logout(request: Request, response: Response, session: AsyncSession = D
 async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(get_session)):
     """Код TOTP или резервный код."""
     ip = client_ip(request)
-    await login_limiter.check(session, ip)
     row, user = await _session(request, session)
+    await check_login_rate(session, ip, user.login)
     await check_lock(session, user)
     if await authflow.verify_totp(session, user, body.code):
         return await _confirmed(session, row, user, ip, "totp")
@@ -238,8 +238,8 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
 
 @router.post("/mfa/push")
 async def mfa_push(request: Request, method: Literal["push", "telegram", "max"] = "push", session: AsyncSession = Depends(get_session)):
-    await login_limiter.check(session, client_ip(request))
     row, user = await _session(request, session)
+    await check_login_rate(session, client_ip(request), user.login)
     await check_lock(session, user)
     return await session_push(session, row, user, client_ip(request), "portal", TITLE, method)
 
@@ -355,6 +355,13 @@ class TotpConfirmIn(BaseModel):
     name: str = Field("Приложение-аутентификатор", min_length=1, max_length=128)
 
 
+def _need_strong(row: AdminSession, user: User) -> None:
+    """Администратор, вошедший через мессенджер, не может выдать себе способ сильнее: иначе мессенджер открывал бы панель управления."""
+    if user.admin_role and row.method in messenger.TITLES:
+        raise HTTPException(403, {"code": "weak_session", "message": "Вы вошли через мессенджер. Чтобы добавить этот способ, выйдите и войдите "
+                                  "с кодом или телефоном. Если их нет — обратитесь к главному администратору."})
+
+
 async def _need_method(session: AsyncSession, user: User, method: str) -> None:
     if method not in await _methods(session, user):
         raise HTTPException(403, {"code": "method_not_allowed", "message": "Этот способ запрещён политикой для вашей группы"})
@@ -363,6 +370,7 @@ async def _need_method(session: AsyncSession, user: User, method: str) -> None:
 @router.post("/totp")
 async def totp_start(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
+    _need_strong(row, user)
     await _need_method(session, user, "totp")
     issued = await authflow.issue_totp(session, user, "Приложение-аутентификатор")
     await session.commit()
@@ -372,6 +380,7 @@ async def totp_start(request: Request, session: AsyncSession = Depends(get_sessi
 @router.post("/totp/{factor_id}/confirm")
 async def totp_confirm(factor_id: uuid.UUID, body: TotpConfirmIn, request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
+    _need_strong(row, user)
     factor = await session.get(TotpFactor, factor_id)
     if factor is None or factor.user_id != user.id or factor.status != "pending":
         raise HTTPException(404, {"code": "not_found", "message": "Настройка не найдена — начните заново"})
@@ -434,6 +443,7 @@ async def messenger_delete(link_id: uuid.UUID, request: Request, session: AsyncS
 @router.post("/devices/enrollment")
 async def device_enrollment(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
+    _need_strong(row, user)
     await _need_method(session, user, "push")
     return await issue_enrollment(session, user, user.login, client_ip(request), timedelta(minutes=PENDING_MINUTES))
 
@@ -455,6 +465,7 @@ async def device_revoke(device_id: uuid.UUID, request: Request, session: AsyncSe
 async def backup_codes(request: Request, session: AsyncSession = Depends(get_session)):
     """Новый набор резервных кодов; прежние неиспользованные перестают действовать. Коды показываются один раз."""
     row, user = await _session(request, session, stages=("ready",))
+    _need_strong(row, user)
     await session.execute(delete(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == "backup_code"))
     codes = new_backup_codes()
     expires = datetime.now(UTC) + timedelta(days=3650)

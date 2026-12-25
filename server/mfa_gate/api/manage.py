@@ -549,6 +549,10 @@ async def rotate_sso_secret(resource_id: uuid.UUID, p: Principal = Depends(need(
 @router.delete("/resources/{resource_id}", tags=["resources"], status_code=204)
 async def delete_resource(resource_id: uuid.UUID, p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
     res = _404(await session.get(Resource, resource_id))
+    # политика без единственного ресурса стала бы действовать на все ресурсы, а запрет — перестал бы действовать
+    if used := [x.name for x in (await session.scalars(select(Policy))).all() if str(res.id) in x.resource_ids]:
+        raise HTTPException(409, {"code": "resource_in_use", "message": "Ресурс используется в политиках: "
+                                  + ", ".join(f"«{x}»" for x in used) + ". Сначала уберите его оттуда"})
     audit(session, "resource.deleted", actor=p.name, target=res.name, ip=p.ip, severity="warning")
     await session.delete(res)
     await session.commit()

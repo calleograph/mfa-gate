@@ -346,7 +346,7 @@ def _first(entry: dict, attr: str) -> str | None:
 def _attrs(cfg: _Cfg) -> list[str]:
     names = [cfg.login_attr, cfg.id_attr, cfg.name_attr, cfg.email_attr, cfg.phone_attr, "memberOf"]
     if cfg.kind == "ad":
-        names += ["userAccountControl", "userPrincipalName"]
+        names += ["userAccountControl", "userPrincipalName", "accountExpires"]
     return list(dict.fromkeys(names))
 
 
@@ -407,6 +407,10 @@ def _check_enabled(cfg: _Cfg, entry: dict) -> None:
     uac = _first(entry, "userAccountControl") if cfg.kind == "ad" else None
     if uac and uac.isdigit() and int(uac) & _UAC_DISABLED:
         raise LdapError("account_disabled", "userAccountControl: ACCOUNTDISABLE")
+    # срок записи AD сам проверяет только при входе с паролем; 0 и 2^63-1 — бессрочно. Берётся исходное число: ldap3 превращает его в дату
+    expires = ((entry.get("raw_attributes") or {}).get("accountExpires") or [b"0"])[0] if cfg.kind == "ad" else b"0"
+    if 0 < int(expires) < 2**63 - 1 and int(expires) / 10**7 - 11_644_473_600 <= time.time():
+        raise LdapError("account_disabled", "accountExpires: срок учётной записи истёк")
 
 
 def _ad_groups(conn: Connection, cfg: _Cfg, dn: str, member_of: list[str]) -> list[str]:
@@ -438,7 +442,7 @@ def _walk_groups(conn: Connection, cfg: _Cfg, dn: str, member_of: list[str]) -> 
                 conn.search(cfg.base_dn, f"(&{_GROUP_CLASSES}(|{ors}))", search_scope=SUBTREE, attributes=_NO_ATTRS)
             except LDAPException as exc:
                 raise _transport_error(exc) from None
-            if (conn.result or {}).get("result") not in (0, 4):
+            if (conn.result or {}).get("result") != 0:
                 raise _search_failed(conn, "поиск групп")   # неполный список групп мог бы обойти запрещающие политики
             for e in conn.response or []:
                 if e.get("type") == "searchResEntry" and str(e["dn"]).lower() not in found:

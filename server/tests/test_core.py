@@ -345,3 +345,22 @@ def test_radius_port_is_same_inside_and_outside_container():
     if not compose.exists():
         pytest.skip("нет каталога deploy рядом с тестами")
     assert "${MFA_GATE_RADIUS_PORT:?}:${MFA_GATE_RADIUS_PORT:?}/udp" in compose.read_text()
+
+
+async def test_impossible_login_is_unknown_not_a_crash():
+    from mfa_gate.services import authflow
+    for login in ("ivan@", "\\", "a\\b\\c", "a\0b"):
+        assert await authflow.find_user(None, login) is None
+
+
+def test_messenger_session_does_not_give_admin_a_stronger_factor():
+    from types import SimpleNamespace as Row
+
+    from fastapi import HTTPException
+
+    from mfa_gate.api.portal import _need_strong
+    for role, method in ((None, "telegram"), ("admin", "totp"), ("admin", "push"), ("admin", None)):
+        _need_strong(Row(method=method), Row(admin_role=role))
+    for kind in ("telegram", "max"):
+        with pytest.raises(HTTPException):
+            _need_strong(Row(method=kind), Row(admin_role="auditor"))

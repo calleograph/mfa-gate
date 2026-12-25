@@ -139,7 +139,7 @@ class RadiusProtocol(asyncio.DatagramProtocol):
         self.inflight[key] = (now, future)
         response = None
         try:
-            response = await self._process(data, pkt, client, addr)
+            response = await self._process(pkt, client, addr)
         except Exception:
             log.exception("ошибка обработки RADIUS-запроса")
             response = rp.encode_response(rp.ACCESS_REJECT, pkt, client.secret, [(rp.REPLY_MESSAGE, "Внутренняя ошибка".encode())])
@@ -163,7 +163,7 @@ class RadiusProtocol(asyncio.DatagramProtocol):
         except Exception:
             log.exception("не удалось записать аудит")
 
-    async def _process(self, data: bytes, pkt: rp.Packet, client: Client, addr) -> bytes | None:
+    async def _process(self, pkt: rp.Packet, client: Client, addr) -> bytes | None:
         cfg = settings()
         nas_id = pkt.text(rp.NAS_IDENTIFIER)
         if client.row.nas_identifier and nas_id != client.row.nas_identifier:
@@ -194,7 +194,7 @@ class RadiusProtocol(asyncio.DatagramProtocol):
         except rp.PacketError:
             return reply(rp.ACCESS_REJECT, "Некорректный пароль")
         nas_ip = rp.decode_ip(pkt.get(rp.NAS_IP_ADDRESS)) or addr[0]
-        source_ip = pkt.text(rp.CALLING_STATION_ID)
+        source_ip = (pkt.text(rp.CALLING_STATION_ID) or "")[:64] or None   # столько вмещает история входов
 
         state = pkt.get(rp.STATE)
         if state is not None:   # ответ на Access-Challenge: State = id транзакции, пароль = OTP

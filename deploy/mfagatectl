@@ -154,7 +154,7 @@ cmd_backup() {   # backup [метка] — pg_dump в каталог с мани
   echo "$dir"
 }
 
-cmd_restore() {   # restore <каталог копии>
+cmd_restore() {   # restore <каталог копии>; второй аргумент — версия для отката
   load_env
   local dir="${1:?укажите каталог резервной копии}"
   [[ -f "$dir/db.dump" && -f "$dir/manifest" ]] || die "$dir не похож на резервную копию MFA Gate"
@@ -175,6 +175,8 @@ cmd_restore() {   # restore <каталог копии>
   dc exec -T postgres psql -U mfagate -d postgres -qc 'DROP DATABASE IF EXISTS mfa_gate_prev' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'ALTER DATABASE mfagate RENAME TO mfa_gate_prev' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'ALTER DATABASE mfa_gate_restore RENAME TO mfagate' >/dev/null
+  # только теперь: сорвись загрузка раньше, прежняя программа запустилась бы на новой базе
+  [[ -z "${2:-}" ]] || { set_env MFA_GATE_VERSION "$2"; load_env; }
   dc up -d
   wait_healthy 180 || die "после восстановления сервисы не стали healthy: ./mfagatectl logs"
   say "восстановлено; прежняя база сохранена как mfa_gate_prev"
@@ -242,11 +244,9 @@ cmd_rollback() {   # возврат к версии и копии из посл�
     warn "в версии $previous нет VPN-шлюза — он выключается"
     cmd_vpn off
   fi
-  set_env MFA_GATE_VERSION "$previous"
-  load_env
-  ensure_image
+  (MFA_GATE_VERSION="$previous"; ensure_image) || die "образ $previous недоступен — ничего не изменено"
   dc up -d --no-deps postgres
-  cmd_restore "$backup"
+  cmd_restore "$backup" "$previous"
 }
 
 cmd_vpn() {   # vpn on <адрес> [порт] [udp|tcp] | off | status — встроенный VPN-шлюз (OpenVPN)

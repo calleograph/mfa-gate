@@ -19,6 +19,7 @@ from .services.push import PushError, build_providers
 
 log = logging.getLogger("mfa_gate.worker")
 MAX_ATTEMPTS = 3
+BATCH = 50
 
 
 async def _send_one(providers: dict, http: httpx.AsyncClient, item: PushOutbox, device: Device, req: AuthRequest) -> bool:
@@ -43,16 +44,17 @@ async def _send_one(providers: dict, http: httpx.AsyncClient, item: PushOutbox, 
     return False
 
 
-async def deliver(providers: dict, http: httpx.AsyncClient) -> int:
+async def deliver(providers: dict, http: httpx.AsyncClient) -> bool:
+    """True — порция была полной и повторять в ней нечего: в очереди может быть ещё, ждать события не нужно."""
     async with sessionmaker()() as session:
         rows = (await session.execute(
             select(PushOutbox, Device, AuthRequest)
             .join(Device, Device.id == PushOutbox.device_id).join(AuthRequest, AuthRequest.id == PushOutbox.auth_request_id)
-            .where(PushOutbox.status == "queued").order_by(PushOutbox.id).limit(50).with_for_update(of=PushOutbox, skip_locked=True))).all()
+            .where(PushOutbox.status == "queued").order_by(PushOutbox.id).limit(BATCH).with_for_update(of=PushOutbox, skip_locked=True))).all()
         # параллельно: один медленный канал не задерживает остальные входы
-        results = await asyncio.gather(*(_send_one(providers, http, item, device, req) for item, device, req in rows))
+        await asyncio.gather(*(_send_one(providers, http, item, device, req) for item, device, req in rows))
         await session.commit()
-    return sum(results)
+        return len(rows) == BATCH and all(item.status != "queued" for item, _, _ in rows)
 
 
 async def housekeeping() -> None:
@@ -83,8 +85,9 @@ async def run() -> None:
     last_housekeeping = 0.0
     async with httpx.AsyncClient(timeout=5) as http:
         while True:
+            more = False
             try:
-                await deliver(providers, http)
+                more = await deliver(providers, http)
             except Exception:
                 log.exception("доставка push завершилась ошибкой")
             try:
@@ -95,4 +98,5 @@ async def run() -> None:
                         fh.write(str(int(time.time())))
             except Exception:
                 log.exception("цикл worker завершился ошибкой")
-            await events.hub.wait("push", 2.0)
+            if not more:
+                await events.hub.wait("push", 2.0)

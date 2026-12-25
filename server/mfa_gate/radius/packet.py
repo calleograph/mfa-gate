@@ -39,7 +39,7 @@ class Packet:
 
     def text(self, attr: int) -> str | None:
         value = self.get(attr)
-        return value.decode("utf-8", "replace") if value is not None else None
+        return value.decode("utf-8", "replace").replace("\0", "") if value is not None else None
 
 
 def decode(data: bytes) -> Packet:

@@ -139,7 +139,17 @@ class RateLimiter:
             raise HTTPException(429, {"code": "rate_limited", "message": "Слишком много попыток, повторите через минуту"})
 
 
-login_limiter = RateLimiter("login", 20, 60)
+_person_limiter = RateLimiter("login", 20, 60)
+_address_limiter = RateLimiter("login-ip", 300, 60)
+
+
+async def check_login_rate(session: AsyncSession, ip: str, login: str) -> None:
+    """20 попыток в минуту на человека; на адрес — с запасом: офис за одним NAT входит утром весь сразу. Подбор пароля к одной записи
+    останавливает её блокировка, общий предел сдерживает перебор разных логинов."""
+    await _address_limiter.check(session, ip)
+    await _person_limiter.check(session, f"{ip}|{login.strip().lower()}")
+
+
 # токен привязки 256 бит — лимит не от подбора, а от наплыва; в день внедрения телефоны офиса выходят через один NAT-адрес
 enroll_limiter = RateLimiter("enroll", 30, 60)
 
