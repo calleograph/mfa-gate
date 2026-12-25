@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text)
+from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func, text)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -275,4 +275,4 @@ class Heartbeat(Base):
 
 
 __all__ = ["Base", "User", "Group", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "RadiusClient", "ApiClient",
-           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat", "UniqueConstraint"]
+           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat"]

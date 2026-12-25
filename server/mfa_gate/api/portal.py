@@ -48,14 +48,10 @@ def new_backup_codes() -> list[str]:
     return [f"{c[:5]}-{c[5:]}" for c in raw]
 
 
-async def _groups(session: AsyncSession, user: User) -> set[str]:
-    return await authflow._groups(session, user)
-
-
 async def _methods(session: AsyncSession, user: User) -> list[str]:
     """Способы, которые политика разрешает пользователю вне привязки к ресурсу."""
     policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-    decision = evaluate(policies, None, await _groups(session, user))
+    decision = evaluate(policies, None, await authflow._groups(session, user))
     return decision.methods if decision.action == "mfa" else list(DEFAULT_METHODS)
 
 
@@ -85,7 +81,7 @@ async def _enroll_denied(session: AsyncSession, user: User, ip: str) -> str | No
     if not in_networks(ip, cfg.portal_enroll_networks):
         return "network" if ip else "proxy"
     allowed = {g.strip().lower() for g in cfg.portal_enroll_groups.split(",") if g.strip()}
-    if allowed and not (allowed & await _groups(session, user)):
+    if allowed and not (allowed & await authflow._groups(session, user)):
         return "group"
     return None
 
@@ -114,7 +110,6 @@ async def _session(request: Request, session: AsyncSession, *, stages: tuple[str
     if found is None:
         raise HTTPException(401, {"code": "unauthenticated", "message": "Сессия истекла, войдите заново"})
     row, user = found
-    row = await session.merge(row)
     if request.method != "GET" and request.headers.get("x-csrf-token") != row.csrf:
         raise HTTPException(403, {"code": "csrf", "message": "Нет CSRF-токена"})
     if stages == ("ready",) and not row.mfa_passed:
@@ -168,7 +163,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
     user, reason = await authflow.primary(session, body.login, body.password)
     if not reason and user is not None:
         policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-        if evaluate(policies, None, await _groups(session, user)).action == "deny":
+        if evaluate(policies, None, await authflow._groups(session, user)).action == "deny":
             reason = "policy_deny"
     if not reason and user is not None and user.must_change_password:
         reason = "password_change_required"
@@ -201,7 +196,7 @@ async def me(request: Request, session: AsyncSession = Depends(get_session)):
 async def logout(request: Request, response: Response, session: AsyncSession = Depends(get_session)):
     found = await portal_session(request, session)
     if found is not None:
-        await session.delete(await session.merge(found[0]))
+        await session.delete(found[0])
         await session.commit()
     response.delete_cookie(PORTAL_COOKIE, path="/")
     return {"ok": True}
@@ -213,7 +208,7 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
     ip = client_ip(request)
     await login_limiter.check(session, ip)
     row, user = await _session(request, session)
-    check_lock(user)
+    await check_lock(session, user)
     if await authflow.verify_totp(session, user, body.code):
         return await _confirmed(session, row, user, ip, "totp")
     now = datetime.now(UTC)
@@ -234,7 +229,7 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
 async def mfa_push(request: Request, session: AsyncSession = Depends(get_session)):
     await login_limiter.check(session, client_ip(request))
     row, user = await _session(request, session)
-    check_lock(user)
+    await check_lock(session, user)
     return await session_push(session, row, user, client_ip(request), "portal", TITLE)
 
 
@@ -263,15 +258,9 @@ async def _need_method(session: AsyncSession, user: User, method: str) -> None:
 async def totp_start(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
     await _need_method(session, user, "totp")
-    # незавершённые попытки не копятся: новый QR заменяет прежний неподтверждённый
-    await session.execute(delete(TotpFactor).where(TotpFactor.user_id == user.id, TotpFactor.status == "pending"))
-    factor = TotpFactor(id=uuid.uuid4(), user_id=user.id, name="Приложение-аутентификатор", status="pending", secret_enc="")
-    secret = totp.new_secret()
-    factor.secret_enc = box().encrypt(secret, aad=b"totp:" + str(factor.id).encode())
-    session.add(factor)
+    issued = await authflow.issue_totp(session, user, "Приложение-аутентификатор")
     await session.commit()
-    uri = totp.otpauth_uri(settings().server_name, user.login, secret)
-    return {"factor_id": str(factor.id), "otpauth": uri, "secret": secret, "qr_svg": totp.qr_svg(uri)}
+    return issued
 
 
 @router.post("/totp/{factor_id}/confirm")

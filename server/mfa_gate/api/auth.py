@@ -42,9 +42,7 @@ async def _pending_session(request: Request, session: AsyncSession) -> tuple[Adm
     found = await admin_session(request, session)
     if found is None:
         raise HTTPException(401, {"code": "unauthenticated", "message": "Сессия истекла, войдите заново"})
-    row, user = found
-    row = await session.merge(row)
-    return row, user
+    return found
 
 
 @router.post("/auth/login")
@@ -129,7 +127,7 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
     await login_limiter.check(session, client_ip(request))
     row, user = await _pending_session(request, session)
     _require_password_changed(user)
-    check_lock(user)
+    await check_lock(session, user)
     if await authflow.verify_totp(session, user, body.code):
         return await _mfa_ok(session, row, user, client_ip(request), "totp")
     now = datetime.now(UTC)
@@ -145,8 +143,9 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
     raise HTTPException(401, {"code": "invalid_otp", "message": "Неверный или уже использованный код"})
 
 
-def check_lock(user: User) -> None:
-    if user.locked_until and user.locked_until > datetime.now(UTC):   # иначе код можно перебирать, заводя новые сессии
+async def check_lock(session: AsyncSession, user: User) -> None:
+    """До конца транзакции попытки пользователя идут по очереди: иначе код можно перебирать новыми сессиями и параллельными запросами."""
+    if await authflow.lock_user(session, user):
         raise HTTPException(401, {"code": "locked", "message": "Слишком много ошибок, вход временно заблокирован"})
 
 
@@ -186,7 +185,7 @@ async def mfa_push(request: Request, session: AsyncSession = Depends(get_session
     await login_limiter.check(session, client_ip(request))
     row, user = await _pending_session(request, session)
     _require_password_changed(user)
-    check_lock(user)
+    await check_lock(session, user)
     return await session_push(session, row, user, client_ip(request), "admin", "Панель управления MFA Gate")
 
 
@@ -216,13 +215,9 @@ async def totp_setup(request: Request, session: AsyncSession = Depends(get_sessi
     row, user = await _pending_session(request, session)
     _require_password_changed(user)
     await _require_no_factor(session, user)
-    factor = TotpFactor(id=uuid.uuid4(), user_id=user.id, name="Вход в панель", status="pending", secret_enc="")
-    secret = totp.new_secret()
-    factor.secret_enc = box().encrypt(secret, aad=b"totp:" + str(factor.id).encode())
-    session.add(factor)
+    issued = await authflow.issue_totp(session, user, "Вход в панель")
     await session.commit()
-    uri = totp.otpauth_uri(settings().server_name, user.login, secret)
-    return {"factor_id": str(factor.id), "otpauth": uri, "secret": secret, "qr_svg": totp.qr_svg(uri)}
+    return issued
 
 
 @router.post("/auth/totp-setup/{factor_id}")
@@ -256,7 +251,7 @@ async def me(request: Request, session: AsyncSession = Depends(get_session)):
 async def logout(request: Request, response: Response, session: AsyncSession = Depends(get_session)):
     found = await admin_session(request, session)
     if found is not None:
-        await session.delete(await session.merge(found[0]))
+        await session.delete(found[0])
         await session.commit()
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}

@@ -11,8 +11,9 @@ _SECRET_MARKERS = ("password", "secret", "token", "code", "otp", "signature", "k
 
 
 def scrub(value: Any) -> Any:
+    """Признаки «да/нет» (password_changed) — не секрет: без них из журнала не видно, меняли ли пароль."""
     if isinstance(value, dict):
-        return {k: ("***" if any(m in k.lower() for m in _SECRET_MARKERS) else scrub(v)) for k, v in value.items()}
+        return {k: ("***" if any(m in k.lower() for m in _SECRET_MARKERS) and not isinstance(v, bool) else scrub(v)) for k, v in value.items()}
     if isinstance(value, list):
         return [scrub(v) for v in value]
     return value

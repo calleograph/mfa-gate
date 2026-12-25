@@ -49,6 +49,11 @@ port_free() {   # port_free BIND PORT PROTO
   ! ss -H "$proto_flag" "sport = :$2" 2>/dev/null | grep -q .
 }
 
+local_url() {   # адрес HTTP для проверок с этого же сервера: 0.0.0.0 — любой, иначе только заданный
+  local host="$MFA_GATE_HTTP_BIND"; [[ "$host" == 0.0.0.0 || "$host" == "[::]" ]] && host=127.0.0.1
+  echo "http://$host:$MFA_GATE_HTTP_PORT"
+}
+
 wait_healthy() {   # ждём healthy у api/radius/worker
   local deadline=$((SECONDS + ${1:-120})) svc state all_ok
   while (( SECONDS < deadline )); do
@@ -202,6 +207,8 @@ cmd_update() {   # update <версия>
   load_env
   local target="${1:?укажите версию, например ./mfagatectl update 0.2.0}" previous="$MFA_GATE_VERSION" backup
   valid_version "$target"
+  # иначе сведения для отката затёрлись бы: «прежней» стала бы эта же версия
+  [[ "$target" != "$previous" ]] || { say "версия $target уже установлена — ничего не изменено (перезапуск и миграции: mfagatectl install)"; return 0; }
   say "обновление $previous → $target"
   say "резервная копия перед обновлением"
   backup="$(cmd_backup "pre-$target" | tail -n1)"
@@ -252,7 +259,7 @@ cmd_diagnose() {   # сводка в терминал + архив для под
     echo "== версия"; echo "mfagate $MFA_GATE_VERSION ($MFA_GATE_IMAGE)"; docker version --format 'docker {{.Server.Version}}'; docker compose version
     echo "== контейнеры"; dc ps --format 'table {{.Service}}\t{{.Status}}'
     echo "== проверки приложения"; dc exec -T api python -m mfa_gate diagnose || true
-    echo "== готовность HTTP"; curl -fsS "http://127.0.0.1:$MFA_GATE_HTTP_PORT/health/ready" || echo "недоступно"
+    echo "== готовность HTTP"; curl -fsS "$(local_url)/health/ready" || echo "недоступно"
     echo; echo "== публичный адрес"; curl -fsSI --max-time 5 "$MFA_GATE_PUBLIC_URL/health/live" | head -n1 || echo "недоступен с этого хоста: $MFA_GATE_PUBLIC_URL"
     echo "== диск"; df -h "$DATA" | tail -n1; du -sh "$DATA/postgres" 2>/dev/null || true
     echo "== резервные копии"; ls -1t "$BACKUPS" | grep -v '^diag-' | head -n5 || true

@@ -41,8 +41,12 @@ if [[ $EUID -ne 0 ]]; then
 fi
 mkdir -p "$LOG_DIR" && chmod 700 "$LOG_DIR" && : > "$LOG" && chmod 600 "$LOG"
 # root будет запускать скрипты и читать конфигурацию из этого каталога: менять их должен только root
-if [[ "$(stat -c %u "$ROOT")" != 0 ]] || find "$ROOT" -path "$ROOT/.git" -prune -o -perm /022 -print -quit 2>/dev/null | grep -q .; then
-  chown -R root:root "$ROOT" && chmod -R go-w "$ROOT"
+# файлы работающей базы принадлежат пользователю контейнера: смена владельца остановила бы её
+db_dir="$( (grep -m1 '^MFA_GATE_DATA=' "$ENV_FILE" 2>/dev/null || true) | cut -d= -f2- | tr -d "\"'")"
+db_dir="$(cd "$DEPLOY" && realpath -m "${db_dir:-./data}")/postgres"
+if [[ "$(stat -c %u "$ROOT")" != 0 ]] || find "$ROOT" \( -path "$ROOT/.git" -o -path "$db_dir" \) -prune -o ! -type l -perm /022 -print -quit 2>/dev/null | grep -q .; then
+  find "$ROOT" -path "$db_dir" -prune -o -exec chown -h root:root {} +
+  find "$ROOT" -path "$db_dir" -prune -o ! -type l -exec chmod go-w {} +
   echo "каталог $ROOT передан root (иначе обычный пользователь мог бы подменить скрипты, которые выполняются от root)."
   echo "обновление исходников теперь: sudo git -C $ROOT pull"
 fi
@@ -161,9 +165,10 @@ fi
 
 # ------------------------------------------------------------------------------------------------ 8. проверка
 step "Проверка работы"
-ready="$(curl -fsS --max-time 10 "http://127.0.0.1:$MFA_GATE_HTTP_PORT/health/ready" 2>>"$LOG" || true)"
+http_host="$MFA_GATE_HTTP_BIND"; [[ "$http_host" == 0.0.0.0 || "$http_host" == "[::]" ]] && http_host=127.0.0.1
+ready="$(curl -fsS --max-time 10 "http://$http_host:$MFA_GATE_HTTP_PORT/health/ready" 2>>"$LOG" || true)"
 [[ "$ready" == *'"ok"'* ]] && ok "API отвечает: $ready" || fail "API не отвечает на /health/ready" "sudo $CTL logs api"
-curl -fsS --max-time 10 "http://127.0.0.1:$MFA_GATE_HTTP_PORT/admin/" 2>>"$LOG" | grep -q "MFA Gate" && ok "панель администратора открывается" \
+curl -fsS --max-time 10 "http://$http_host:$MFA_GATE_HTTP_PORT/admin/" 2>>"$LOG" | grep -q "MFA Gate" && ok "панель администратора открывается" \
   || fail "панель не открывается" "sudo $CTL logs api"
 ss -H -lun "sport = :$MFA_GATE_RADIUS_PORT" | grep -q . && ok "RADIUS слушает UDP $MFA_GATE_RADIUS_PORT" || fail "RADIUS не слушает порт $MFA_GATE_RADIUS_PORT" "sudo $CTL logs radius"
 ln -sf "$CTL" /usr/local/bin/mfagatectl && ok "команда управления: mfagatectl (status, logs, update, backup, diagnose …)"

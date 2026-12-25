@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
@@ -22,7 +22,7 @@ from ..security import totp
 from ..security.crypto import b64url, box, decision_message, verify_decision, verify_password
 from . import events
 from .audit import audit
-from .policy import effective_groups, evaluate
+from .policy import effective_groups, evaluate, norm_name
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +79,15 @@ async def _record_failure(session: AsyncSession, user: User) -> None:
         WHERE id = :id"""), {"id": user.id, "threshold": cfg.lockout_threshold, "minutes": cfg.lockout_minutes})
 
 
+async def lock_user(session: AsyncSession, user: User) -> str | None:
+    """Свежие статус и блокировка под блокировкой строки до конца транзакции: параллельные попытки одного пользователя идут по очереди,
+    иначе десятки одновременных кодов или push проходят проверку раньше, чем записан счётчик. Возвращает причину отказа или None."""
+    await session.refresh(user, ["status", "failed_attempts", "locked_until"], with_for_update={"key_share": True})
+    if user.locked_until and user.locked_until > _now():
+        return "locked"
+    return None if user.status == "active" else "user_disabled"
+
+
 async def _provision(session: AsyncSession, directory: LdapDirectory, found) -> User | None:
     """Пользователь каталога: связь по external_id (переименование в AD не создаёт дубль), затем по логину."""
     user = None
@@ -93,9 +102,15 @@ async def _provision(session: AsyncSession, directory: LdapDirectory, found) -> 
             audit(session, "auth.identity_conflict", actor=found.login.lower(), target=directory.name, result="fail", severity="critical",
                   existing_source=user.source)
             return None
+    login = found.login.lower()
     if user is None:
-        user = User(login=found.login.lower(), source="ldap", groups=[])
+        user = User(login=login, source="ldap", groups=[])
         session.add(user)
+    elif user.login != login:   # переименован в каталоге; занятое имя не отбираем — вход продолжает работать по прежней записи
+        taken = await session.scalar(select(User.id).where(User.login == login))
+        audit(session, "user.renamed", actor=user.login, target=login, result="fail" if taken else "ok", severity="warning", directory=directory.name)
+        if not taken:
+            user.login = login
     user.source, user.directory_id, user.external_id = "ldap", directory.id, found.external_id
     user.display_name = found.display_name or user.display_name
     user.email, user.phone = found.email or user.email, found.phone or user.phone
@@ -129,9 +144,7 @@ async def primary(session: AsyncSession, login: str, password: str) -> tuple[Use
         if not await asyncio.to_thread(verify_password, password, user.password_hash):
             await _record_failure(session, user)
             return user, "local_password"
-        if user.status != "active":
-            return user, "user_disabled"
-        return user, None
+        return user, await lock_user(session, user)
 
     directories = (await session.scalars(select(LdapDirectory).where(LdapDirectory.enabled).order_by(LdapDirectory.priority))).all()
     if user is not None and user.directory_id:
@@ -153,18 +166,15 @@ async def primary(session: AsyncSession, login: str, password: str) -> tuple[Use
                 continue
             if exc.code != "invalid_credentials":   # отключена, истекла, нет группы — не подбор пароля: в счётчик не идёт
                 return user, "directory_denied"
+            if user is None and exc.external_id:   # вход под UPN или новым именем: счётчик ошибок — той же записи
+                user = await session.scalar(select(User).where(User.directory_id == directory.id, User.external_id == exc.external_id))
             if user is not None:
                 await _record_failure(session, user)
             return user, "ldap_password"
         provisioned = await _provision(session, directory, found)
         if provisioned is None:
             return user, "directory_denied"
-        user = provisioned
-        if user.locked_until and user.locked_until > _now():
-            return user, "locked"
-        if user.status != "active":
-            return user, "user_disabled"
-        return user, None
+        return provisioned, await lock_user(session, provisioned)
     return user, "directory_unavailable" if unavailable else "unknown_user"
 
 
@@ -221,7 +231,7 @@ async def radius_attributes(session: AsyncSession, request_id: uuid.UUID) -> lis
         return []
     names = await _groups(session, user)
     groups = (await session.scalars(select(Group).where(Group.radius_attributes != []).order_by(Group.name))).all()
-    return [line for g in groups if g.name.strip().lower() in names for line in g.radius_attributes]
+    return [line for g in groups if norm_name(g.name) in names for line in g.radius_attributes]
 
 
 async def verify_totp(session: AsyncSession, user: User, code: str) -> bool:
@@ -295,7 +305,7 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
     if password is None:
         user, reason = await trusted_identity(session, req.login)
         if not reason and user is not None:
-            reason = "locked" if user.locked_until and user.locked_until > _now() else ("user_disabled" if user.status != "active" else None)
+            reason = await lock_user(session, user)
     else:
         user, reason = await primary(session, login, password)
     if user is not None:
@@ -361,6 +371,16 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
     return reject("no_factor")
 
 
+async def issue_totp(session: AsyncSession, user: User, name: str) -> dict:
+    """Новый неподтверждённый TOTP. Прежние незавершённые попытки не копятся: новый QR заменяет их. Фиксирует вызывающий."""
+    await session.execute(delete(TotpFactor).where(TotpFactor.user_id == user.id, TotpFactor.status == "pending"))
+    factor_id, secret = uuid.uuid4(), totp.new_secret()
+    session.add(TotpFactor(id=factor_id, user_id=user.id, name=name, status="pending",
+                           secret_enc=box().encrypt(secret, aad=b"totp:" + str(factor_id).encode())))
+    uri = totp.otpauth_uri(settings().server_name, user.login, secret)
+    return {"factor_id": str(factor_id), "otpauth": uri, "secret": secret, "qr_svg": totp.qr_svg(uri)}
+
+
 async def factor_activated(session: AsyncSession, user: User) -> None:
     """Подтверждён новый второй фактор: дальше самостоятельная регистрация по одному паролю закрыта, разрешение на перерегистрацию погашено."""
     user.mfa_enrolled_at = user.mfa_enrolled_at or _now()
@@ -386,8 +406,7 @@ async def answer_challenge(session: AsyncSession, request_id: uuid.UUID, otp: st
         return Outcome("reject", "push_expired", req.id, "Время на ввод кода истекло")
     user = await session.get(User, req.user_id)
     # иначе, открыв заранее много запросов кода, можно перебирать коды и после блокировки
-    if user is not None and (user.status != "active" or (user.locked_until and user.locked_until > _now())):
-        reason = "user_disabled" if user.status != "active" else "locked"
+    if user is not None and (reason := await lock_user(session, user)):
         _finish(session, req, "rejected", reason)
         return Outcome("reject", reason, req.id, public_message(reason))
     if user is not None and await verify_totp(session, user, otp):

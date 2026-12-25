@@ -14,6 +14,7 @@ import secrets
 import socket
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -804,3 +805,49 @@ def test_static_is_revalidated_after_update():
     assert first.headers["cache-control"] == "no-cache"
     assert httpx.get(f"{URL}/assets/js/app.js", headers={"If-None-Match": first.headers["etag"]}).status_code == 304
     assert httpx.get(f"{URL}/api/v1/portal/app").headers["cache-control"] == "no-store"
+
+
+def _parallel(n: int, fn) -> list:
+    with ThreadPoolExecutor(n) as pool:
+        return list(pool.map(lambda _: fn(), range(n)))
+
+
+def test_parallel_attempts_do_not_bypass_limits(ctx):
+    """Одновременные попытки одного пользователя идут по очереди: счётчик ошибок и предел push не обгоняются."""
+    login, secret = _totp_user(ctx, "vera")
+    now = time.time()
+    bad = next(c for c in ("000000", "111111", "222222", "333333", "444444") if c not in {totp.code_at(secret, now + d * 30) for d in range(-2, 4)})
+    tries = _parallel(30, lambda: ctx.ok(ctx.api.post("/api/v1/access-requests", json={"login": login, "password": "Correct-Horse-Battery-1", "otp": bad})))
+    assert {t["status"] for t in tries} == {"rejected"}
+    total = {r: ctx.ok(ctx.api.get("/api/v1/auth-requests", params={"login": login, "reason": r}))["total"] for r in ("invalid_otp", "locked")}
+    assert total == {"invalid_otp": 8, "locked": 22}
+    ctx.user("zoya")
+    ctx.enroll("zoya")
+    sent = _parallel(20, lambda: ctx.ok(ctx.api.post("/api/v1/access-requests", json={"login": f"zoya-{RUN}", "password": "Correct-Horse-Battery-1"})))
+    assert sum(s["status"] == "pending" for s in sent) == 5
+
+
+def test_directory_password_is_not_sent_to_changed_server(ctx):
+    body = {"name": f"corp-{RUN}", "hosts": ["192.0.2.1", "192.0.2.2"], "base_dn": "DC=example,DC=org", "bind_dn": "CN=svc,DC=example,DC=org", "enabled": False}
+    d = ctx.ok(ctx.api.post("/api/v1/ldap", json={**body, "bind_password": "service-password"}), 201)
+    url = f"/api/v1/ldap/{d['id']}"
+    try:
+        for change in ({"hosts": ["203.0.113.9"]}, {"hosts": [*body["hosts"], "203.0.113.9"]}, {"encryption": "none"}, {"port": 389}, {"verify_tls": False}):
+            resp = ctx.api.put(url, json={**body, **change})
+            assert resp.status_code == 422 and resp.json()["fields"][0]["field"] == "bind_password", change
+        ctx.ok(ctx.api.put(url, json={**body, "hosts": ["192.0.2.2"], "priority": 20}))   # прочие правки и удаление узла — без пароля
+        ctx.ok(ctx.api.put(url, json={**body, "hosts": ["203.0.113.9"], "bind_password": "service-password"}))
+    finally:
+        ctx.ok(ctx.api.delete(url), 204)
+
+
+def test_audit_search_and_export(ctx):
+    user = ctx.user("yana")
+    ctx.ok(ctx.api.patch(f"/api/v1/users/{user['id']}", json={"password": "Another-Horse-Battery-2"}))
+    ctx.ok(ctx.api.patch(f"/api/v1/users/{user['id']}", json={"display_name": "Яна"}))
+    items = [i for i in ctx.ok(ctx.api.get("/api/v1/audit", params={"event": "user.updated", "actor": "API:E2E"}))["items"] if i["target"] == user["login"]]
+    assert [i["details"]["password_changed"] for i in items] == [False, True], "журнал показывает, меняли ли пароль"
+    total = ctx.ok(ctx.api.get("/api/v1/audit", params={"event": "user."}))["total"]
+    lines = ctx.api.get("/api/v1/audit/export.csv", params={"event": "user."}).text.splitlines()
+    assert lines[0].startswith("at,event") and len(lines) == total + 1
+    assert len(ctx.api.get("/api/v1/audit/export.csv", params={"event": "нет-такого"}).text.splitlines()) == 1

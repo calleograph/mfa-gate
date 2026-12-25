@@ -6,8 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 MFA_GATE_VER
 
 RUN groupadd --system --gid 10001 mfagate && useradd --system --uid 10001 --gid mfagate --home /app --shell /usr/sbin/nologin mfagate
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements-lock.txt .
+RUN pip install --no-cache-dir -r requirements-lock.txt
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY mfa_gate ./mfa_gate

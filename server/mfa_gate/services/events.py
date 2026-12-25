@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import asyncpg
 from sqlalchemy import text
@@ -20,6 +22,14 @@ log = logging.getLogger(__name__)
 
 async def notify(session: AsyncSession, key: str) -> None:
     await session.execute(text("SELECT pg_notify(:c, :k)"), {"c": CHANNEL, "k": key})
+
+
+async def wait_event(event: asyncio.Event, timeout: float) -> bool:
+    try:
+        await asyncio.wait_for(event.wait(), timeout)
+        return True
+    except TimeoutError:
+        return False
 
 
 class Hub:
@@ -51,6 +61,9 @@ class Hub:
                 conn = await asyncio.wait_for(asyncpg.connect(raw_dsn()), 10)
                 await conn.add_listener(CHANNEL, self._on_notify)
                 self.connected = True
+                for events in list(self._waiters.values()):   # пока соединения не было, события терялись — пусть все перечитают БД
+                    for event in events:
+                        event.set()
                 while not conn.is_closed():
                     await asyncio.sleep(5)
                     await asyncio.wait_for(conn.execute("SELECT 1"), 5)   # полуоткрытое TCP-соединение не должно числиться живым
@@ -64,21 +77,24 @@ class Hub:
                     conn.terminate()
             await asyncio.sleep(2)
 
-    async def wait(self, key: str, timeout: float) -> bool:
-        """True — пришло событие, False — истёк таймаут."""
+    @contextmanager
+    def subscribe(self, key: str) -> Iterator[asyncio.Event]:
+        """Подписка до чтения БД: событие между чтением и ожиданием не теряется."""
         event = asyncio.Event()
         self._waiters.setdefault(key, set()).add(event)
         try:
-            await asyncio.wait_for(event.wait(), timeout)
-            return True
-        except TimeoutError:
-            return False
+            yield event
         finally:
             waiters = self._waiters.get(key)
             if waiters is not None:
                 waiters.discard(event)
                 if not waiters:
                     self._waiters.pop(key, None)
+
+    async def wait(self, key: str, timeout: float) -> bool:
+        """True — пришло событие, False — истёк таймаут."""
+        with self.subscribe(key) as event:
+            return await wait_event(event, timeout)
 
 
 hub = Hub()

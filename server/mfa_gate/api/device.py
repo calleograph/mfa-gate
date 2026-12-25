@@ -20,7 +20,7 @@ from ..services.push import build_providers
 from .deps import client_ip, device_auth, enroll_limiter
 
 router = APIRouter(prefix="/api/device/v1", tags=["device"])
-PUSH_PROVIDERS = ("fcm", "hms", "unifiedpush", "none")
+RECHECK = 10.0   # страховка на случай потери NOTIFY; чаще нельзя: каждый опрос — запрос к БД на каждый телефон с long-poll
 
 
 class PushChannel(BaseModel):
@@ -102,12 +102,11 @@ async def requests(status: str | None = Query(None, pattern="^pending$"), wait: 
                    limit: int = Query(50, ge=1, le=200), device: Device = Depends(device_auth),
                    session: AsyncSession = Depends(get_session)):
     if status == "pending":
-        items = await _pending(device)
         deadline = time.monotonic() + wait
-        # отрезками по 2 с: событие, пришедшее между запросом к БД и подпиской, иначе задержало бы запрос на весь wait
-        while not items and (left := deadline - time.monotonic()) > 0:
-            await events.hub.wait(f"user:{device.user_id}", min(left, 2.0))
-            items = await _pending(device)
+        with events.hub.subscribe(f"user:{device.user_id}") as event:
+            while not (items := await _pending(device)) and (left := deadline - time.monotonic()) > 0:
+                await events.wait_event(event, min(left, RECHECK if events.hub.connected else 2.0))
+                event.clear()
         return {"items": items, "server_time": datetime.now(UTC).isoformat()}
     rows = (await session.scalars(select(AuthRequest).where(AuthRequest.user_id == device.user_id, AuthRequest.method == "push")
                                   .order_by(AuthRequest.created_at.desc()).limit(limit))).all()

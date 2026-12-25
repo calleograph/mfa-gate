@@ -18,15 +18,21 @@ class Decision:
     policy: Policy | None = None
 
 
+def norm_name(name: str) -> str:
+    """Имя или DN группы для сравнения: без регистра и пробелов вокруг запятых. Одно правило для политик, групп и каталога."""
+    # shortcut: запятые внутри экранированных значений DN не учитываются; хватает для сравнения DN групп из настроек
+    return ",".join(p.strip() for p in name.split(",")).lower()
+
+
 def _norm(names: Iterable[str]) -> set[str]:
-    return {n.strip().lower() for n in names if n and n.strip()}
+    return {norm_name(n) for n in names if n and n.strip()}
 
 
 def effective_groups(local: Iterable[Group], directory_groups: Iterable[str], mapped: Iterable[Group]) -> set[str]:
     """Имена групп пользователя: локальные, группы каталога как есть (CN и DN) и группы MFA Gate, сопоставленные группе каталога."""
     directory = _norm(directory_groups)
     names = _norm(g.name for g in local) | directory
-    names |= _norm(g.name for g in mapped if g.directory_group and g.directory_group.strip().lower() in directory)
+    names |= _norm(g.name for g in mapped if g.directory_group and norm_name(g.directory_group) in directory)
     return names
 
 

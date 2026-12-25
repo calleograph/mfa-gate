@@ -233,6 +233,80 @@ async def test_trusted_identity_refreshes_from_directory(monkeypatch):
     assert (await run(local, AssertionError("каталог не спрашивается"))) == (local, None)
 
 
+async def test_provision_conflict_and_rename():
+    """Чужая запись с тем же логином не достаётся доменному пользователю; переименованный в AD сохраняет запись и получает новый логин."""
+    from types import SimpleNamespace
+
+    from mfa_gate.models import User
+    from mfa_gate.services import authflow
+
+    corp = SimpleNamespace(id=uuid.uuid4(), name="corp")
+
+    async def provision(login, *answers):
+        events, queue = [], list(answers)
+
+        async def scalar(_q):
+            return queue.pop(0)
+
+        async def flush():
+            return None
+        session = SimpleNamespace(scalar=scalar, flush=flush, add=events.append)
+        found = SimpleNamespace(login=login, external_id="guid-1", display_name="", email=None, phone=None, groups=[])
+        return await authflow._provision(session, corp, found), [(e.event, e.result) for e in events if hasattr(e, "event")]
+
+    def user(**kw):
+        return User(**{"login": "ivanov", "source": "ldap", "directory_id": corp.id, "external_id": "guid-1", "groups": [], **kw})
+
+    for foreign in (user(source="local", directory_id=None, external_id=None, admin_role="superadmin"), user(external_id="guid-2"),
+                    user(directory_id=uuid.uuid4())):
+        assert await provision("Ivanov", None, foreign) == (None, [("auth.identity_conflict", "fail")])
+    same = user()
+    assert await provision("Ivanov", same) == (same, [])
+    assert await provision("Petrov", same, None) == (same, [("user.renamed", "ok")]) and same.login == "petrov"
+    assert await provision("Sidorov", same, uuid.uuid4()) == (same, [("user.renamed", "fail")]) and same.login == "petrov"
+
+
+async def test_wrong_password_under_alias_counts_for_the_same_user(monkeypatch):
+    """Вход под UPN, не совпадающим с логином: ошибка пароля идёт в счётчик той же записи."""
+    from types import SimpleNamespace
+
+    from mfa_gate.models import User
+    from mfa_gate.services import authflow
+    from mfa_gate.services import ldap as ldap_service
+
+    corp, owner, counted = SimpleNamespace(id=uuid.uuid4(), name="corp"), User(login="ivanov", source="ldap"), []
+
+    async def nothing(*_a, **_k):
+        return None
+
+    async def scalars(_q):
+        return SimpleNamespace(all=lambda: [corp])
+
+    async def scalar(_q):
+        return owner
+
+    async def authenticate(*_a):
+        exc = ldap_service.LdapError("invalid_credentials")
+        exc.external_id = "guid-1"
+        raise exc
+
+    async def failure(_s, user):
+        counted.append(user)
+    monkeypatch.setattr(authflow, "find_user", nothing)
+    monkeypatch.setattr(authflow, "_record_failure", failure)
+    monkeypatch.setattr(ldap_service, "authenticate", authenticate)
+    session = SimpleNamespace(scalars=scalars, scalar=scalar, commit=nothing)
+    assert await authflow.primary(session, "ivan.ivanov@example.org", "x") == (owner, "ldap_password") and counted == [owner]
+
+
+def test_group_dn_is_compared_the_same_way_everywhere():
+    from mfa_gate.services.ldap import group_allowed
+    directory, spaced = ["CN=Blocked,OU=Groups,DC=example,DC=org"], "cn=blocked, ou=Groups, dc=example, dc=org"
+    assert group_allowed(directory, [spaced])
+    groups = effective_groups([], directory, [Group(name="Запрет", directory_group=spaced)])
+    assert "запрет" in groups and evaluate([policy(groups=[spaced], action="deny")], R1, groups).action == "deny"
+
+
 def test_portal_app_links_match_server_version():
     from mfa_gate.api import portal
     d = portal._app_links("9.8.7")

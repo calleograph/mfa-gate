@@ -39,6 +39,8 @@ from ldap3.utils.config import set_config_parameter
 from ldap3.utils.conv import escape_filter_chars
 from ldap3.utils.dn import escape_rdn, parse_dn
 
+from .policy import norm_name
+
 log = logging.getLogger(__name__)
 
 # ldap3 по умолчанию ждёт 10 с между проходами пула; у нас проход один (active=1), пауза только задерживала бы ответ «недоступен»
@@ -65,7 +67,9 @@ _AD_CODE = {"525": "not_found", "52e": "invalid_credentials", "52f": "account_di
 
 
 class LdapError(Exception):
-    """code — машинная причина (CODES); detail — для журнала администратора, без паролей."""
+    """code — машинная причина (CODES); detail — для журнала администратора, без паролей; external_id — чей пароль не подошёл."""
+
+    external_id: str | None = None
 
     def __init__(self, code: str, detail: str = ""):
         if code not in CODES:
@@ -132,17 +136,12 @@ def bind_detail(result: dict | None) -> str:
     return "; ".join(parts)
 
 
-def _norm(name: str) -> str:
-    # shortcut: запятые внутри экранированных значений DN не учитываются; хватает для сравнения DN групп из настроек
-    return ",".join(p.strip() for p in name.split(",")).lower()
-
-
 def group_allowed(groups: list[str], allowed: list[str]) -> bool:
     """Пусто — разрешены все. Иначе нужно пересечение по CN или DN без учёта регистра."""
     if not allowed:
         return True
-    have = {_norm(g) for g in groups}
-    return any(_norm(a) in have for a in allowed if a and a.strip())
+    have = {norm_name(g) for g in groups}
+    return any(norm_name(a) in have for a in allowed if a and a.strip())
 
 
 def _cn(dn: str) -> str | None:
@@ -500,7 +499,12 @@ def _authenticate(cfg: _Cfg, login: str, password: str) -> DirectoryUser:
         if entry is None:
             raise LdapError("not_found")
         _check_enabled(cfg, entry)
-        _close(_connect(cfg, str(entry["dn"]), password))
+        ident = external_id(cfg, entry)
+        try:
+            _close(_connect(cfg, str(entry["dn"]), password))
+        except LdapError as exc:
+            exc.external_id = ident
+            raise
         return _finish(svc, cfg, entry, login)
     finally:
         _close(svc)

@@ -43,6 +43,7 @@ export const AUDIT_EVENT = {
   'admin.login': 'Вход в панель',
   'admin.mfa': 'Второй фактор в панели',
   'admin.emergency_access': 'Аварийный вход в панель',
+  'user.renamed': 'Пользователь переименован в каталоге',
   'admin.password_changed': 'Смена пароля администратора',
   'admin.emergency_code_issued': 'Выпущен аварийный код',
   'admin.created_cli': 'Администратор создан в консоли',

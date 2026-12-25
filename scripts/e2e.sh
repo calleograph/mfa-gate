@@ -96,6 +96,7 @@ docker tag mfa-gate:0.1.0 mfa-gate:0.1.1
 if run "$CTL" update 0.1.1; then
   grep -q '^MFA_GATE_VERSION=0.1.1' "$MFA_GATE_ENV_FILE" && ok "обновление 0.1.0 → 0.1.1 (копия, миграции, healthy)" || bad "версия после update"
 else bad "update"; fi
+run "$CTL" update 0.1.1 && grep -q '^previous=0.1.0' "$WORK/backups/last-update" && ok "повторный update на ту же версию не портит сведения для отката" || bad "повторный update"
 if run "$CTL" rollback; then
   grep -q '^MFA_GATE_VERSION=0.1.0' "$MFA_GATE_ENV_FILE" && ok "откат на 0.1.0 с восстановлением базы" || bad "версия после rollback"
 else bad "rollback"; fi

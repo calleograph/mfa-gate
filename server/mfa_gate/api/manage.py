@@ -16,7 +16,7 @@ from sqlalchemy import Select, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..db import get_session
+from ..db import get_session, sessionmaker
 from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, LdapDirectory, OneTimeToken, Policy, RadiusClient, Resource,
                       TotpFactor, User)
 from ..radius.packet import parse_reply_attribute
@@ -24,6 +24,7 @@ from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
 from ..services import authflow
 from ..services.audit import audit
+from ..services.policy import norm_name
 from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
 
 router = APIRouter(prefix="/api/v1")
@@ -148,11 +149,13 @@ async def create_user(body: UserIn, p: Principal = Depends(need("users:write")),
     else:   # заранее заводим доменного пользователя, чтобы привязать устройство до первого входа
         from ..services import ldap as ldap_service   # noqa: PLC0415
         directories = (await session.scalars(select(LdapDirectory).where(LdapDirectory.enabled).order_by(LdapDirectory.priority))).all()
-        found = None
+        found, failed = None, []
         for directory in directories:
             try:
                 found = await ldap_service.lookup(directory, login)
-            except ldap_service.LdapError:
+            except ldap_service.LdapError as exc:
+                if exc.code != "not_found":
+                    failed.append(f"«{directory.name}»")
                 continue
             if found:
                 user.directory_id, user.external_id = directory.id, found.external_id
@@ -160,6 +163,9 @@ async def create_user(body: UserIn, p: Principal = Depends(need("users:write")),
                 user.email, user.phone, user.directory_groups = body.email or found.email, body.phone or found.phone, found.groups
                 user.login = found.login.lower()
                 break
+        if found is None and failed:
+            raise HTTPException(503, {"code": "directory_unavailable", "message": f"Поиск в каталоге не удался: {', '.join(failed)}. "
+                                      "Запустите диагностику в разделе «LDAP / AD»"})
         if found is None:
             raise HTTPException(404, {"code": "not_in_directory", "message": "Пользователь не найден ни в одном каталоге"})
     session.add(user)
@@ -277,14 +283,10 @@ async def issue_enrollment(session: AsyncSession, user: User, actor: str, ip: st
 @router.post("/users/{user_id}/totp", tags=["devices"])
 async def totp_issue(user_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
-    factor = TotpFactor(id=uuid.uuid4(), user_id=user.id, name="Аутентификатор", status="pending", secret_enc="")
-    secret = totp.new_secret()
-    factor.secret_enc = box().encrypt(secret, aad=b"totp:" + str(factor.id).encode())
-    session.add(factor)
+    issued = await authflow.issue_totp(session, user, "Аутентификатор")
     audit(session, "totp.issued", actor=p.name, target=user.login, ip=p.ip)
     await session.commit()
-    uri = totp.otpauth_uri(settings().server_name, user.login, secret)
-    return {"factor_id": str(factor.id), "otpauth": uri, "secret": secret, "qr_svg": totp.qr_svg(uri)}
+    return issued
 
 
 class TotpConfirm(BaseModel):
@@ -365,9 +367,9 @@ def group_out(g: Group, members: int = 0) -> dict:
 
 
 async def _policies_with(session: AsyncSession, group: Group) -> list[Policy]:
-    name = group.name.strip().lower()
+    name = norm_name(group.name)
     return [x for x in (await session.scalars(select(Policy))).all()
-            if name in {g.strip().lower() for g in [*x.groups, *x.exclude_groups]}]
+            if name in {norm_name(g) for g in [*x.groups, *x.exclude_groups]}]
 
 
 @router.get("/groups", tags=["groups"])
@@ -396,7 +398,7 @@ async def update_group(group_id: uuid.UUID, body: GroupIn, p: Principal = Depend
     policies = await _policies_with(session, group) if body.name != group.name else []
     for policy in policies:   # политики ссылаются на группу по имени: без переноса запрет или исключение молча перестали бы действовать
         for field in ("groups", "exclude_groups"):
-            setattr(policy, field, [body.name if g.strip().lower() == group.name.strip().lower() else g for g in getattr(policy, field)])
+            setattr(policy, field, [body.name if norm_name(g) == norm_name(group.name) else g for g in getattr(policy, field)])
     for k, v in body.model_dump().items():
         setattr(group, k, v)
     audit(session, "group.updated", actor=p.name, target=group.name, ip=p.ip, policies=[x.name for x in policies])
@@ -719,6 +721,12 @@ def ldap_out(d: LdapDirectory) -> dict:
     return data
 
 
+def _connection_changed(d: LdapDirectory, body: LdapIn) -> bool:
+    """Сохранённый пароль уйдёт на другой узел или менее защищённо: без повторного ввода его мог бы получить любой, кто правит каталог."""
+    return (not set(body.hosts) <= set(d.hosts) or (body.ca_cert or "") != (d.ca_cert or "")
+            or any(getattr(body, k) != getattr(d, k) for k in ("port", "encryption", "verify_tls", "bind_dn")))
+
+
 async def _save_ldap(directory: LdapDirectory, body: LdapIn) -> None:
     values = body.model_dump(exclude={"bind_password"})
     values["allowed_groups"] = [g.strip() for g in body.allowed_groups if g.strip()]
@@ -748,6 +756,9 @@ async def create_ldap(body: LdapIn, p: Principal = Depends(need("ldap:write")), 
 @router.put("/ldap/{directory_id}", tags=["ldap"])
 async def update_ldap(directory_id: uuid.UUID, body: LdapIn, p: Principal = Depends(need("ldap:write")), session: AsyncSession = Depends(get_session)):
     directory = _404(await session.get(LdapDirectory, directory_id))
+    if directory.bind_password_enc and body.bind_dn and not body.bind_password and _connection_changed(directory, body):
+        message = "Подключение изменено — введите пароль сервисной учётной записи заново"
+        raise HTTPException(422, {"code": "bind_password_required", "message": message, "fields": [{"field": "bind_password", "message": message}]})
     await _save_ldap(directory, body)
     audit(session, "ldap.updated", actor=p.name, target=directory.name, ip=p.ip, encryption=body.encryption, verify_tls=body.verify_tls,
           severity="warning" if body.encryption == "none" or not body.verify_tls else "info")
@@ -819,7 +830,7 @@ def _audit_stmt(event: str, actor: str, severity: str, result: str) -> Select:
     if event:
         stmt = stmt.where(AuditEvent.event.like(f"{event}%"))
     if actor:
-        stmt = stmt.where(AuditEvent.actor.like(f"%{actor.lower()}%"))
+        stmt = stmt.where(AuditEvent.actor.ilike(f"%{actor}%"))
     if severity:
         stmt = stmt.where(AuditEvent.severity == severity)
     if result:
@@ -840,16 +851,22 @@ async def list_audit(event: str = "", actor: str = "", severity: str = "", resul
 
 
 @router.get("/audit/export.csv", tags=["audit"])
-async def export_audit(event: str = "", actor: str = "", severity: str = "", result: str = "", _: Principal = Depends(need("audit:read")),
-                       session: AsyncSession = Depends(get_session)):
-    rows = (await session.scalars(_audit_stmt(event, actor, severity, result).limit(100000))).all()
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(["at", "event", "severity", "actor", "target", "ip", "result", "details"])
-    for a in rows:   # защита от CSV-инъекции: значения, начинающиеся с формульных символов, экранируются
-        writer.writerow([("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v)
-                         for v in (_dt(a.at), a.event, a.severity, a.actor, a.target, a.ip, a.result, str(a.details))])
-    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
+async def export_audit(event: str = "", actor: str = "", severity: str = "", result: str = "", _: Principal = Depends(need("audit:read"))):
+    async def rows():   # порциями: журнал за год — сотни тысяч строк, целиком он останавливал бы api на секунды
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["at", "event", "severity", "actor", "target", "ip", "result", "details"])
+        async with sessionmaker()() as session:
+            found = await session.stream_scalars(_audit_stmt(event, actor, severity, result).execution_options(yield_per=500))
+            async for part in found.partitions():
+                for a in part:   # защита от CSV-инъекции: значения, начинающиеся с формульных символов, экранируются
+                    writer.writerow([("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v)
+                                     for v in (_dt(a.at), a.event, a.severity, a.actor, a.target, a.ip, a.result, str(a.details))])
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+        yield buf.getvalue()   # пустой журнал — только заголовок
+    return StreamingResponse(rows(), media_type="text/csv",
                              headers={"Content-Disposition": "attachment; filename=mfa-gate-audit.csv"})
 
 
