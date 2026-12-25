@@ -10,7 +10,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..models import Device, Heartbeat, LdapDirectory, RadiusClient
+from ..models import Device, Heartbeat, LdapDirectory, RadiusClient, Setting
+from .messenger import TITLES
 from ..security.crypto import box
 from .push import build_providers
 
@@ -73,6 +74,12 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
             detail = (f"клиентов {info.get('clients', 0)}, запросов {info.get('requests', 0)}, отброшено {info.get('dropped', 0)}"
                       if service == "radius" else f"подключено: {len(info.get('clients', []))}" if service == "vpn" else "работает")
             out.append(_check(label, "ok", detail))
+
+    for kind in (await session.execute(select(Setting.value).where(Setting.key == "messengers"))).scalar() or {}:
+        beat = beats.get(f"bot-{kind}")
+        error = "ещё не подключался" if beat is None else beat.info.get("error")
+        out.append(_check(f"Бот {TITLES[kind]}", "error" if error else "ok", error or "отвечает",
+                          "Проверьте токен в разделе «Мессенджеры» и доступ сервера к мессенджеру (MFA_GATE_MESSENGER_PROXY)" if error else ""))
 
     providers = build_providers()
     no_push = await session.scalar(select(func.count()).select_from(Device).where(Device.status == "active", Device.push_provider == "none"))

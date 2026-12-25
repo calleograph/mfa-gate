@@ -25,7 +25,7 @@ def policy(**kw) -> Policy:
 
 def test_no_policy_means_mfa_required():
     d = evaluate([], R1, {"staff"})
-    assert d.action == "mfa" and d.methods == ["push", "totp"] and d.on_unavailable == "deny"
+    assert d.action == "mfa" and d.methods == ["push", "telegram", "max", "totp"] and d.on_unavailable == "deny"
 
 
 def test_first_match_by_priority_and_scope():
@@ -43,7 +43,7 @@ def test_exclude_groups_and_unknown_methods():
     rule = policy(groups=["vpn"], exclude_groups=["contractors"], action="allow")
     assert evaluate([rule], R1, {"vpn"}).action == "allow"
     assert evaluate([rule], R1, {"vpn", "contractors"}).action == "mfa"
-    assert evaluate([policy(methods=["sms"])], R1, set()).methods == ["push", "totp"]
+    assert evaluate([policy(methods=["sms"])], R1, set()).methods == ["push", "telegram", "max", "totp"]
 
 
 def test_effective_groups_maps_directory_groups():

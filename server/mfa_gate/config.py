@@ -51,6 +51,11 @@ class Settings(BaseSettings):
     push_hms_client_secret: str = ""
     push_unifiedpush_hosts: str = ""      # разрешённые хосты распределителей UnifiedPush, через запятую; пусто — выключено
 
+    # Telegram и MAX (services/messenger.py): токены задаются в панели
+    messenger_proxy: str = ""     # HTTP-прокси до мессенджеров, если прямого доступа нет: http://proxy.example.org:3128
+    telegram_api: str = "https://api.telegram.org"
+    max_api: str = "https://platform-api2.max.ru"
+
     audit_retention_days: int = 365
     auth_request_retention_days: int = 180
 

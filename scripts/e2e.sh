@@ -33,6 +33,7 @@ dc() { docker compose --project-directory "$ROOT/deploy" --env-file "$MFA_GATE_E
 
 step "стенд $NAME в $WORK"
 HTTP_PORT="$(free_port STREAM)"; RADIUS_PORT="$(free_port DGRAM)"
+BOTS="$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'):$(free_port STREAM)"   # поддельные Telegram и MAX (tests/fake_bots.py)
 cp "$ROOT/deploy/.env.example" "$MFA_GATE_ENV_FILE"; chmod 600 "$MFA_GATE_ENV_FILE"
 sed -i -e "s|^COMPOSE_PROJECT_NAME=.*|COMPOSE_PROJECT_NAME=$NAME|" \
   -e "s|^MFA_GATE_IMAGE=.*|MFA_GATE_IMAGE=mfa-gate|" -e "s|^MFA_GATE_VERSION=.*|MFA_GATE_VERSION=0.1.0|" \
@@ -43,6 +44,7 @@ sed -i -e "s|^COMPOSE_PROJECT_NAME=.*|COMPOSE_PROJECT_NAME=$NAME|" \
   -e "s|^MFA_GATE_RADIUS_BIND=.*|MFA_GATE_RADIUS_BIND=127.0.0.1|" -e "s|^MFA_GATE_RADIUS_PORT=.*|MFA_GATE_RADIUS_PORT=$RADIUS_PORT|" \
   -e "s|^MFA_GATE_PUSH_TIMEOUT=.*|MFA_GATE_PUSH_TIMEOUT=10|" -e "s|^MFA_GATE_COOKIE_SECURE=.*|MFA_GATE_COOKIE_SECURE=false|" \
   "$MFA_GATE_ENV_FILE"
+printf '%s\n' "MFA_GATE_TELEGRAM_API=http://$BOTS" "MFA_GATE_MAX_API=http://$BOTS/max" >> "$MFA_GATE_ENV_FILE"
 
 step "установка"
 if "$CTL" install; then ok "чистая установка через mfagatectl install"; else bad "установка"; exit 1; fi
@@ -57,14 +59,14 @@ SUBNET="$(docker network inspect "${NAME}_backend" -f '{{(index .IPAM.Config 0).
 if [[ "${1:-}" == "--stand" ]]; then
   printf '%s\n' "MFA_GATE_TEST_URL=http://127.0.0.1:$HTTP_PORT" "MFA_GATE_TEST_RADIUS=127.0.0.1:$RADIUS_PORT" "MFA_GATE_TEST_KEY=$KEY" \
     "MFA_GATE_TEST_ADMIN=e2e-root:$ADMIN_PW" "MFA_GATE_TEST_CLIENT_CIDR=$SUBNET" "MFA_GATE_TEST_PUSH_TIMEOUT=10" \
-    "MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid" "MFA_GATE_TEST_VPN_PROJECT=$NAME" > "$WORK/test.env"
+    "MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid" "MFA_GATE_TEST_VPN_PROJECT=$NAME" "MFA_GATE_TEST_BOTS=$BOTS" > "$WORK/test.env"
   exit 0
 fi
 
 step "сквозные тесты (RADIUS → push → подтверждение)"
 if MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" \
    MFA_GATE_TEST_ADMIN="e2e-root:$ADMIN_PW" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 \
-   MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid \
+   MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid MFA_GATE_TEST_BOTS="$BOTS" \
    "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_stack.py" > "$WORK/pytest.txt" 2>&1; then
   tail -n 3 "$WORK/pytest.txt"
 else

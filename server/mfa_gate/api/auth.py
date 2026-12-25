@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session, sessionmaker
-from ..models import AdminSession, AuthRequest, Device, OneTimeToken, Resource, TotpFactor, User
+from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Resource, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, hash_password, new_token, sha256_hex, verify_password
 from ..services import authflow
@@ -149,20 +149,21 @@ async def check_lock(session: AsyncSession, user: User) -> None:
         raise HTTPException(401, {"code": "locked", "message": "Слишком много ошибок, вход временно заблокирован"})
 
 
-async def session_push(session: AsyncSession, row: AdminSession, user: User, ip: str, channel: str, title: str) -> dict:
-    """Push для входа в панель или портал: один открытый запрос на сессию, повторное нажатие возвращает его же."""
+async def session_push(session: AsyncSession, row: AdminSession, user: User, ip: str, channel: str, title: str, method: str = "push") -> dict:
+    """Запрос на телефон или в мессенджер для входа в панель или портал: один открытый на сессию, повторное нажатие возвращает его же."""
     open_req = await session.scalar(select(AuthRequest).where(
         AuthRequest.session_ref == row.id, AuthRequest.status == "pending", AuthRequest.expires_at > datetime.now(UTC)).limit(1))
-    if open_req is not None:
+    if open_req is not None and open_req.method != method:   # передумали и выбрали другой способ
+        await authflow.expire(session, open_req.id)
+    elif open_req is not None:
         return {"request_id": str(open_req.id), "expires_at": open_req.expires_at.isoformat()}
-    devices = (await session.scalars(select(Device).where(Device.user_id == user.id, Device.status == "active"))).all()
-    if not devices:
-        raise HTTPException(400, {"code": "no_factor", "message": "Нет привязанных устройств"})
+    if method not in await authflow.user_methods(session, user, (method,)):
+        raise HTTPException(400, {"code": "no_factor", "message": "Нет привязанных устройств" if method == "push" else "Мессенджер не подключён"})
     if await authflow.push_flooded(session, user):
         raise HTTPException(429, {"code": "push_limited", "message": authflow.REASONS["push_limited"]})
     req = AuthRequest(login=user.login, channel=channel, client_name=title, source_ip=ip, resource_name=title, status="pending",
                       session_ref=row.id)
-    await authflow.start_push(session, user, req, devices)
+    await authflow.ask(session, user, req, method)
     await session.commit()
     return {"request_id": str(req.id), "expires_at": req.expires_at.isoformat()}
 
@@ -204,8 +205,11 @@ async def _require_no_factor(session: AsyncSession, user: User) -> None:
     иначе знание пароля позволило бы подменить второй фактор (например, у входящего только через телефон)."""
     # учитываются и отозванные устройства: иначе отвязка телефона по device_secret + пароль открыли бы подмену фактора
     if (await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
-            or await session.scalar(select(Device.id).where(Device.user_id == user.id).limit(1))):
+            or await session.scalar(select(Device.id).where(Device.user_id == user.id).limit(1))
+            or await session.scalar(select(MessengerLink.id).where(MessengerLink.user_id == user.id).limit(1))):
+        # мессенджер слабее телефона с ключом, поэтому панель его не принимает: код или телефон добавляют в личном кабинете
         raise HTTPException(409, {"code": "already_enrolled", "message": "Второй фактор уже подключался — войдите с ним; "
+                                  "если подключён только мессенджер, добавьте код или телефон в личном кабинете; "
                                   "если телефон утерян, нужен аварийный код (mfagatectl emergency) или главный администратор"})
 
 
@@ -265,6 +269,11 @@ class AccessRequestIn(BaseModel):
     resource_id: uuid.UUID | None = None
     source_ip: str | None = Field(None, max_length=64)
     client_name: str | None = Field(None, max_length=255)
+    choose: bool = Field(False, description="Приложение умеет спросить: при нескольких способах вернётся status=choice и methods")
+
+
+class AnswerIn(BaseModel):
+    code: str = Field(min_length=3, max_length=64, description="Код, а при status=choice — ещё и выбранный способ: push, telegram или max")
 
 
 STATUS_MAP = {"approved": "accepted", "allowed": "accepted", "pending": "pending", "denied": "rejected", "rejected": "rejected",
@@ -273,8 +282,8 @@ STATUS_MAP = {"approved": "accepted", "allowed": "accepted", "pending": "pending
 
 def _ar(req: AuthRequest) -> dict:
     status = STATUS_MAP.get(req.status, "rejected")
-    if status == "pending" and req.method == "totp":
-        status = "challenge"
+    if status == "pending" and req.method in ("totp", "choice"):
+        status = {"totp": "challenge", "choice": "choice"}[req.method]
     return {"id": str(req.id), "status": status, "reason": req.reason, "message": authflow.public_message(req.reason) if req.reason else "",
             "method": req.method, "expires_at": req.expires_at.isoformat() if req.expires_at else None}
 
@@ -291,10 +300,10 @@ async def create_access_request(body: AccessRequestIn, p: Principal = Depends(ne
         raise HTTPException(404, {"code": "not_found", "message": "Ресурс не найден"})
     outcome = await authflow.begin(session, login=body.login, password=body.password, otp=body.otp, resource=resource, channel="api",
                                    client_name=body.client_name or (p.api_client.name if p.api_client else p.name),
-                                   source_ip=body.source_ip, api_client_id=p.api_client.id if p.api_client else None)
+                                   source_ip=body.source_ip, api_client_id=p.api_client.id if p.api_client else None, choose=body.choose)
     await session.commit()
     req = await session.get(AuthRequest, outcome.request_id)
-    return _ar(req)
+    return _ar(req) | ({"methods": outcome.methods} if outcome.methods else {})
 
 
 async def _own(session: AsyncSession, request_id: uuid.UUID, p: Principal) -> AuthRequest:
@@ -314,7 +323,7 @@ async def access_request_status(request_id: uuid.UUID, wait: int = Query(0, ge=0
 
 
 @router.post("/access-requests/{request_id}/otp", tags=["integration"])
-async def access_request_otp(request_id: uuid.UUID, body: CodeIn, p: Principal = Depends(need("auth:write")),
+async def access_request_otp(request_id: uuid.UUID, body: AnswerIn, p: Principal = Depends(need("auth:write")),
                              session: AsyncSession = Depends(get_session)):
     await _own(session, request_id, p)
     await authflow.answer_challenge(session, request_id, body.code)

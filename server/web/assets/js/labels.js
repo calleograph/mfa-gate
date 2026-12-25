@@ -29,7 +29,7 @@ export const REASONS = {
 };
 export const SOURCE = { local: 'Локальный', ldap: 'Каталог' };
 export const ROLES = { superadmin: 'Главный администратор', admin: 'Администратор', operator: 'Оператор', auditor: 'Аудитор' };
-export const RESOURCE_KIND = { vpn: 'VPN', app: 'Приложение', other: 'Другое' };
+export const RESOURCE_KIND = { vpn: 'VPN', server: 'Сервер', app: 'Приложение', other: 'Другое' };
 export const POLICY_ACTION = {
   mfa: ['ok', 'Второй фактор'],
   allow: ['warning', 'Пропустить без MFA'],

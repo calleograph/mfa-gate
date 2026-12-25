@@ -111,10 +111,14 @@ async def own_subnets() -> list[str]:
     return [r["dst"] for r in routes if r.get("scope") == "link" and r["dev"] != "tun0"]
 
 
+WAYS = {"push": "запрос на телефон", "telegram": "Telegram", "max": "MAX"}
+
+
 def challenge(request_id: uuid.UUID, login: str, methods: tuple[str, ...]) -> str:
     """Динамический запрос OpenVPN: R — нужен ответ, E — показывать вводимое (код не секрет дольше 30 секунд).
     Способы дописаны к транзакции: клиент MFA Gate рисует по ним кнопки, другие клиенты возвращают строку как есть и видят текст."""
-    text = "Введите код из приложения или 1 — запрос на телефон" if "push" in methods else "Введите код из приложения-аутентификатора"
+    ways = [f"{n} — {label}" for n, label in enumerate((WAYS[m] for m in methods if m != "totp"), 1)]   # номера понимает answer_challenge
+    text = " или ".join((["Введите код из приложения"] if "totp" in methods else []) + [", ".join(ways)] if ways else ["Введите код из приложения-аутентификатора"])
     return f"CRV1:R,E:{request_id.hex}.{','.join(methods)}:{base64.b64encode(login.encode()).decode()}:{text}"
 
 
