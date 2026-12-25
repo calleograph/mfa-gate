@@ -82,7 +82,7 @@ fun VpnScreen() {
                     PrimaryButton("Выбрать файл профиля", choose, Modifier.wide())
                 }
                 s is VpnState.Connecting -> {
-                    Hero(if (s.text.contains("телефон") || s.text.contains("приложении")) R.drawable.ic_phone else R.drawable.ic_vpn, "Подключаемся", s.text, busy = true)
+                    Hero(if (s.text.startsWith("Подтвердите")) R.drawable.ic_phone else R.drawable.ic_vpn, "Подключаемся", s.text, busy = true)
                     SecondaryButton("Отмена", { Vpn.cancel(ctx) }, Modifier.wide())
                 }
                 s is VpnState.NeedFactor -> Factor(s)
@@ -153,15 +153,21 @@ private fun Login(p: VpnProfile, error: String?) {
     }
 }
 
+private val ASK = linkedMapOf("push" to "Запрос в приложении", "telegram" to "Подтвердить в Telegram", "max" to "Подтвердить в MAX")
+
 @Composable
 private fun Factor(s: VpnState.NeedFactor) {
     val ctx = LocalContext.current
     val methods = s.challenge.methods
-    var byCode by rememberSaveable(s.challenge.cookie) { mutableStateOf("push" !in methods) }
+    val asks = ASK.filterKeys { it in methods }
+    var byCode by rememberSaveable(s.challenge.cookie) { mutableStateOf(asks.isEmpty()) }
     if (!byCode) {
         Hero(R.drawable.ic_shield, "Подтвердите, что это вы", "Пароль верный. Выберите второй фактор.")
         Card {
-            PrimaryButton("Запрос в приложении", { Vpn.answer(ctx, "push") }, Modifier.fillMaxWidth())
+            asks.entries.forEachIndexed { i, (method, label) ->
+                val choose = { Vpn.answer(ctx, method) }
+                if (i == 0) PrimaryButton(label, choose, Modifier.fillMaxWidth()) else SecondaryButton(label, choose, Modifier.fillMaxWidth())
+            }
             if ("totp" in methods) SecondaryButton("Ввести код", { byCode = true }, Modifier.fillMaxWidth())
         }
     } else {
@@ -173,7 +179,7 @@ private fun Factor(s: VpnState.NeedFactor) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { send() }))
             PrimaryButton("Подтвердить", { send() }, Modifier.fillMaxWidth(), enabled = code.length == 6)
         }
-        if ("push" in methods) QuietButton("Другой способ", { byCode = false })
+        if (asks.isNotEmpty()) QuietButton("Другой способ", { byCode = false })
     }
     QuietButton("Отмена", { Vpn.cancel(ctx) })
 }

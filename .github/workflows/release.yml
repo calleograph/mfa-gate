@@ -37,9 +37,14 @@ jobs:
     needs: verify
     uses: ./.github/workflows/desktop.yml
 
+  agents:
+    name: Вход на серверы
+    needs: verify
+    uses: ./.github/workflows/agents.yml
+
   image:
     name: Образ сервера
-    needs: [verify, checks, desktop]
+    needs: [verify, checks, desktop, agents]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -150,7 +155,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [verify, image, apk, desktop]
+    needs: [verify, image, apk, desktop, agents]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -162,7 +167,7 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          pattern: desktop-*
+          pattern: "{desktop-*,agents}"
           path: dist
           merge-multiple: true
       - name: Опубликовать
@@ -170,7 +175,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          cd dist && for f in "mfa-gate-vpn-$VERSION"-{windows.exe,linux-amd64.deb,macos-arm64.pkg,macos-x64.pkg}; do test -s "$f"; done
+          cd dist && for f in "mfa-gate-vpn-$VERSION"-{windows.exe,linux-amd64.deb,macos-arm64.pkg,macos-x64.pkg} "mfa-gate-login-$VERSION"-{windows.exe,linux-amd64.deb}; do test -s "$f"; done
           sha256sum *.apk *.exe *.deb *.pkg > SHA256SUMS && cd ..
           # описание выпуска — раздел версии из CHANGELOG.md
           awk -v v="## [$VERSION]" 'index($0, v) == 1 {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md

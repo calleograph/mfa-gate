@@ -3,13 +3,15 @@ export const REQUEST_STATUS = {
   approved: ['ok', 'Подтверждён'],
   allowed: ['ok', 'Пропущен политикой'],
   pending: ['pending', 'Ожидает ответа'],
-  denied: ['error', 'Отклонён на телефоне'],
+  denied: ['error', 'Отклонён сотрудником'],
   rejected: ['error', 'Отказ'],
   expired: ['warning', 'Истекло время'],
   consumed: ['ok', 'Подтверждён'],
 };
 export const CHANNEL = { radius: 'RADIUS', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет' };
-export const METHOD = { push: 'Push', totp: 'TOTP-код', choice: 'Выбирает сотрудник', policy: 'Политика', emergency: 'Аварийный код', backup_code: 'Резервный код' };
+export const MESSENGER = { telegram: 'Telegram', max: 'MAX' };
+export const MESSENGER_ICON = { telegram: 'send', max: 'message-circle' };
+export const METHOD = { push: 'Push', ...MESSENGER, totp: 'TOTP-код', choice: 'Выбирает сотрудник', policy: 'Политика', emergency: 'Аварийный код', backup_code: 'Резервный код' };
 // Совпадает с authflow.REASONS на сервере: нужен для фильтра (в ответе списка есть reason_text)
 export const REASONS = {
   local_password: 'Неверный пароль (локальная запись)',
@@ -24,6 +26,7 @@ export const REASONS = {
   invalid_otp: 'Неверный одноразовый код',
   push_denied: 'Push отклонён',
   push_expired: 'Нет ответа на push',
+  messenger_failed: 'Бот не смог написать сотруднику',
   push_limited: 'Слишком много push подряд',
   resource_disabled: 'Ресурс отключён',
 };
@@ -69,6 +72,8 @@ export const AUDIT_EVENT = {
   'portal.session_closed': 'Завершён сеанс личного кабинета',
   'user.reenroll_allowed': 'Разрешена повторная настройка',
   'user.backup_codes_reset': 'Сброшены резервные коды',
+  'messenger.enabled': 'Подключён бот мессенджера', 'messenger.disabled': 'Отключён бот мессенджера', 'messenger.link_issued': 'Выдана ссылка на бота',
+  'messenger.linked': 'Подключён мессенджер', 'messenger.unlinked': 'Отвязан мессенджер',
   'totp.issued': 'Выпущен TOTP',
   'totp.enrolled': 'Подключён TOTP',
   'totp.revoked': 'Удалён TOTP',
@@ -81,7 +86,7 @@ export const AUDIT_EVENT = {
   'ldap.created': 'Добавлен каталог', 'ldap.updated': 'Изменён каталог', 'ldap.deleted': 'Удалён каталог', 'ldap.diagnosed': 'Диагностика каталога',
 };
 export const AUDIT_GROUPS = [
-  ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'],
+  ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['messenger.', 'Мессенджеры'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
   ['policy.', 'Политики'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
 ];

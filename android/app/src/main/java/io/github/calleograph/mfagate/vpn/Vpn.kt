@@ -3,6 +3,7 @@ package io.github.calleograph.mfagate.vpn
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import io.github.calleograph.mfagate.R
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Запрос второго фактора от сервера: `CRV1:R,E:<транзакция>.<способы>:<логин base64>:<текст>`. */
@@ -58,8 +59,11 @@ object Vpn {
     fun answer(ctx: Context, value: String) {
         val need = state.value as? VpnState.NeedFactor ?: return
         cookie = need.challenge.cookie; answer = value
-        start(ctx, if (value == "push") "Подтвердите вход на телефоне" else "Проверяем код")
+        start(ctx, if (value.all(Char::isDigit)) "Проверяем код" else asking(ctx))
     }
+
+    /** Что показать, пока человек подтверждает вход выбранным способом. */
+    internal fun asking(ctx: Context) = ctx.getString(when (answer) { "telegram" -> R.string.vpn_check_telegram; "max" -> R.string.vpn_check_max; else -> R.string.vpn_check_phone })
 
     fun cancel(ctx: Context) {
         forget()

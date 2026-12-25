@@ -26,7 +26,7 @@ const (
 	done = `
 Готово: вход по удалённому рабочему столу требует второй фактор.
 НЕ ЗАКРЫВАЙТЕ этот сеанс. Подключитесь ещё раз с другого компьютера и убедитесь, что вас пускает.
-Не пускает — выполните здесь: mfa-gate-login remove`
+Не пускает — выполните здесь (PowerShell): & "$env:ProgramFiles\MFA Gate\mfa-gate-login.exe" remove`
 )
 
 var keys = []string{auth + `Credential Provider Filters\` + clsid, auth + `Credential Providers\` + clsid, classKey, loginKey, uninstKey}

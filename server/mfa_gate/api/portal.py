@@ -157,7 +157,8 @@ def _app_links(version: str) -> dict:
     for item in items:
         item["qr_svg"] = totp.qr_svg(item["url"])
     desktop = [{"os": os, "title": title, "url": f"{base}/mfa-gate-vpn-{version}-{file}"} for os, title, file in DESKTOP_APPS]
-    return {"version": version, "android": items, "desktop": desktop, "releases": f"{APP_RELEASES}/tag/v{version}"}
+    server = [{"os": os, "url": f"{base}/mfa-gate-login-{version}-{file}"} for os, file in (("linux", "linux-amd64.deb"), ("windows", "windows.exe"))]
+    return {"version": version, "android": items, "desktop": desktop, "server": server, "releases": f"{APP_RELEASES}/tag/v{version}"}
 
 
 @router.get("/app")

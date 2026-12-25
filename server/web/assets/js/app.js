@@ -7,6 +7,8 @@ import { usersList, userCard } from './views/users.js';
 import { groupsPage, devicesPage } from './views/access.js';
 import { resourcesPage, radiusPage, apiClientsPage, ldapPage } from './views/integrations.js';
 import { vpnPage } from './views/vpn.js';
+import { serversPage } from './views/servers.js';
+import { messengersPage } from './views/messengers.js';
 import { publicationPage } from './views/publication.js';
 import { policiesPage, historyPage, problemsPage, auditPage, diagnosticsPage } from './views/control.js';
 
@@ -25,6 +27,8 @@ const NAV = [
   { group: 'Интеграции', items: [
     { path: '/resources', label: 'Ресурсы', icon: 'app-window', perm: 'resources:read' },
     { path: '/vpn', label: 'VPN-шлюз', icon: 'globe-lock', perm: 'resources:read' },
+    { path: '/servers', label: 'Серверы', icon: 'server', perm: 'resources:read' },
+    { path: '/messengers', label: 'Мессенджеры', icon: 'message-circle', perm: 'resources:read' },
     { path: '/radius', label: 'RADIUS-клиенты', icon: 'router', perm: 'radius:read' },
     { path: '/api-clients', label: 'API-клиенты', icon: 'braces', perm: 'apiclients:read' },
     { path: '/ldap', label: 'LDAP / AD', icon: 'folder-tree', perm: 'ldap:read' },
@@ -49,6 +53,8 @@ const ROUTES = [
   ['/devices', devicesPage, 'devices:read'],
   ['/resources', resourcesPage, 'resources:read'],
   ['/vpn', vpnPage, 'resources:read'],
+  ['/servers', serversPage, 'resources:read'],
+  ['/messengers', messengersPage, 'resources:read'],
   ['/radius', radiusPage, 'radius:read'],
   ['/api-clients', apiClientsPage, 'apiclients:read'],
   ['/ldap', ldapPage, 'ldap:read'],
