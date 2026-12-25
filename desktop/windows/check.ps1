@@ -32,6 +32,10 @@ Send @{ cmd = 'disconnect' }
 $null = Until { param($m) $m.type -eq 'status' -and $m.state -eq 'disconnected' }
 $pipe.Dispose()
 
+$env:PYTHONUTF8 = '1'
+python windows/connect.py
+if ($LASTEXITCODE -ne 0) { throw 'подключение к серверу' }
+
 $un = Get-ChildItem "$env:ProgramFiles\MFA Gate VPN\Uninstall*.exe"
 Start-Process $un.FullName '/S' -Wait
 for ($i = 0; $i -lt 30 -and (Get-Service MfaGateVpn -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
