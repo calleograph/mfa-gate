@@ -2,6 +2,7 @@ package io.github.calleograph.mfagate.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -123,7 +124,8 @@ private fun MainShell(app: App, nav: NavHostController, route: String?, locked: 
             }
         },
     ) { pad ->
-        NavHost(nav, startDestination = "requests", modifier = Modifier.padding(bottom = pad.calculateBottomPadding()).consumeWindowInsets(pad)) {
+        val bottom = PaddingValues(bottom = pad.calculateBottomPadding())   // только низ: отступ под строку состояния нужен заголовкам экранов
+        NavHost(nav, startDestination = "requests", modifier = Modifier.padding(bottom).consumeWindowInsets(bottom)) {
             composable("requests") {
                 RequestsScreen(
                     viewModel { RequestsViewModel(app) },

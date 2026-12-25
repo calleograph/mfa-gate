@@ -123,7 +123,7 @@ private fun Hero(icon: Int, title: String, text: String, busy: Boolean = false, 
                 Icon(painterResource(icon), null, Modifier.size(40.dp), tint = if (on) c.onPrimary else if (busy) c.primary else c.onSurfaceVariant)
             }
         }
-        Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+        Text(title, style = MaterialTheme.typography.headlineSmall, color = c.onSurface, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
         Text(text, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
