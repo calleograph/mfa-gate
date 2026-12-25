@@ -12,6 +12,8 @@ set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(mbedtls URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
     URL_HASH SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b)
 FetchContent_MakeAvailable(mbedtls)
+# mbed TLS 3.6.3+ без имени узла обрывает рукопожатие, а OpenVPN имя узла не задаёт: сервер проверяется по своему CA из профиля, remote-cert-tls и verify-x509-name
+target_compile_definitions(mbedtls PRIVATE MBEDTLS_SSL_CLI_ALLOW_WEAK_CERTIFICATE_VERIFICATION_WITHOUT_HOSTNAME)
 
 # Заголовочные библиотеки: SOURCE_SUBDIR без CMakeLists.txt — только скачать
 FetchContent_Declare(openvpn3 URL https://github.com/OpenVPN/openvpn3/archive/refs/tags/release/3.11.9.tar.gz

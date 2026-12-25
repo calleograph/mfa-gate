@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.VpnService
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import io.github.calleograph.mfagate.BuildConfig
@@ -103,6 +104,7 @@ class GateVpnService : VpnService() {
         private var full = false   // весь трафик через VPN
 
         override fun onEvent(name: String, info: String, error: Boolean, fatal: Boolean) {
+            if (BuildConfig.DEBUG) Log.d("vpn", "$name error=$error fatal=$fatal")
             when (name) {
                 "DYNAMIC_CHALLENGE" -> challenge = Challenge.parse(info)
                 "AUTH_PENDING" -> Vpn.state.value = VpnState.Connecting(getString(R.string.vpn_check_phone))
@@ -121,7 +123,7 @@ class GateVpnService : VpnService() {
             }
         }
 
-        override fun onLog(text: String) = Unit
+        override fun onLog(text: String) { if (BuildConfig.DEBUG) Log.d("vpn", text) }
         override fun protectSocket(fd: Int) = protect(fd)
 
         override fun tunNew() { tun = Builder().setSession(getString(R.string.app_name)); full = false }

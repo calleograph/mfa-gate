@@ -8,6 +8,8 @@ on:
     paths: ["desktop/**", "server/web/assets/**", ".github/workflows/desktop.yml"]
   workflow_call:
 
+concurrency: { group: "desktop-${{ github.ref }}", cancel-in-progress: true }   # новая отправка отменяет прежнюю проверку
+
 permissions:
   contents: read
 
@@ -75,7 +77,7 @@ jobs:
           done
           wait
           for a in arm64 x64; do codesign -s - -f bin/$a/openvpn bin/$a/mfa-gate-vpn-service; done
-          npx electron-builder --mac --publish never
+          for a in arm64 x64; do npx electron-builder --mac pkg --$a --publish never; done   # вместе они делят один временный файл
       - name: macOS — установка и служба
         if: matrix.os == 'macos'
         run: |
