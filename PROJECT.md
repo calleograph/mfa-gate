@@ -11,7 +11,7 @@
 - Push: решение подписывается ключом ECDSA P-256 из Android Keystore (биометрия), push — только сигнал. Провайдеры FCM / HMS / UnifiedPush / long-poll.
 - Сессии: одна таблица `admin_sessions` с видом `admin|portal`, у каждого вида свой cookie (`mfa_gate_session`, `mfa_gate_portal`).
 - Публикация: внутренний адрес `MFA_GATE_PUBLIC_URL` (кабинет и панель), внешний `MFA_GATE_DEVICE_URL` только для `/api/device/` (сервер на этом хосте отдаёт только Device API). Карта адресов — `services/publication.py`, экран «Адреса и публикация».
-- Решения зафиксированы в `docs/adr/` (18 ADR), модель угроз — `docs/threat-model.md`, схема для сетевиков — `docs/network.md`.
+- Решения зафиксированы в `docs/adr/` (20 ADR), модель угроз — `docs/threat-model.md`, схема для сетевиков — `docs/network.md`.
 
 ## Важные каталоги и файлы
 - `server/mfa_gate/` — `config.py` (переменные MFA_GATE_*), `models.py`, `api/` (`auth.py` вход администратора и интеграционный API, `portal.py` личный кабинет, `manage.py` управление, `device.py` Device API, `deps.py` права, сессии и аутентификация), `radius/` (`packet.py` кодек, `server.py`), `services/` (`authflow`, `policy`, `ldap`, `push`, `events`, `audit`, `health`, `publication`), `security/` (`totp`, `secretbox`, `crypto`), `worker.py`, `cli.py`.
@@ -21,6 +21,7 @@
 - `deploy/compose.yml`, `deploy/.env.example`, `deploy/mfagatectl` — эксплуатация: обновление, откат, копии, восстановление, диагностика; `deploy/proxy/` — примеры nginx и Caddy с двумя адресами.
 - `android/` — приложение MFA Gate Authenticator (Kotlin, Compose, flavors foss/gms).
 - `desktop/` — программа MFA Gate VPN: `app/` (окно Electron без сборщика, стили из `server/web/assets`), `service/` (служба на Go), установщики Windows, Linux, macOS.
+- `agents/` — второй фактор при входе на серверы: `helper/` (помощник `mfa-gate-login` на Go), `linux/` (модуль PAM, `.deb`), `windows/` (поставщик входа на C++).
 - `android/app/src/main/cpp` и `vpn/` — встроенный VPN приложения на ядре OpenVPN 3.
 - `scripts/e2e.sh` — изолированный стенд и сквозные проверки; `scripts/check_private_data.py` — сканер частных данных.
 - `docs/` — протокол устройства, ADR, модель угроз, установка, руководства, интеграции, API, исследования.
@@ -44,14 +45,16 @@
 - Вход администратора: пароль + обязательный TOTP/push, первичная настройка TOTP, CSRF, роли superadmin/admin/operator/auditor, аварийный одноразовый код из консоли.
 - REST API v1 с OpenAPI (`/api/docs`), интеграционные запросы доступа.
 - VPN-шлюз (ADR 0018, `server/mfa_gate/vpn/`, `services/vpn.py`): `mfagatectl vpn on|off|status`, раздел панели «VPN-шлюз», профиль сотрудника в кабинете, выбор второго фактора (CRV1), список подключённых, обрыв соединения отключённых записей.
+- Вход на серверы (ADR 0019): SSH в Debian и Ubuntu, RDP и по желанию консоль Windows; раздел панели «Серверы» выдаёт команду установки с ключом; `setup|test|remove`.
+- Telegram и MAX как второй фактор (ADR 0020, `services/messenger.py`): боты в разделе «Мессенджеры», привязка в кабинете по одноразовой ссылке; Telegram — опрос, MAX — Webhook или опрос; в панель управления не пускают.
 - Программа MFA Gate VPN: окно без прав администратора говорит со службой по локальному каналу; служба берёт из профиля только известные поля и сама составляет настройки OpenVPN.
 - mfagatectl: install, admin-init, uninstall, update (копия → образ → миграции → healthy → автооткат), rollback, backup/restore, auto-backup (таймер systemd), diagnose, check-update.
 
 ## Публикация
 - Публичный репозиторий: https://github.com/calleograph/mfa-gate (Apache-2.0). Ветка `main` начинается с чистого коммита; полная локальная история — ветка `local-history` (не публикуется).
-- Выпуски: v0.2.0, v0.3.0 (предварительные, тестовые APK), v0.3.1 (первые APK на постоянном ключе), v0.3.2, v0.3.3, v0.4.0, v0.4.1, v0.5.0 (текущий; кроме APK — `mfa-gate-vpn-<версия>-{windows.exe,linux-amd64.deb,macos-arm64.pkg,macos-x64.pkg}`). Образ: `ghcr.io/calleograph/mfa-gate:<версия>` публикует `.github/workflows/release.yml` по тегу `vX.Y.Z`. С 0.3.1 APK подписаны постоянным ключом (секреты `MFA_GATE_KEYSTORE_*` заданы в репозитории; сертификат CN=MFA Gate, SHA-256 48:51:09:53:…:0F:EF), обновления ставятся поверх; без секретов (форки) — одноразовый ключ и pre-release.
+- Выпуски: v0.2.0, v0.3.0 (предварительные, тестовые APK), v0.3.1 (первые APK на постоянном ключе), v0.3.2, v0.3.3, v0.4.0, v0.4.1, v0.5.0, v0.6.0 (текущий; кроме APK — `mfa-gate-vpn-<версия>-{windows.exe,linux-amd64.deb,macos-arm64.pkg,macos-x64.pkg}` и `mfa-gate-login-<версия>-{windows.exe,linux-amd64.deb}`). Образ: `ghcr.io/calleograph/mfa-gate:<версия>` публикует `.github/workflows/release.yml` по тегу `vX.Y.Z`. С 0.3.1 APK подписаны постоянным ключом (секреты `MFA_GATE_KEYSTORE_*` заданы в репозитории; сертификат CN=MFA Gate, SHA-256 48:51:09:53:…:0F:EF), обновления ставятся поверх; без секретов (форки) — одноразовый ключ и pre-release.
 - Описание репозитория и README — продуктовые, без имени автора; ссылки на документацию ведут на `wiki/` в репозитории; GitHub Wiki опубликована.
-- Wiki: 89 страниц, исходники в `wiki/`, служебное (редакционный стандарт, план) — `wiki/_meta/`; проверка `scripts/check_wiki.py` (в CI), публикация в GitHub Wiki — `scripts/publish-wiki.sh`. Названия изучавшихся продуктов в публичных файлах запрещены, список — локальный `scripts/reference-products-local.txt`.
+- Wiki: 93 страницы, исходники в `wiki/`, служебное (редакционный стандарт, план) — `wiki/_meta/`; проверка `scripts/check_wiki.py` (в CI), публикация в GitHub Wiki — `scripts/publish-wiki.sh`. Названия изучавшихся продуктов в публичных файлах запрещены, список — локальный `scripts/reference-products-local.txt`.
 
 ## Поведение, важное для эксплуатации (0.3.2)
 - Вход без пароля («Сам шлюз», REST API без `password`): запись и группы доменного пользователя каждый раз из каталога сервисной учётной записью (`authflow.trusted_identity`); каталог не отвечает — отказ `directory_unavailable`; без `bind_dn` — по сохранённой записи.
@@ -60,6 +63,12 @@
 - Меню панели: Доступ (пользователи, группы, устройства, политики), Интеграции, Контроль (история входов с видом «Проблемы входа», журнал), Система (адреса и публикация, диагностика). RADIUS-клиент без ресурса создаёт ресурс VPN со своим именем.
 
 - Личный кабинет показывает до входа блок «Приложение для телефона»: `GET /api/v1/portal/app` (без входа) отдаёт ссылки на APK версии сервера в GitHub Releases и QR-коды.
+
+## Поведение, важное для эксплуатации (0.6.0)
+- Миграция 0007 — `messenger_links`; токены ботов — в таблице `settings`, зашифрованы. Прежние политики мессенджеры не разрешают.
+- `mfa-gate-login`: `OK` действует только вместе с кодом возврата 0; недоступный MFA Gate — отказ, если не задано `--unavailable allow`.
+- Сервер сначала удаляют командой `remove` на нём самом, потом в панели.
+- Ядро mbed TLS в Android собрано с разрешением подключаться без имени узла: шлюз проверяется своим CA и `remote-cert-tls`.
 
 ## Поведение, важное для эксплуатации (0.5.0)
 - Программы VPN не подписаны платным сертификатом: Windows и macOS при первой установке просят подтвердить доверие. Это решение владельца.
@@ -71,7 +80,7 @@
 - Имена и DN групп сравниваются только через `policy.norm_name`.
 - Изменение подключения каталога требует заново ввести пароль сервисной записи (422 `bind_password_required`).
 - Long-poll телефона: подписка до чтения БД, перечитывание раз в 10 с (2 с без соединения LISTEN).
-- Образ собирается по `server/requirements-lock.txt`; границы — `requirements.txt`. Таблица `settings` не используется, убрать со следующей миграцией.
+- Образ собирается по `server/requirements-lock.txt`; границы — `requirements.txt`. Таблица `settings` хранит ботов мессенджеров.
 
 ## Поведение, важное для эксплуатации (0.4.0)
 - Порт RADIUS внутри и снаружи контейнера один (`MFA_GATE_RADIUS_PORT`): иначе Docker через 30 с теряет соответствие портов и ответ уходит с другого порта. На сервере с несколькими адресами ответ после 30 с может уйти с другого адреса — не проверялось.
@@ -83,6 +92,7 @@
 - Статические файлы отдаются с `Cache-Control: no-cache`, API — `no-store`.
 
 ## Известные ограничения
+- Telegram и MAX проверены только на имитации их Bot API. Вход на Windows проверен вручную на Windows 11 с местной записью; Windows Server — только установка и удаление; доменная запись на сервере не проверена.
 - VPN-шлюзы: проверен MikroTik RouterOS 7.25.3; сервер OpenVPN, NPS и шлюзы с собственной проверкой пароля — нет. Не проверено на реальном Android-устройстве; эмулятор — только в CI (`android-vpn.yml`). Программа в macOS к настоящему шлюзу не подключалась, пакет для Intel только собран. Приёмка на чистом Ubuntu 26.04 пройдена; обновление 0.2.0 → 0.3.0 и откат на реальной установке — тоже (docs/testing.md).
 - Панель по HTTP на всех интерфейсах по умолчанию — требование первичной установки; для недоверенных сетей нужен HTTPS через reverse proxy.
 - FCM требует проекта Firebase организации; HMS и UnifiedPush — экспериментально, без проверки на реальных аккаунтах.
@@ -93,9 +103,9 @@
 - Android foss: мгновенные уведомления через постоянное соединение проверены только JVM-тестами и сборкой.
 
 ## Проверки
-Юнит 73 + сквозные 40 (`server/tests`), LDAP на OpenLDAP 17, VPN 4, Docker-стенд 19/19 этапов, настоящий AD (один контроллер, вручную), MikroTik с клиентами Windows 11 и Linux (вручную), Android 33+33 JVM-теста и сборка APK, панель в браузере на 7 ширинах, нагрузка RADIUS без ошибок, приёмка на чистом Ubuntu Server (установка из GitHub, HTTP, LDAP, RADIUS+push) — подробно в `docs/testing.md`.
+Юнит 73 + сквозные 43 (`server/tests`), LDAP на OpenLDAP 17, VPN 4, Docker-стенд 19/19 этапов, настоящий AD (один контроллер, вручную), MikroTik с клиентами Windows 11 и Linux (вручную), Android 33+33 JVM-теста и сборка APK, панель в браузере на 7 ширинах, нагрузка RADIUS без ошибок, приёмка на чистом Ubuntu Server (установка из GitHub, HTTP, LDAP, RADIUS+push) — подробно в `docs/testing.md`.
 
 ## Текущие незавершённые задачи
 - Проверка на Android-устройстве (сценарий — `docs/android.md`) и на VPN-шлюзах других производителей.
-- Следующие этапы по порядку: вход на Linux (SSH) и Windows (RDP) с выбором второго фактора; Telegram и MAX; OpenID Connect и SAML; каталог типов ресурсов с инструкциями; затем RADIUS Accounting, number matching, WebAuthn.
+- Следующие этапы по порядку: OpenID Connect и SAML; каталог типов ресурсов с инструкциями; затем RADIUS Accounting, number matching, WebAuthn.
 - Рабочие файлы прежней реализации (Laravel) остаются в корне вне Git: после проверки архива их можно убрать (`_archive/mfa-gate-laravel-2026.06.15.tar.gz`).

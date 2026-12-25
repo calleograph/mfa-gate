@@ -2,7 +2,7 @@
 import { api, get, post, del, setCsrf, onSessionLost } from './api.js';
 import { h, icon, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, modal, panel, table,
   cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait } from './ui.js';
-import { REQUEST_STATUS, CHANNEL, METHOD } from './labels.js';
+import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, MESSENGER_ICON } from './labels.js';
 
 // старые закладки панели (/#/users) — теперь панель живёт по адресу /admin/
 if (/^#\/(users|groups|devices|resources|radius|api-clients|ldap|policies|history|problems|audit|diagnostics|publication)\b/.test(location.hash)) {
@@ -31,7 +31,13 @@ function apply(state) {
   if (state.stage === 'ready') cabinet(); else authScreen(null, state);
 }
 
-const factorCount = (f) => (f ? f.totp.length + f.devices.length : 0);
+const factorCount = (f) => (f ? f.totp.length + f.devices.length + f.messengers.length : 0);
+// способы, где человек нажимает кнопку, а не вводит код
+const ASK = {
+  push: { label: 'Запрос на телефон', icon: 'smartphone', text: 'Откройте уведомление MFA Gate на телефоне и подтвердите вход в личный кабинет.' },
+  telegram: { label: MESSENGER.telegram, icon: MESSENGER_ICON.telegram, text: 'Откройте сообщение бота в Telegram и нажмите «Подтвердить».' },
+  max: { label: MESSENGER.max, icon: MESSENGER_ICON.max, text: 'Откройте сообщение бота в MAX и нажмите «Подтвердить».' },
+};
 const head = (title, lead) => [h('h1', { text: title }), lead ? h('p', { class: 'lead', text: lead }) : null];
 
 // ================================================================== вход и первичная настройка
@@ -67,6 +73,10 @@ function authScreen(message, state) {
     else deniedStep(st);
   }
 
+  const opt = (iconName, title, text, badge, onClick) => h('button', { type: 'button', class: 'choice method', on: { click: onClick } },
+    h('span', { class: 'c-title' }, icon(iconName), title, badge ? h('span', { class: 'chip accent', text: badge }) : null),
+    h('span', { class: 'c-text', text }));
+
   function passwordStep(msg) {
     stop();
     setStep(1);
@@ -101,7 +111,22 @@ function authScreen(message, state) {
   }
 
   function mfaStep(st, prefer) {
-    if (st.login_methods.includes('push') && prefer !== 'code') pushStep(st); else codeStep(st);
+    const asks = st.login_methods.filter((m) => ASK[m]);
+    if (asks.length === 1 && prefer !== 'code') askStep(st, asks[0]); else if (asks.length && prefer !== 'code') chooseStep(st, asks); else codeStep(st);
+  }
+
+  const hasCode = (st) => st.login_methods.some((m) => !ASK[m]);
+  // другие способы под текущим; без повторения уже выбранного
+  const others = (st, now) => [
+    ...st.login_methods.filter((m) => ASK[m] && m !== now).map((m) => button(ASK[m].label, { kind: 'ghost', iconName: ASK[m].icon, onClick: () => askStep(st, m) })),
+    now !== 'code' && hasCode(st) ? button('Ввести код', { kind: 'ghost', iconName: 'key', onClick: () => codeStep(st) }) : null];
+
+  function chooseStep(st, asks) {
+    stop();
+    fill(stage, ...head('Подтвердите вход', 'Пароль принят. Выберите, как подтвердить, что это вы.'), h('div', { class: 'auth-panel' }, h('div', { class: 'methods' },
+      asks.map((m) => opt(ASK[m].icon, ASK[m].label, m === 'push' ? 'Уведомление приложения MFA Gate' : 'Сообщение бота с кнопками', null, () => askStep(st, m))),
+      hasCode(st) ? opt('key', 'Ввести код', st.login_methods.includes('totp') ? 'Шесть цифр из приложения или резервный код' : 'Резервный код', null, () => codeStep(st)) : null)));
+    stage.querySelector('button').focus();
   }
 
   function codeStep(st) {
@@ -117,7 +142,7 @@ function authScreen(message, state) {
       h('div', { class: 'field' }, h('label', { for: 'pl-code', text: backupOnly ? 'Резервный код' : 'Код подтверждения' }), code,
         h('p', { class: 'hint', id: 'pl-code-h', text: hint.charAt(0).toUpperCase() + hint.slice(1) + '.' })),
       errBox, submit,
-      st.login_methods.includes('push') ? h('div', { class: 'auth-alt' }, button('Отправить запрос на телефон', { kind: 'ghost', iconName: 'smartphone', onClick: () => pushStep(st) })) : null);
+      h('div', { class: 'auth-alt' }, others(st, 'code')));
     frm.addEventListener('submit', (e) => {
       e.preventDefault();
       clear(errBox);
@@ -135,18 +160,17 @@ function authScreen(message, state) {
     code.focus();
   }
 
-  function pushStep(st) {
+  function askStep(st, method) {
     stop();
-    const hasCode = st.login_methods.some((m) => m !== 'push');
     const w = pushWait({
-      start: () => post('/portal/mfa/push'),
+      start: () => api('/portal/mfa/push', { method: 'POST', body: {}, query: { method } }),
       poll: (id, signal) => api(`/portal/mfa/push/${encodeURIComponent(id)}`, { query: { wait: 25 }, signal }),
-      text: 'Откройте уведомление MFA Gate на телефоне и подтвердите вход в личный кабинет.',
+      text: ASK[method].text,
       doneText: 'Открываем личный кабинет…',
       onApproved: next,
-      retry: () => pushStep(st),
+      retry: () => askStep(st, method),
       onError: handled,
-      alt: hasCode ? button('Ввести код вместо этого', { kind: 'ghost', iconName: 'key', onClick: () => codeStep(st) }) : null,
+      alt: others(st, method),
     });
     stop = w.stop;
     fill(stage, ...head('Подтвердите вход', 'Пароль принят. Остался второй фактор.'), w.el);
@@ -155,12 +179,10 @@ function authScreen(message, state) {
   function enrollStep(st) {
     stop();
     document.title = 'Настройка второго фактора — MFA Gate';
-    const opt = (iconName, title, text, badge, onClick) => h('button', { type: 'button', class: 'choice method', on: { click: onClick } },
-      h('span', { class: 'c-title' }, icon(iconName), title, badge ? h('span', { class: 'chip accent', text: badge }) : null),
-      h('span', { class: 'c-text', text }));
     const list = h('div', { class: 'methods' },
       st.methods.includes('totp') ? opt('key', 'Приложение-аутентификатор', 'Код из шести цифр в любом приложении TOTP: Яндекс Ключ, Google или Microsoft Authenticator, Aegis.', 'Рекомендуется', () => totpSetup(st)) : null,
-      st.methods.includes('push') ? opt('smartphone', 'Телефон с MFA Gate', 'Уведомление на Android-телефон: подтверждение одним касанием и отпечатком пальца.', null, () => phoneSetup(st)) : null);
+      st.methods.includes('push') ? opt('smartphone', 'Телефон с MFA Gate', 'Уведомление на Android-телефон: подтверждение одним касанием и отпечатком пальца.', null, () => phoneSetup(st)) : null,
+      Object.keys(MESSENGER).filter((k) => st.methods.includes(k)).map((k) => opt(MESSENGER_ICON[k], MESSENGER[k], 'Бот компании пришлёт сообщение с кнопками «Подтвердить» и «Отклонить».', null, () => messengerSetup(st, k))));
     fill(stage, ...head('Настройте второй фактор', 'Он защищает вход в VPN и личный кабинет: кроме пароля понадобится телефон. Выберите удобный способ — позже можно добавить второй.'),
       h('div', { class: 'auth-panel' }, list, notice('info', 'Настройка доступна 15 минут после входа. Не закрывайте страницу, пока не закончите.')));
   }
@@ -180,6 +202,19 @@ function authScreen(message, state) {
     f.querySelector('input.otp-input').focus();
   }
 
+  async function messengerSetup(st, kind) {
+    stop();
+    const back = button('Выбрать другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => enrollStep(st) });
+    let data;
+    try { data = await post(`/portal/messengers/${kind}/link`); } catch (err) {
+      if (!handled(err)) fill(stage, ...head(MESSENGER[kind]), notice('error', err.message), back);
+      return;
+    }
+    fill(stage, ...head(MESSENGER[kind], 'Подключите бота — затем подтвердите в нём первый вход.'), messengerSteps(data),
+      h('p', { class: 'hint', role: 'status', 'aria-live': 'polite', text: 'Ждём, когда вы нажмёте «Старт»…' }), h('div', { class: 'auth-alt' }, back));
+    waitEnrolled(`${MESSENGER[kind]} подключён`);
+  }
+
   async function phoneSetup(st) {
     stop();
     fill(stage, ...head('Телефон с MFA Gate'), h('div', { class: 'push-wait', role: 'status' }, h('p', { class: 'pw-text', text: 'Готовим ссылку привязки…' })));
@@ -192,11 +227,15 @@ function authScreen(message, state) {
     const live = h('p', { class: 'hint', role: 'status', 'aria-live': 'polite', text: 'Ждём, когда телефон привяжется…' });
     fill(stage, ...head('Телефон с MFA Gate', 'Привяжите телефон — затем подтвердите на нём первый вход.'), phoneSteps(data), live,
       h('div', { class: 'auth-alt' }, button('Выбрать другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => enrollStep(st) })));
-    // телефон привязывается через Device API — узнаём об этом по смене стадии сессии
+    waitEnrolled('Телефон привязан');
+  }
+
+  // телефон и мессенджер привязываются мимо этой страницы — узнаём об этом по смене стадии сессии
+  function waitEnrolled(message) {
     const timer = setInterval(async () => {
       try {
         const s = await get('/portal/me');
-        if (s.stage !== 'enroll') { clearInterval(timer); toast('Телефон привязан'); next(s); }
+        if (s.stage !== 'enroll') { clearInterval(timer); toast(message); next(s); }
       } catch (err) { if (handled(err)) clearInterval(timer); }
     }, 3000);
     stop = () => clearInterval(timer);
@@ -240,6 +279,15 @@ function totpForm(data, confirm, onErr = () => false) {
     });
   });
   return frm;
+}
+
+function messengerSteps(data) {
+  return h('div', { class: 'qr-wrap' }, qrImage(data.qr_svg, `QR-код: бот в ${data.title}`),
+    h('div', { class: 'qr-side' }, h('ol', null,
+      h('li', null, 'Наведите камеру телефона на код. ', h('a', { href: data.url, target: '_blank', rel: 'noopener noreferrer', text: `Или откройте ${data.title} на этом устройстве` }), '.'),
+      h('li', { text: 'Нажмите «Старт» (или «Начать») в открывшемся чате с ботом.' }),
+      h('li', { text: 'Бот ответит, что подключён.' })),
+      h('p', { class: 'faint', text: `Ссылка действует ${data.minutes} минут и только для вас: не пересылайте её.` })));
 }
 
 function phoneSteps(data) {
@@ -317,28 +365,35 @@ function render(content) {
   const add = [
     me.methods.includes('totp') ? button('Приложение', { kind: 'secondary', size: 'sm', iconName: 'plus', ariaLabel: 'Добавить приложение-аутентификатор', onClick: () => addTotp(refresh) }) : null,
     me.methods.includes('push') ? button('Телефон', { kind: 'secondary', size: 'sm', iconName: 'plus', ariaLabel: 'Привязать телефон с MFA Gate', onClick: () => addPhone(refresh) }) : null,
+    ...Object.keys(MESSENGER).filter((k) => me.methods.includes(k) && !f.messengers.some((x) => x.kind === k)).map((k) => button(MESSENGER[k], { kind: 'secondary', size: 'sm', iconName: 'plus', ariaLabel: `Подключить ${MESSENGER[k]}`, onClick: () => addMessenger(k, refresh) })),
   ].filter(Boolean);
   const rows = [
     ...f.devices.map((d) => ({ kind: 'push', id: d.id, title: d.name, sub: `Телефон · ${d.push === 'none' ? 'уведомления через постоянное соединение' : 'push-уведомления'}`, added: d.created_at, used: d.last_seen_at, usedLabel: 'на связи' })),
     ...f.totp.map((t) => ({ kind: 'totp', id: t.id, title: t.name, sub: 'Приложение-аутентификатор · код TOTP', added: t.created_at, used: t.last_used_at, usedLabel: 'использован' })),
+    ...f.messengers.map((x) => ({ kind: x.kind, id: x.id, title: MESSENGER[x.kind], sub: x.name || 'Сообщение бота с кнопками', added: x.created_at, used: x.last_used_at, usedLabel: 'использован' })),
   ];
+  const DROP = {   // вопрос, кнопка, что сказать потом, запрос
+    push: ['Отвязать телефон?', 'Отвязать', 'Телефон отвязан', (id) => post(`/portal/devices/${id}/revoke`)],
+    totp: ['Удалить приложение?', 'Удалить', 'Приложение удалено', (id) => del(`/portal/totp/${id}`)],
+    ...Object.fromEntries(Object.entries(MESSENGER).map(([k, t]) => [k, [`Отвязать ${t}?`, 'Отвязать', `${t} отвязан`, (id) => del(`/portal/messengers/${id}`)]])),
+  };
   const removeFactor = (r) => confirmDialog({
-    title: r.kind === 'push' ? 'Отвязать телефон?' : 'Удалить приложение?', target: r.title, danger: true, confirmLabel: r.kind === 'push' ? 'Отвязать' : 'Удалить',
+    title: DROP[r.kind][0], target: r.title, danger: true, confirmLabel: DROP[r.kind][1],
     text: 'Этим способом больше нельзя будет подтвердить вход. Если телефон потерян — правильное решение.',
-    action: async () => { refresh(await (r.kind === 'push' ? post(`/portal/devices/${r.id}/revoke`) : del(`/portal/totp/${r.id}`))); toast(r.kind === 'push' ? 'Телефон отвязан' : 'Приложение удалено'); },
+    action: async () => { refresh(await DROP[r.kind][3](r.id)); toast(DROP[r.kind][2]); },
   });
   const factorsPanel = panel({
     title: 'Способы входа', count: total, actions: add,
     body: rows.length ? table({
       caption: 'Подключённые способы подтверждения входа',
       columns: [
-        { label: 'Способ', primary: true, render: (r) => h('div', { class: 'factor' }, h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon(r.kind === 'push' ? 'smartphone' : 'key')), cellMain(r.title, r.sub)) },
+        { label: 'Способ', primary: true, render: (r) => h('div', { class: 'factor' }, h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon(ASK[r.kind]?.icon || 'key')), cellMain(r.title, r.sub)) },
         { label: 'Добавлен', opt: 1, render: (r) => timeEl(r.added) },
         { label: 'Активность', render: (r) => (r.used ? h('span', null, r.usedLabel + ' ', timeEl(r.used)) : h('span', { class: 'faint', text: 'ещё не использовался' })) },
-        { cls: 'act', srLabel: 'Действия', render: (r) => (total > 1 ? actionMenu([{ label: r.kind === 'push' ? 'Отвязать телефон' : 'Удалить', icon: 'trash-2', danger: true, onSelect: () => removeFactor(r) }], `Действия: ${r.title}`) : h('span')) },
+        { cls: 'act', srLabel: 'Действия', render: (r) => (total > 1 ? actionMenu([{ label: DROP[r.kind][1], icon: 'trash-2', danger: true, onSelect: () => removeFactor(r) }], `Действия: ${r.title}`) : h('span')) },
       ],
       rows,
-    }) : h('div', { class: 'panel-body' }, empty({ iconName: 'shield-alert', title: 'Нет ни одного способа входа', text: 'Вы вошли по резервному коду. Подключите приложение или телефон, иначе не сможете подключиться к VPN.', compact: true })),
+    }) : h('div', { class: 'panel-body' }, empty({ iconName: 'shield-alert', title: 'Нет ни одного способа входа', text: 'Вы вошли по резервному коду. Подключите приложение, телефон или мессенджер, иначе не сможете подключиться к VPN.', compact: true })),
     foot: total === 1 ? h('span', { class: 'muted', text: 'Единственный способ удалить нельзя — сначала подключите второй.' }) : null,
   });
 
@@ -401,6 +456,20 @@ async function addTotp(refresh) {
   try { data = await post('/portal/totp'); } catch (err) { toastError(err); return; }
   const m = modal({ title: 'Приложение-аутентификатор', subtitle: 'Новый способ входа', size: 'lg',
     body: totpForm(data, async (code) => { const st = await post(`/portal/totp/${encodeURIComponent(data.factor_id)}/confirm`, { code }); m.close(); toast('Приложение подключено'); refresh(st); }) });
+}
+
+async function addMessenger(kind, refresh) {
+  let data;
+  try { data = await post(`/portal/messengers/${kind}/link`); } catch (err) { toastError(err); return; }
+  let timer = 0;
+  const m = modal({ title: `Подключить ${MESSENGER[kind]}`, subtitle: 'Новый способ входа', size: 'lg', body: h('div', { class: 'stack-s' }, messengerSteps(data)),
+    actions: [button('Готово', { kind: 'secondary', onClick: () => m.close() })], onClose: () => { clearInterval(timer); refresh(); } });
+  timer = setInterval(async () => {
+    try {
+      const st = await get('/portal/me');
+      if (st.factors?.messengers.some((x) => x.kind === kind)) { clearInterval(timer); me = st; toast(`${MESSENGER[kind]} подключён`); m.close(); }
+    } catch { clearInterval(timer); }
+  }, 3000);
 }
 
 async function addPhone(refresh) {

@@ -2,7 +2,7 @@
 
 # MFA Gate
 
-### A second factor for VPN and corporate services — on your own server
+### A second factor for VPN, servers and corporate services — on your own server
 
 [![CI](https://github.com/calleograph/mfa-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/calleograph/mfa-gate/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/calleograph/mfa-gate)](https://github.com/calleograph/mfa-gate/releases)
@@ -34,6 +34,8 @@ It installs with one command on your server and works with your Active Directory
 | Feature | Details |
 | --- | --- |
 | **Employee portal** | domain sign-in, enrollment wizard, backup codes, own phones and apps, sign-in history, sessions |
+| **Server sign-in** | a second factor for SSH (Debian, Ubuntu) and Windows Remote Desktop; the panel gives a ready install command, the server itself checks the password |
+| **Telegram and MAX** | approve with a button in a message from your organization's own bot; policies decide who may use it |
 | **Phone approval** | Android app; the decision is signed with a hardware-backed key after fingerprint or PIN, and the server accepts only signed answers from a linked phone |
 | **TOTP codes** | any authenticator app (RFC 6238), offline, single use |
 | **Your own VPN, no extra router** | a built-in VPN gateway and the MFA Gate VPN app for Windows, macOS, Linux and Android: work login and password, then phone approval or a code; access to permitted networks only |
@@ -56,7 +58,7 @@ cd mfa-gate
 sudo ./install.sh
 ```
 
-The installer prints the admin panel address and a one-time password. Keep a copy of `deploy/data/secrets/master.key` away from the server: backups cannot be restored without it. Update from the project directory with `sudo git pull && sudo mfagatectl update 0.5.0` — a database backup is taken first and a failed update rolls back automatically.
+The installer prints the admin panel address and a one-time password. Keep a copy of `deploy/data/secrets/master.key` away from the server: backups cannot be restored without it. Update from the project directory with `sudo git pull && sudo mfagatectl update 0.6.0` — a database backup is taken first and a failed update rolls back automatically.
 
 ## Android app
 
@@ -64,7 +66,7 @@ The installer prints the admin panel address and a one-time password. Keep a cop
 
 ## What is tested
 
-Every change runs unit tests, tests against a real OpenLDAP and a full Docker end-to-end stack: installation, RADIUS sign-in with phone approval, codes, policies, the portal, update, rollback, backup and restore. Verified on real systems: VPN sign-in through MikroTik (RouterOS 7.25.3: SSTP, L2TP, OpenVPN) with per-group permissions, and Active Directory with a single domain controller. Not yet verified: gateways of other vendors, Active Directory with several controllers, the app on a range of phones, Firebase delivery. Details: [docs/testing.md](docs/testing.md).
+Every change runs unit tests, tests against a real OpenLDAP and a full Docker end-to-end stack: installation, RADIUS sign-in with phone approval, codes, policies, the portal, update, rollback, backup and restore. Verified on real systems: VPN sign-in through MikroTik (RouterOS 7.25.3: SSTP, L2TP, OpenVPN) with per-group permissions, and Active Directory with a single domain controller. SSH sign-in is verified on Ubuntu, Remote Desktop on Windows 11. Not yet verified: real Telegram and MAX bots (tested against simulated servers), sign-in on Windows Server, gateways of other vendors, Active Directory with several controllers, the app on a range of phones, Firebase delivery. Details: [docs/testing.md](docs/testing.md).
 
 ## License
 

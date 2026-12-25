@@ -86,3 +86,6 @@ domain shields.io
 # Программа VPN: библиотеки Go и формат настроек macOS
 domain golang.org
 domain apple.com
+
+# Мессенджеры как второй фактор
+domain max.ru

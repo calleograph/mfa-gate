@@ -11,7 +11,9 @@
     <string name="vpn_connected">Подключено</string>
     <string name="vpn_reconnecting">Связь прервалась, подключаемся снова</string>
     <string name="vpn_network">Настраиваем сеть</string>
-    <string name="vpn_check_phone">Подтвердите вход в приложении MFA Gate</string>
+    <string name="vpn_check_phone">Подтвердите вход на телефоне</string>
+    <string name="vpn_check_telegram">Подтвердите вход в Telegram</string>
+    <string name="vpn_check_max">Подтвердите вход в MAX</string>
     <string name="vpn_disconnect">Отключиться</string>
     <string name="vpn_bad_password">Неверный логин или пароль</string>
     <string name="vpn_need_login">Откройте приложение и войдите: нужен второй фактор</string>

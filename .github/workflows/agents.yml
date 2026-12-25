@@ -1,0 +1,59 @@
+name: Agents
+# Второй фактор для входа на серверы (agents/): пакет для Linux с настоящим sshd и сервером MFA Gate, программа для Windows.
+on:
+  push:
+    branches: [main, "wip/**"]
+    paths: ["agents/**", ".github/workflows/agents.yml"]
+  pull_request:
+    paths: ["agents/**", ".github/workflows/agents.yml"]
+  workflow_call:
+
+concurrency: { group: "agents-${{ github.ref }}", cancel-in-progress: true }   # новая отправка отменяет прежнюю проверку
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Сборка и вход по SSH
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agents/helper/go.mod, cache: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13", cache: pip, cache-dependency-path: "server/requirements*.txt" }
+      - name: Сборка
+        run: |
+          agents/linux/build.sh & deb=$!
+          agents/windows/build.sh & exe=$!
+          wait $deb; wait $exe
+      - name: Проверки помощника
+        working-directory: agents/helper
+        run: go vet ./... && GOOS=windows go vet ./... && go test ./...
+      - name: Стенд сервера
+        run: |
+          python -m venv server/.venv && server/.venv/bin/pip install -q -r server/requirements-dev.txt
+          mkdir "$RUNNER_TEMP/stand" && MFA_GATE_E2E_DIR="$RUNNER_TEMP/stand" scripts/e2e.sh --stand
+      - name: Вход по SSH
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q sshpass openssh-server ./agents/dist/*.deb
+          sudo mkdir -p /run/sshd && sudo systemctl start ssh
+          set -a; . "$RUNNER_TEMP/stand/test.env"; set +a
+          sudo --preserve-env="$(sed -n 's/^\([A-Z_0-9]*\)=.*/\1/p' "$RUNNER_TEMP/stand/test.env" | paste -sd,)" server/.venv/bin/python agents/linux/check.py
+          sudo apt-get remove -y -q mfa-gate-login
+      - uses: actions/upload-artifact@v4
+        with: { name: agents, path: "agents/dist/mfa-gate-login-*", if-no-files-found: error }
+
+  windows:
+    name: Установка в Windows
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: agents, path: dist }
+      - shell: pwsh
+        run: ./agents/windows/check.ps1 -Exe (Get-Item dist/*-windows.exe).FullName

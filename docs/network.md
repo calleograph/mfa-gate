@@ -41,6 +41,7 @@ HTTP-пути одного веб-сервиса `api` (порт 8080; за reve
 | RadSec (RADIUS over TLS, RFC 6614) | TCP 2083 | — | **не реализован** | — |
 | LDAPS | TCP 636 | наружу | сервер → контроллеры домена | — |
 | FCM | TCP 443 | наружу | сервер → `fcm.googleapis.com`, `oauth2.googleapis.com` | — |
+| Telegram, MAX | TCP 443 | наружу | сервер → API мессенджера, напрямую или через `MFA_GATE_MESSENGER_PROXY` | — |
 | HMS, UnifiedPush (экспериментально) | TCP 443 | наружу | сервер → хосты Huawei Push Kit; распределитель UnifiedPush из `MFA_GATE_PUSH_UNIFIEDPUSH_HOSTS` | — |
 | Телефон → push-сервис | TCP 443 | наружу из сети телефона | телефон → сервисы Google (сборка `gms`) | — |
 | Обновления | TCP 443 | наружу | сервер → `ghcr.io`, `github.com`, `api.github.com` | — |

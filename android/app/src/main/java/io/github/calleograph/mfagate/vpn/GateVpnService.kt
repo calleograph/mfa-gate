@@ -107,7 +107,7 @@ class GateVpnService : VpnService() {
             if (BuildConfig.DEBUG) Log.d("vpn", "$name error=$error fatal=$fatal")
             when (name) {
                 "DYNAMIC_CHALLENGE" -> challenge = Challenge.parse(info)
-                "AUTH_PENDING" -> Vpn.state.value = VpnState.Connecting(getString(R.string.vpn_check_phone))
+                "AUTH_PENDING" -> Vpn.state.value = VpnState.Connecting(Vpn.asking(this@GateVpnService))
                 "ASSIGN_IP" -> Vpn.state.value = VpnState.Connecting(getString(R.string.vpn_network))
                 "RECONNECTING" -> if (connected) Vpn.state.value = VpnState.Connecting(getString(R.string.vpn_reconnecting))
                 "CONNECTED" -> {

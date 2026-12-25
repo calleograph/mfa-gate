@@ -37,6 +37,7 @@ export function resourcesPage(ctx) {
       { name: 'name', label: 'Название', required: true, placeholder: 'VPN головного офиса' },
       { name: 'kind', type: 'choices', label: 'Тип', default: 'vpn', options: [
         { value: 'vpn', label: 'VPN', icon: 'router', hint: 'Шлюз проверяет вход по RADIUS.' },
+        { value: 'server', label: 'Сервер', icon: 'monitor', hint: 'Вход на Linux по SSH или на Windows по RDP.' },
         { value: 'app', label: 'Приложение', icon: 'server', hint: 'Сервис проверяет вход через REST API.' },
         { value: 'other', label: 'Другое', icon: 'circle-dashed', hint: 'Любая другая система.' },
       ] },

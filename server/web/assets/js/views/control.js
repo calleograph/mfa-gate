@@ -31,13 +31,15 @@ export function policiesPage(ctx) {
       { name: 'groups', type: 'tags', label: 'Только для групп', half: true, placeholder: 'VPN Users', hint: 'Пусто — для всех. Группы MFA Gate или каталога (CN либо DN).' },
       { name: 'exclude_groups', type: 'tags', label: 'Кроме групп', half: true, placeholder: 'Contractors', hint: 'Участники этих групп пропускают политику.' },
       { name: 'action', type: 'choices', label: 'Действие', default: 'mfa', options: [
-        { value: 'mfa', label: 'Второй фактор', icon: 'shield-check', hint: 'Пароль и подтверждение на телефоне или TOTP-код.' },
+        { value: 'mfa', label: 'Второй фактор', icon: 'shield-check', hint: 'Пароль и подтверждение на телефоне, в мессенджере или код.' },
         { value: 'deny', label: 'Запретить', icon: 'ban', hint: 'Вход отклоняется даже с верным паролем.' },
         { value: 'allow', label: 'Без MFA', icon: 'shield-alert', risk: true, hint: 'Риск: достаточно одного пароля. Только для служебных сценариев.' },
       ] },
-      { name: 'methods', type: 'checks', label: 'Разрешённые способы', default: ['push', 'totp'], options: [
+      { name: 'methods', type: 'checks', label: 'Разрешённые способы', default: ['push', 'telegram', 'max', 'totp'], options: [
         { value: 'push', label: 'Push на телефон', hint: 'Подтверждение одним нажатием в приложении MFA Gate.' },
         { value: 'totp', label: 'TOTP-код', hint: 'Шесть цифр из приложения-аутентификатора, работает без интернета.' },
+        { value: 'telegram', label: 'Telegram', hint: 'Кнопка в сообщении бота, если он подключён в разделе «Мессенджеры».' },
+        { value: 'max', label: 'MAX', hint: 'Кнопка в сообщении бота, если он подключён в разделе «Мессенджеры».' },
       ] },
       { name: 'on_unavailable', type: 'choices', label: 'Если у пользователя нет подходящего фактора', default: 'deny', options: [
         { value: 'deny', label: 'Запретить вход', icon: 'lock', hint: 'Рекомендуется.' },
@@ -53,7 +55,7 @@ export function policiesPage(ctx) {
     toBody(v, row, f) {
       if (v.action === 'mfa' && !v.methods?.length) { f.setErrors([{ field: 'methods', message: 'Выберите хотя бы один способ' }]); return false; }
       return { name: v.name, priority: v.priority ?? 100, enabled: v.enabled, resource_ids: v.resource_ids, groups: v.groups, exclude_groups: v.exclude_groups, action: v.action,
-        methods: v.methods || row?.methods || ['push', 'totp'], on_unavailable: v.on_unavailable || row?.on_unavailable || 'deny' };
+        methods: v.methods || row?.methods || ['push', 'telegram', 'max', 'totp'], on_unavailable: v.on_unavailable || row?.on_unavailable || 'deny' };
     },
   });
 }
@@ -225,7 +227,7 @@ export async function auditPage(ctx) {
     columns: [
       { label: 'Событие', primary: true, render: (a) => cellMain(AUDIT_EVENT[a.event] || a.event, a.event, { mono: true }) },
       { label: 'Важность', render: (a) => { const [s, t] = SEVERITY[a.severity] || ['neutral', a.severity]; return statusBadge(s, t); } },
-      { label: 'Кто', render: (a) => h('div', { class: 'cell-main' }, h('span', { class: 't1', text: a.actor || 'система' }), a.ip ? h('span', { class: 't2 mono', text: a.ip }) : null) },
+      { label: 'Кто', render: (a) => h('div', { class: 'cell-main who' }, h('span', { class: 't1', text: a.actor || 'система' }), a.ip ? h('span', { class: 't2 mono', text: a.ip }) : null) },
       { label: 'Объект', render: (a) => (a.target ? h('span', { class: 'break', text: a.target }) : null) },
       { label: 'Итог', opt: true, render: (a) => (a.result === 'ok' ? statusBadge('ok', 'Успешно', 'plain') : statusBadge('error', 'Ошибка', 'plain')) },
       { label: 'Подробности', opt: true, render: (a) => details(a.details) },

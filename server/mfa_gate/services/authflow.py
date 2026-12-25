@@ -19,12 +19,12 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..models import AuthRequest, Device, Group, LdapDirectory, OneTimeToken, Policy, PushOutbox, Resource, TotpFactor, User
+from ..models import AuthRequest, Device, Group, LdapDirectory, MessengerLink, OneTimeToken, Policy, PushOutbox, Resource, Setting, TotpFactor, User
 from ..security import totp
 from ..security.crypto import b64url, box, decision_message, verify_decision, verify_password
 from . import events
 from .audit import audit
-from .policy import effective_groups, evaluate, norm_name
+from .policy import METHODS, effective_groups, evaluate, norm_name
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +43,7 @@ REASONS = {
     "push_denied": "Пользователь отклонил запрос.",
     "push_expired": "Нет ответа на push в отведённое время.",
     "push_limited": "Слишком много неподтверждённых запросов на телефон. Повторите через 10 минут.",
+    "messenger_failed": "Мессенджер не доставил запрос: бот заблокирован или отключён. Выберите другой способ.",
     "resource_disabled": "Ресурс отключён.",
 }
 
@@ -286,7 +287,7 @@ async def push_flooded(session: AsyncSession, user: User) -> bool:
     if limit <= 0:
         return False
     recent = await session.scalar(select(func.count()).select_from(AuthRequest).where(
-        AuthRequest.user_id == user.id, AuthRequest.method == "push", AuthRequest.status.in_(("pending", "denied", "expired")),
+        AuthRequest.user_id == user.id, AuthRequest.method.in_(("push", "telegram", "max")), AuthRequest.status.in_(("pending", "denied", "expired")),
         AuthRequest.created_at > _now() - timedelta(minutes=10)))
     return recent >= limit
 
@@ -303,6 +304,36 @@ async def start_push(session: AsyncSession, user: User, req: AuthRequest, device
     await events.notify(session, f"user:{user.id}")
     await events.notify(session, "push")
     audit(session, "auth.push_sent", actor=req.login, target=req.resource_name, ip=req.source_ip, request_id=str(req.id), devices=len(devices))
+
+
+WAITING = {"push": "Подтвердите вход в приложении MFA Gate", "telegram": "Подтвердите вход в Telegram", "max": "Подтвердите вход в MAX"}
+
+
+async def user_methods(session: AsyncSession, user: User, allowed) -> list[str]:
+    """Способы, которые у сотрудника подключены и разрешены, по порядку предпочтения."""
+    ready = set((await session.scalars(select(MessengerLink.kind).where(MessengerLink.user_id == user.id))).all())
+    if ready:
+        row = await session.get(Setting, "messengers", populate_existing=True)
+        ready &= set(row.value if row else ())
+    if await session.scalar(select(Device.id).where(Device.user_id == user.id, Device.status == "active").limit(1)):
+        ready.add("push")
+    if await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1)):
+        ready.add("totp")
+    return [m for m in METHODS if m in ready and m in allowed]
+
+
+async def ask(session: AsyncSession, user: User, req: AuthRequest, method: str) -> None:
+    """Отправляет запрос выбранным способом: на телефон или в мессенджер."""
+    if method == "push":
+        devices = (await session.scalars(select(Device).where(Device.user_id == user.id, Device.status == "active"))).all()
+        return await start_push(session, user, req, devices)
+    req.user_id, req.status, req.method, req.message_ref = user.id, "pending", method, None
+    req.challenge = b64url(secrets.token_bytes(32))
+    req.expires_at = _now() + timedelta(seconds=settings().push_timeout)
+    session.add(req)
+    await session.flush()
+    await events.notify(session, "messenger")
+    audit(session, "auth.push_sent", actor=req.login, target=req.resource_name, ip=req.source_ip, request_id=str(req.id), method=method)
 
 
 async def begin(session: AsyncSession, *, login: str, password: str | None, resource: Resource | None, channel: str,
@@ -353,34 +384,33 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
         await _record_failure(session, user)
         return reject("invalid_otp")
 
-    devices = (await session.scalars(select(Device).where(Device.user_id == user.id, Device.status == "active"))).all()
-    has_totp = await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
-    if choose and "push" in decision.methods and devices and "totp" in decision.methods and has_totp:
+    methods = await user_methods(session, user, decision.methods)
+    if choose and len(methods) > 1:
         req.method, req.expires_at = "choice", _now() + timedelta(seconds=settings().otp_challenge_timeout)
         session.add(req)
         await session.flush()
-        return Outcome("choice", None, req.id, "Выберите способ подтверждения", ("push", "totp"))
+        return Outcome("choice", None, req.id, "Выберите способ подтверждения", tuple(methods))
 
-    if "push" in decision.methods and devices:
+    if methods and methods[0] != "totp":
         # повтор той же попытки (шлюз заново отправил Access-Request) присоединяется к открытой транзакции без нового push.
         # Только при известном адресе пользователя и полном совпадении канала, клиента и NAS: иначе чужая попытка с тем же
         # паролем могла бы «пристроиться» к push жертвы. Остаточный риск — общий NAT (см. docs/threat-model.md).
         existing = None if not source_ip else await session.scalar(select(AuthRequest).where(
-            AuthRequest.user_id == user.id, AuthRequest.status == "pending", AuthRequest.method == "push",
+            AuthRequest.user_id == user.id, AuthRequest.status == "pending", AuthRequest.method == methods[0],
             AuthRequest.resource_id.is_not_distinct_from(req.resource_id), AuthRequest.source_ip == source_ip,
             AuthRequest.channel == channel, AuthRequest.client_name == client_name,
             AuthRequest.api_client_id.is_not_distinct_from(api_client_id), AuthRequest.nas_ip.is_not_distinct_from(nas_ip),
             AuthRequest.expires_at > _now()).order_by(AuthRequest.created_at.desc()).limit(1))
         if existing is not None:
-            return Outcome("pending", None, existing.id, "Ожидание подтверждения на телефоне")
+            return Outcome("pending", None, existing.id, WAITING[methods[0]])
         flooded = await push_flooded(session, user)
         if not flooded:
-            await start_push(session, user, req, devices)
-            return Outcome("pending", None, req.id, "Подтвердите вход в приложении MFA Gate")
+            await ask(session, user, req, methods[0])
+            return Outcome("pending", None, req.id, WAITING[methods[0]])
     else:
         flooded = False
 
-    if "totp" in decision.methods and has_totp:
+    if "totp" in methods:
         req.method, req.challenge = "totp", b64url(secrets.token_bytes(16))
         req.expires_at = _now() + timedelta(seconds=settings().otp_challenge_timeout)
         session.add(req)
@@ -413,7 +443,7 @@ async def factor_activated(session: AsyncSession, user: User) -> None:
     await session.execute(update(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == "reenroll",
                                                      OneTimeToken.used_at.is_(None)).values(used_at=_now()))
     # ссылки привязки, выпущенные самим сотрудником (в том числе в сессии «только пароль»), не переживают подтверждение фактора
-    await session.execute(update(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == "enroll_device",
+    await session.execute(update(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose.in_(("enroll_device", "link_telegram", "link_max")),
                                                      OneTimeToken.created_by == user.login, OneTimeToken.used_at.is_(None))
                           .values(used_at=_now()))
 
@@ -423,7 +453,7 @@ async def _login_ok(session: AsyncSession, user: User) -> None:
 
 
 async def answer_challenge(session: AsyncSession, request_id: uuid.UUID, otp: str) -> Outcome:
-    """Ответ на запрос второго фактора по ранее созданной транзакции: код TOTP, а если предлагался выбор — ещё и "push"."""
+    """Ответ на запрос второго фактора по ранее созданной транзакции: код TOTP, а если предлагался выбор — ещё и название способа."""
     req = await session.get(AuthRequest, request_id, with_for_update=True)
     if req is None or req.status != "pending" or req.method not in ("totp", "choice"):
         return Outcome("reject", "invalid_otp", request_id, REASONS["invalid_otp"])
@@ -435,14 +465,17 @@ async def answer_challenge(session: AsyncSession, request_id: uuid.UUID, otp: st
     if user is not None and (reason := await lock_user(session, user)):
         _finish(session, req, "rejected", reason)
         return Outcome("reject", reason, req.id, public_message(reason))
-    if user is not None and req.method == "choice" and otp.strip().lower() in ("push", "1"):
-        devices = (await session.scalars(select(Device).where(Device.user_id == user.id, Device.status == "active"))).all()
-        if not devices or await push_flooded(session, user):
-            reason = "push_limited" if devices else "no_factor"
+    typed = otp.strip().lower()
+    if user is not None and req.method == "choice" and (typed in METHODS or typed in ("1", "2", "3")):
+        policy = await session.get(Policy, req.policy_id) if req.policy_id else None
+        methods = [m for m in await user_methods(session, user, (policy.methods if policy else None) or METHODS) if m != "totp"]
+        method = methods[int(typed) - 1] if typed.isdigit() and int(typed) <= len(methods) else typed
+        if method not in methods or await push_flooded(session, user):
+            reason = "push_limited" if method in methods else "no_factor"
             _finish(session, req, "rejected", reason)
             return Outcome("reject", reason, req.id, public_message(reason))
-        await start_push(session, user, req, devices)
-        return Outcome("pending", None, req.id, "Подтвердите вход в приложении MFA Gate")
+        await ask(session, user, req, method)
+        return Outcome("pending", None, req.id, WAITING[method])
     if user is not None and await verify_totp(session, user, otp):
         _finish(session, req, "approved", None, "totp")
         await _login_ok(session, user)
@@ -466,17 +499,33 @@ async def decide(session: AsyncSession, request_id: uuid.UUID, device: Device, d
         return "already_decided"
     if req.expires_at and req.expires_at <= _now():
         return "expired"
-    status, reason = ("approved", None) if decision == "approve" else ("denied", "push_denied")
+    return await _settle(session, req, decision == "approve", device_id=device.id)
+
+
+async def decide_messenger(session: AsyncSession, request_id: str, challenge: str, kind: str, account: str, approve: bool) -> str:
+    """Нажатие кнопки в мессенджере: только привязанная учётная запись и только свой запрос."""
+    req = await session.get(AuthRequest, uuid.UUID(hex=request_id))
+    link = await session.scalar(select(MessengerLink).where(MessengerLink.kind == kind, MessengerLink.external_id == account))
+    if (req is None or link is None or req.user_id != link.user_id or req.method != kind
+            or not req.challenge or not secrets.compare_digest(req.challenge[:16], challenge)):
+        return "not_found"
+    link.last_used_at = _now()
+    return await _settle(session, req, approve)
+
+
+async def _settle(session: AsyncSession, req: AuthRequest, approve: bool, device_id: uuid.UUID | None = None) -> str:
+    """Атомарно закрывает открытый запрос: повтор и позднее решение ничего не меняют."""
+    status, reason = ("approved", None) if approve else ("denied", "push_denied")
     res = await session.execute(update(AuthRequest)
                                 .where(AuthRequest.id == req.id, AuthRequest.status == "pending", AuthRequest.expires_at > _now())
-                                .values(status=status, reason=reason, decided_at=_now(), device_id=device.id)
+                                .values(status=status, reason=reason, decided_at=_now(), device_id=device_id)
                                 .execution_options(synchronize_session=False))
     if res.rowcount != 1:
         return "already_decided"
     await session.refresh(req)
     audit(session, "auth.accept" if status == "approved" else "auth.reject", actor=req.login, target=req.resource_name, ip=req.source_ip,
           result="ok" if status == "approved" else "fail", severity="info" if status == "approved" else "warning",
-          request_id=str(req.id), channel=req.channel, method="push", device=str(device.id), reason=reason)
+          request_id=str(req.id), channel=req.channel, method=req.method, reason=reason, **({"device": str(device_id)} if device_id else {}))
     if status == "approved" and req.user_id:
         user = await session.get(User, req.user_id)
         if user is not None:

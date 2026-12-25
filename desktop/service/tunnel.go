@@ -255,7 +255,18 @@ func (t *Tunnel) credentials(password string) {
 	t.send(`username "Auth" `+quote(t.login), `password "Auth" `+quote(password))
 }
 
-// Answer — код или название способа ("push").
+// asking — что показать, пока человек подтверждает вход выбранным способом.
+func asking(method string) string {
+	switch method {
+	case "telegram":
+		return "Подтвердите вход в Telegram"
+	case "max":
+		return "Подтвердите вход в MAX"
+	}
+	return "Подтвердите вход на телефоне"
+}
+
+// Answer — код или название способа ("push", "telegram", "max").
 func (t *Tunnel) Answer(value string) {
 	t.mu.Lock()
 	reply, asked := t.reply, t.asked
@@ -271,7 +282,7 @@ func (t *Tunnel) Answer(value string) {
 	t.set(func(s *Status) {
 		s.Methods, s.Error = nil, ""
 		if s.State, s.Text = Connecting, "Проверяем код"; push {
-			s.State, s.Text = Waiting, "Подтвердите вход на телефоне"
+			s.State, s.Text = Waiting, asking(value)
 		}
 	})
 	if asked {
@@ -285,7 +296,11 @@ func (t *Tunnel) onState(f []string) {
 	}
 	switch f[1] {
 	case "AUTH_PENDING":
-		t.set(func(s *Status) { s.State, s.Text = Waiting, "Подтвердите вход на телефоне" })
+		t.set(func(s *Status) {
+			if s.State != Waiting { // способ уже выбран — текст о нём остаётся
+				s.State, s.Text = Waiting, asking("")
+			}
+		})
 	case "GET_CONFIG", "ASSIGN_IP", "ADD_ROUTES":
 		t.set(func(s *Status) {
 			if s.State != Waiting || f[1] != "GET_CONFIG" { // GET_CONFIG приходит и во время ожидания телефона

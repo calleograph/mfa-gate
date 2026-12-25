@@ -180,3 +180,18 @@
 - Основные файлы: `server/mfa_gate/vpn/`, `server/mfa_gate/services/vpn.py`, `desktop/**`, `android/app/src/main/{cpp,java/**/vpn}`, `deploy/{compose.yml,mfagatectl}`, `.github/workflows/{desktop,android-vpn,release}.yml`, `docs/adr/0018-vpn-gateway.md`, `wiki/**`.
 - Результат: ruff, юнит 73, Docker-стенд 19/19 (сквозные 40, VPN 4); Windows — настоящее подключение в CI; Linux — вручную к шлюзу MFA Gate.
 - Незавершено: macOS к настоящему шлюзу не подключали, пакет Intel только собран; реальные телефоны не проверены; коммерческой подписи программ нет.
+
+## 2026-12-25 — выпуск 0.5.0
+- Сделано: Android-приложение подключается к VPN (mbed TLS 3.6.3+ отказывал без имени узла); заголовки экранов не заезжают под строку состояния; тег v0.5.0.
+- Основные файлы: `android/app/src/main/cpp/CMakeLists.txt`, `scripts/android_vpn_check.py`, `.github/workflows/android-vpn.yml`.
+- Результат: CI, сборки программ для Windows, Linux и macOS и вход через VPN на эмуляторе Android зелёные.
+
+## 2026-12-25 — 0.6.0: вход на серверы, Telegram и MAX
+- Сделано:
+  - `mfa-gate-login`: SSH (модуль PAM, `.deb`) и вход в Windows (поставщик входа), общий помощник на Go; раздел «Серверы»; решение — ADR 0019;
+  - Telegram и MAX: боты, привязка в кабинете, раздел «Мессенджеры», выбор способа в кабинете, VPN, Android и на серверах; решение — ADR 0020;
+  - после блокировки экрана Windows имя подставляется само; журнал не рвёт логины, текущий раздел меню виден, команда включения VPN копируется;
+  - CI собирает и проверяет программы входа, выпуск прикладывает их; вики: четыре новые страницы со снимками.
+- Основные файлы: `agents/**`, `server/mfa_gate/services/messenger.py`, `server/mfa_gate/api/{auth,portal,manage,device}.py`, `server/web/assets/js/views/{servers,messengers}.js`, `server/web/assets/js/portal.js`, `desktop/app/window.js`, `.github/workflows/{agents,release}.yml`, `docs/adr/0019-*.md`, `docs/adr/0020-*.md`, `wiki/**`.
+- Результат: ruff, юнит 73, сквозные 43; вход по SSH в CI; Windows 11 по RDP вручную: код, телефон, отказ, неверные код и пароль, разблокировка, `remove`; панель на ширинах 320, 768, 1280, 1920 без горизонтальной прокрутки.
+- Незавершено: настоящие боты Telegram и MAX, Windows Server и доменные записи на сервере не проверены; OpenID Connect и SAML — следующий этап.

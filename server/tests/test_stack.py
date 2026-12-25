@@ -24,6 +24,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from fake_bots import TOKENS, FakeBots
 from mfa_gate.radius import packet as rp
 from mfa_gate.security import totp
 
@@ -317,6 +318,23 @@ def test_rest_access_request_with_push(ctx):
     assert foreign.status_code == 404
     narrow = httpx.get(f"{URL}/api/v1/users", auth=(other["key_id"], other["secret"]))
     assert narrow.status_code == 403
+
+
+def test_rest_choice_of_factor(ctx):
+    """Вход на сервер: пароль проверила сама система, способ подтверждения выбирает сотрудник."""
+    user = ctx.user("both")
+    phone = ctx.enroll("both")
+    issued = ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp"))
+    ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp/{issued['factor_id']}/confirm", json={"code": totp.code_at(issued["secret"], time.time() - 30)}))
+    body = {"login": user["login"], "resource_id": ctx.resource["id"], "choose": True}
+    asked = ctx.ok(ctx.api.post("/api/v1/access-requests", json=body))
+    assert (asked["status"], asked["methods"]) == ("choice", ["push", "totp"]) and ctx.pending(phone, wait=0) == []
+    assert ctx.ok(ctx.api.post(f"/api/v1/access-requests/{asked['id']}/otp", json={"code": "push"}))["status"] == "pending"
+    ctx.ok(ctx.decide(phone, ctx.pending(phone)[0], "approve"))
+    assert ctx.ok(ctx.api.get(f"/api/v1/access-requests/{asked['id']}", params={"wait": 5}))["status"] == "accepted"
+    asked = ctx.ok(ctx.api.post("/api/v1/access-requests", json=body))
+    code = totp.code_at(issued["secret"])
+    assert ctx.ok(ctx.api.post(f"/api/v1/access-requests/{asked['id']}/otp", json={"code": code}))["status"] == "accepted"
 
 
 def test_policy_deny_and_group_exception(ctx):
@@ -646,6 +664,67 @@ def test_portal_enrollment_rules_phone_and_recovery(ctx):
     setup = ctx.ok(again.post("/totp"))
     ctx.ok(again.post(f"/totp/{setup['factor_id']}/confirm", {"code": totp.code_at(setup["secret"])}))
     assert ctx.ok(ctx.api.get(f"/api/v1/users/{user['id']}"))["reenroll_until"] is None, "разрешение гаснет после настройки"
+
+
+BOTS = os.environ.get("MFA_GATE_TEST_BOTS")   # адрес, по которому контейнеры стенда видят поддельные Bot API этого теста
+
+
+@pytest.fixture(scope="module")
+def bots(ctx):
+    if not BOTS:
+        pytest.skip("нет MFA_GATE_TEST_BOTS")
+    host, port = BOTS.rsplit(":", 1)
+    fake = FakeBots(host, int(port))
+    assert ctx.api.put("/api/v1/messengers/telegram", json={"token": "123456:wrong-token"}).status_code == 422
+    for kind, token in TOKENS.items():
+        ctx.ok(ctx.api.put(f"/api/v1/messengers/{kind}", json={"token": token}))
+    assert not any(token in ctx.api.get("/api/v1/messengers").text for token in TOKENS.values()), "токен наружу не отдаётся"
+    yield fake
+    for kind in TOKENS:
+        ctx.ok(ctx.api.delete(f"/api/v1/messengers/{kind}"), 204)
+    fake.server.shutdown()
+
+
+@pytest.mark.parametrize("kind", ["telegram", "max"])
+def test_messenger_as_second_factor(ctx, bots, kind):
+    """Первая настройка ботом, вход в кабинет и на сервер, чужое нажатие, отказ, заблокированный бот."""
+    user, me, stranger = ctx.user(f"chat-{kind}"), secrets.randbelow(10**9), 10**9 + secrets.randbelow(10**9)
+    p = Portal()
+    st = p.login(user["login"])
+    assert st["stage"] == "enroll" and kind in st["methods"]
+    code = parse_qs(urlparse(ctx.ok(p.post(f"/messengers/{kind}/link"))["url"]).query)["start"][0]
+    bots.start(kind, me, code)
+    bots.wait(kind, me, lambda m: user["login"] in m["text"])
+    bots.start(kind, stranger, code)
+    bots.wait(kind, stranger, lambda m: "устарела" in m["text"])
+    st = ctx.ok(p.get("/me"))
+    assert (st["stage"], st["login_methods"]) == ("mfa", [kind]), "привязка сама по себе кабинет не открывает"
+
+    started = ctx.ok(p.post(f"/mfa/push?method={kind}"))
+    approve, deny = bots.wait(kind, me, lambda m: m["buttons"])["buttons"]
+    bots.press(kind, stranger, approve)
+    assert ctx.ok(p.get(f"/mfa/push/{started['request_id']}", wait=2))["status"] == "pending", "нажать может только владелец"
+    bots.press(kind, me, approve)
+    assert ctx.ok(p.get(f"/mfa/push/{started['request_id']}", wait=5))["status"] == "approved"
+    bots.wait(kind, me, lambda m: "подтверждён" in m["text"] and not m["buttons"])
+    link = ctx.ok(p.get("/me"))["factors"]["messengers"][0]
+    assert p.c.delete(f"/api/v1/portal/messengers/{link['id']}", headers={"X-CSRF-Token": p.csrf}).status_code == 409, "последний способ удалить нельзя"
+
+    body = {"login": user["login"], "resource_id": ctx.resource["id"]}
+    asked = ctx.ok(ctx.api.post("/api/v1/access-requests", json=body))
+    assert (asked["status"], asked["method"]) == ("pending", kind)
+    bots.press(kind, me, bots.wait(kind, me, lambda m: m["buttons"])["buttons"][1])
+    done = ctx.ok(ctx.api.get(f"/api/v1/access-requests/{asked['id']}", params={"wait": 5}))
+    assert (done["status"], done["reason"]) == ("rejected", "push_denied")
+
+    bots.blocked.add(me)
+    asked = ctx.ok(ctx.api.post("/api/v1/access-requests", json=body))
+    done = ctx.ok(ctx.api.get(f"/api/v1/access-requests/{asked['id']}", params={"wait": 5}))
+    assert (done["status"], done["reason"]) == ("rejected", "messenger_failed"), "бот заблокирован — отказ сразу, а не по тайм-ауту"
+
+    ctx.ok(ctx.api.delete(f"/api/v1/users/{user['id']}/messengers/{link['id']}"), 204)
+    assert Portal().login(user["login"])["enroll_denied"] == "reenroll", "без способа заново по одному паролю нельзя"
+    assert ctx.dev.post("/api/device/v1/max", json={"update_type": "bot_started"}, headers={"X-Max-Bot-Api-Secret": "x"}).status_code == 403
 
 
 def test_radius_gateway_first_factor(ctx):

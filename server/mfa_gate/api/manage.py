@@ -17,12 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session, sessionmaker
-from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, OneTimeToken, Policy, RadiusClient, Resource,
+from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, MessengerLink, OneTimeToken, Policy,
+                      RadiusClient, Resource,
                       TotpFactor, User)
 from ..radius.packet import parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
-from ..services import authflow, events, vpn
+from ..services import authflow, events, messenger, vpn
 from ..services.audit import audit
 from ..services.policy import norm_name
 from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
@@ -76,12 +77,19 @@ class UserPatch(BaseModel):
     password: str | None = Field(None, min_length=12, max_length=1024)
 
 
-def user_out(u: User, *, devices: int | None = None, totp_count: int | None = None) -> dict:
+# ни активного телефона, ни кода, ни мессенджера
+NO_FACTOR = (~select(Device.id).where(Device.user_id == User.id, Device.status == "active").exists(),
+             ~select(TotpFactor.id).where(TotpFactor.user_id == User.id, TotpFactor.status == "active").exists(),
+             ~select(MessengerLink.id).where(MessengerLink.user_id == User.id).exists())
+
+
+def user_out(u: User, *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
     return {"id": str(u.id), "login": u.login, "display_name": u.display_name, "email": u.email, "phone": u.phone, "source": u.source,
             "status": u.status, "admin_role": u.admin_role, "admin_role_label": ROLE_LABELS.get(u.admin_role or ""),
             "groups": [{"id": str(g.id), "name": g.name} for g in u.groups], "directory_groups": u.directory_groups or [],
             "locked_until": _dt(u.locked_until) if u.locked_until and u.locked_until > datetime.now(UTC) else None,
-            "last_login_at": _dt(u.last_login_at), "created_at": _dt(u.created_at), "devices": devices, "totp": totp_count}
+            "last_login_at": _dt(u.last_login_at), "created_at": _dt(u.created_at), "devices": devices, "totp": totp_count,
+            "messengers": messengers}
 
 
 async def _set_groups(session: AsyncSession, user: User, ids: list[uuid.UUID]) -> None:
@@ -119,17 +127,18 @@ async def list_users(q: str = "", source: str | None = None, factor: str | None 
         stmt = stmt.where(or_(User.login.like(like), func.lower(User.display_name).like(like), func.lower(User.email).like(like)))
     if source in ("local", "ldap"):
         stmt = stmt.where(User.source == source)
-    if factor == "none":   # ни активного телефона, ни активного TOTP
-        stmt = stmt.where(User.status == "active",
-                          ~select(Device.id).where(Device.user_id == User.id, Device.status == "active").exists(),
-                          ~select(TotpFactor.id).where(TotpFactor.user_id == User.id, TotpFactor.status == "active").exists())
+    if factor == "none":
+        stmt = stmt.where(User.status == "active", *NO_FACTOR)
     rows, total = await _page(session, stmt, page, size)
     ids = [u.id for u in rows]
     dev = dict((await session.execute(select(Device.user_id, func.count()).where(Device.user_id.in_(ids), Device.status == "active")
                                       .group_by(Device.user_id))).all())
     tot = dict((await session.execute(select(TotpFactor.user_id, func.count()).where(TotpFactor.user_id.in_(ids), TotpFactor.status == "active")
                                       .group_by(TotpFactor.user_id))).all())
-    return {"items": [user_out(u, devices=dev.get(u.id, 0), totp_count=tot.get(u.id, 0)) for u in rows], "total": total}
+    links: dict[uuid.UUID, list[str]] = {}
+    for user_id, kind in await session.execute(select(MessengerLink.user_id, MessengerLink.kind).where(MessengerLink.user_id.in_(ids)).distinct()):
+        links.setdefault(user_id, []).append(kind)
+    return {"items": [user_out(u, devices=dev.get(u.id, 0), totp_count=tot.get(u.id, 0), messengers=links.get(u.id, [])) for u in rows], "total": total}
 
 
 @router.post("/users", tags=["users"], status_code=201)
@@ -179,6 +188,7 @@ async def get_user(user_id: uuid.UUID, _: Principal = Depends(need("users:read")
     user = _404(await session.get(User, user_id))
     devices = (await session.scalars(select(Device).where(Device.user_id == user.id).order_by(Device.created_at.desc()))).all()
     factors = (await session.scalars(select(TotpFactor).where(TotpFactor.user_id == user.id).order_by(TotpFactor.created_at))).all()
+    links = (await session.scalars(select(MessengerLink).where(MessengerLink.user_id == user.id).order_by(MessengerLink.created_at))).all()
     requests = (await session.scalars(select(AuthRequest).where(AuthRequest.user_id == user.id)
                                       .order_by(AuthRequest.created_at.desc()).limit(20))).all()
     now = datetime.now(UTC)
@@ -190,6 +200,8 @@ async def get_user(user_id: uuid.UUID, _: Principal = Depends(need("users:read")
             "mfa_enrolled_at": _dt(user.mfa_enrolled_at), "backup_codes_left": backup or 0, "reenroll_until": _dt(permit),
             "totp_list": [{"id": str(f.id), "name": f.name, "status": f.status, "last_used_at": _dt(f.last_used_at),
                            "created_at": _dt(f.created_at)} for f in factors],
+            "messenger_list": [{"id": str(x.id), "kind": x.kind, "name": x.name, "created_at": _dt(x.created_at), "last_used_at": _dt(x.last_used_at)}
+                               for x in links],
             "requests": [request_out(r) for r in requests]}
 
 
@@ -323,6 +335,18 @@ async def totp_delete(user_id: uuid.UUID, factor_id: uuid.UUID, p: Principal = D
     await session.commit()
 
 
+@router.delete("/users/{user_id}/messengers/{link_id}", tags=["devices"], status_code=204)
+async def messenger_unlink(user_id: uuid.UUID, link_id: uuid.UUID, p: Principal = Depends(need("devices:write")),
+                           session: AsyncSession = Depends(get_session)):
+    await _admin_target(session, p, user_id)
+    link = await session.get(MessengerLink, link_id)
+    if link is None or link.user_id != user_id:
+        raise HTTPException(404, NOT_FOUND)
+    audit(session, "messenger.unlinked", actor=p.name, target=str(user_id), ip=p.ip, severity="warning", kind=link.kind)
+    await session.delete(link)
+    await session.commit()
+
+
 # ---------------------------------------------------------------------------------------------------- устройства
 def device_out(d: Device) -> dict:
     return {"id": str(d.id), "user_id": str(d.user_id), "name": d.name, "platform": d.platform, "app_version": d.app_version,
@@ -420,7 +444,7 @@ async def delete_group(group_id: uuid.UUID, p: Principal = Depends(need("groups:
 # ---------------------------------------------------------------------------------------------------- ресурсы
 class ResourceIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    kind: Literal["vpn", "app", "other"] = "vpn"
+    kind: Literal["vpn", "server", "app", "other"] = "vpn"
     description: str = Field("", max_length=2000)
     enabled: bool = True
 
@@ -628,7 +652,7 @@ class PolicyIn(BaseModel):
     groups: list[str] = []
     exclude_groups: list[str] = []
     action: Literal["mfa", "allow", "deny"] = "mfa"
-    methods: list[Literal["push", "totp"]] = ["push", "totp"]
+    methods: list[Literal["push", "telegram", "max", "totp"]] = ["push", "telegram", "max", "totp"]
     on_unavailable: Literal["deny", "allow"] = "deny"
 
 
@@ -909,6 +933,49 @@ async def vpn_profile(_: Principal = Depends(need("resources:read")), session: A
     return await vpn_profile_response(session)
 
 
+# --------------------------------------------------------------------------------------------- Telegram и MAX
+class MessengerIn(BaseModel):
+    token: str = Field(min_length=10, max_length=256, pattern=r"^[A-Za-z0-9_:.-]+$", description="Токен бота")
+
+
+@router.get("/messengers", tags=["messengers"])
+async def list_messengers(_: Principal = Depends(need("resources:read")), session: AsyncSession = Depends(get_session)):
+    """Боты организации для подтверждения входа. Токены не возвращаются."""
+    bots = await messenger.bots(session)
+    linked = dict((await session.execute(select(MessengerLink.kind, func.count()).group_by(MessengerLink.kind))).all())
+    items = []
+    for kind, title in messenger.TITLES.items():
+        beat = await session.get(Heartbeat, f"bot-{kind}")
+        info = beat.info if beat and kind in bots else {}
+        items.append({"kind": kind, "title": title, "username": bots[kind].username if kind in bots else None, "linked": linked.get(kind, 0),
+                      "error": info.get("error"), "webhook": info.get("webhook", False)})
+    return {"items": items, "webhook_url": messenger.webhook_url()}
+
+
+@router.put("/messengers/{kind}", tags=["messengers"])
+async def set_messenger(kind: Literal["telegram", "max"], body: MessengerIn, p: Principal = Depends(need("resources:write")),
+                        session: AsyncSession = Depends(get_session)):
+    """Подключает бота: токен проверяется обращением к мессенджеру."""
+    try:
+        bot = await messenger.identify(kind, body.token)
+    except messenger.MessengerError as exc:
+        message = "Мессенджер не принял токен. Скопируйте его ещё раз" if exc.final else f"{exc}. Проверьте доступ сервера к мессенджеру"
+        raise HTTPException(422, {"code": "bot_unavailable", "message": message, "fields": [{"field": "token", "message": message}]}) from None
+    await messenger.save(session, bot, kind)
+    audit(session, "messenger.enabled", actor=p.name, target=f"{kind}:{bot.username}", ip=p.ip, severity="warning")
+    await events.notify(session, "messenger")
+    await session.commit()
+    return {"kind": kind, "username": bot.username}
+
+
+@router.delete("/messengers/{kind}", tags=["messengers"], status_code=204)
+async def delete_messenger(kind: Literal["telegram", "max"], p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
+    """Выключает способ. Привязки сотрудников остаются: после повторного подключения того же бота они снова действуют."""
+    await messenger.save(session, None, kind)
+    audit(session, "messenger.disabled", actor=p.name, target=kind, ip=p.ip, severity="warning")
+    await session.commit()
+
+
 # ------------------------------------------------------------------------------------------------- состояние
 @router.get("/dashboard", tags=["system"])
 async def dashboard(_: Principal = Depends(need("system:read")), session: AsyncSession = Depends(get_session)):
@@ -918,11 +985,9 @@ async def dashboard(_: Principal = Depends(need("system:read")), session: AsyncS
     count = lambda model, *where: session.scalar(select(func.count()).select_from(model).where(*where))   # noqa: E731
     return {
         "users": await count(User), "devices": await count(Device, Device.status == "active"),
-        "totp": await count(TotpFactor, TotpFactor.status == "active"), "resources": await count(Resource),
+        "totp": await count(TotpFactor, TotpFactor.status == "active"), "messengers": await count(MessengerLink), "resources": await count(Resource),
         "radius_clients": await count(RadiusClient, RadiusClient.enabled), "locked_users": await count(User, User.locked_until > datetime.now(UTC)),
-        "users_without_factor": await session.scalar(select(func.count()).select_from(User).where(User.status == "active",
-            ~select(Device.id).where(Device.user_id == User.id, Device.status == "active").exists(),
-            ~select(TotpFactor.id).where(TotpFactor.user_id == User.id, TotpFactor.status == "active").exists())),
+        "users_without_factor": await session.scalar(select(func.count()).select_from(User).where(User.status == "active", *NO_FACTOR)),
         "last24h": by_status,
         "recent": [request_out(r) for r in (await session.scalars(select(AuthRequest).order_by(AuthRequest.created_at.desc()).limit(8))).all()],
         "attention": [audit_out(a) for a in (await session.scalars(select(AuditEvent).where(AuditEvent.severity.in_(["warning", "critical"]))

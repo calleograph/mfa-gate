@@ -10,6 +10,7 @@ import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
@@ -18,12 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session
-from ..models import AdminSession, AuthRequest, Device, OneTimeToken, Policy, TotpFactor, User
+from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Policy, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, vpn
+from ..services import authflow, messenger, vpn
 from ..services.audit import audit
-from ..services.policy import DEFAULT_METHODS, evaluate
+from ..services.policy import DEFAULT_METHODS, METHODS, evaluate
 from .auth import CodeIn, LoginIn, check_lock, session_push, session_push_result
 from .deps import PORTAL_COOKIE, client_ip, cookie_secure, in_networks, login_limiter, network_ip, portal_session
 from .manage import issue_enrollment, vpn_profile_response
@@ -52,7 +53,8 @@ async def _methods(session: AsyncSession, user: User) -> list[str]:
     """Способы, которые политика разрешает пользователю вне привязки к ресурсу."""
     policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
     decision = evaluate(policies, None, await authflow._groups(session, user))
-    return decision.methods if decision.action == "mfa" else list(DEFAULT_METHODS)
+    bots = await messenger.bots(session)
+    return [m for m in (decision.methods if decision.action == "mfa" else DEFAULT_METHODS) if m in bots or m not in messenger.TITLES]
 
 
 async def _factors(session: AsyncSession, user: User) -> dict:
@@ -60,12 +62,15 @@ async def _factors(session: AsyncSession, user: User) -> dict:
                                    .order_by(TotpFactor.created_at))).all()
     devices = (await session.scalars(select(Device).where(Device.user_id == user.id, Device.status == "active")
                                      .order_by(Device.created_at))).all()
+    links = (await session.scalars(select(MessengerLink).where(MessengerLink.user_id == user.id).order_by(MessengerLink.created_at))).all()
     backup = await session.scalar(select(func.count()).select_from(OneTimeToken).where(
         OneTimeToken.user_id == user.id, OneTimeToken.purpose == "backup_code", OneTimeToken.used_at.is_(None)))
     dt = lambda v: v.isoformat() if v else None   # noqa: E731
     return {"totp": [{"id": str(f.id), "name": f.name, "created_at": dt(f.created_at), "last_used_at": dt(f.last_used_at)} for f in totps],
             "devices": [{"id": str(d.id), "name": d.name, "platform": d.platform, "app_version": d.app_version, "push": d.push_provider,
                          "created_at": dt(d.created_at), "last_seen_at": dt(d.last_seen_at)} for d in devices],
+            "messengers": [{"id": str(x.id), "kind": x.kind, "name": x.name, "created_at": dt(x.created_at), "last_used_at": dt(x.last_used_at)}
+                           for x in links],
             "backup_codes_left": backup or 0}
 
 
@@ -88,7 +93,7 @@ async def _enroll_denied(session: AsyncSession, user: User, ip: str) -> str | No
 
 async def _state(session: AsyncSession, row: AdminSession, user: User, ip: str) -> dict:
     factors = await _factors(session, user)
-    login_methods = [m for m, ok in (("totp", factors["totp"]), ("push", factors["devices"]), ("backup", factors["backup_codes_left"])) if ok]
+    login_methods = await authflow.user_methods(session, user, METHODS) + (["backup"] if factors["backup_codes_left"] else [])
     denied = None
     if row.mfa_passed:
         stage = "ready"
@@ -152,7 +157,8 @@ def _app_links(version: str) -> dict:
     for item in items:
         item["qr_svg"] = totp.qr_svg(item["url"])
     desktop = [{"os": os, "title": title, "url": f"{base}/mfa-gate-vpn-{version}-{file}"} for os, title, file in DESKTOP_APPS]
-    return {"version": version, "android": items, "desktop": desktop, "releases": f"{APP_RELEASES}/tag/v{version}"}
+    server = [{"os": os, "url": f"{base}/mfa-gate-login-{version}-{file}"} for os, file in (("linux", "linux-amd64.deb"), ("windows", "windows.exe"))]
+    return {"version": version, "android": items, "desktop": desktop, "server": server, "releases": f"{APP_RELEASES}/tag/v{version}"}
 
 
 @router.get("/app")
@@ -231,11 +237,11 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
 
 
 @router.post("/mfa/push")
-async def mfa_push(request: Request, session: AsyncSession = Depends(get_session)):
+async def mfa_push(request: Request, method: Literal["push", "telegram", "max"] = "push", session: AsyncSession = Depends(get_session)):
     await login_limiter.check(session, client_ip(request))
     row, user = await _session(request, session)
     await check_lock(session, user)
-    return await session_push(session, row, user, client_ip(request), "portal", TITLE)
+    return await session_push(session, row, user, client_ip(request), "portal", TITLE, method)
 
 
 @router.get("/mfa/push/{request_id}")
@@ -244,7 +250,8 @@ async def mfa_push_status(request_id: uuid.UUID, request: Request, wait: int = Q
     row, user = await _session(request, session)
     status = await session_push_result(session, row, user, request_id, "portal", wait)
     if status == "approved":
-        return {"status": "approved", "me": await _confirmed(session, row, user, client_ip(request), "push")}
+        method = await session.scalar(select(AuthRequest.method).where(AuthRequest.id == request_id))
+        return {"status": "approved", "me": await _confirmed(session, row, user, client_ip(request), method)}
     return {"status": status}
 
 
@@ -287,8 +294,8 @@ async def totp_confirm(factor_id: uuid.UUID, body: TotpConfirmIn, request: Reque
 
 
 async def _not_last(session: AsyncSession, user: User) -> None:
-    f = await _factors(session, user)
-    if len(f["totp"]) + len(f["devices"]) <= 1:
+    f, bots = await _factors(session, user), await messenger.bots(session)
+    if len(f["totp"]) + len(f["devices"]) + sum(x["kind"] in bots for x in f["messengers"]) <= 1:
         raise HTTPException(409, {"code": "last_factor", "message": "Это последний способ входа — сначала подключите другой"})
 
 
@@ -301,6 +308,31 @@ async def totp_delete(factor_id: uuid.UUID, request: Request, session: AsyncSess
     await _not_last(session, user)
     await session.delete(factor)
     audit(session, "totp.revoked", actor=user.login, target=str(factor_id), ip=client_ip(request), severity="warning", via="portal")
+    await session.commit()
+    return await _state(session, row, user, client_ip(request))
+
+
+@router.post("/messengers/{kind}/link")
+async def messenger_link(kind: Literal["telegram", "max"], request: Request, session: AsyncSession = Depends(get_session)):
+    """Ссылка на бота организации: открыв её в мессенджере и нажав «Старт», сотрудник подключает его как второй фактор."""
+    row, user = await _session(request, session, stages=("ready", "enroll"))
+    await _need_method(session, user, kind)
+    url = await messenger.issue_link(session, user, (await messenger.bots(session))[kind], user.login)
+    audit(session, "messenger.link_issued", actor=user.login, target=kind, ip=client_ip(request))
+    await session.commit()
+    return {"url": url, "qr_svg": totp.qr_svg(url), "title": messenger.TITLES[kind], "minutes": messenger.LINK_MINUTES}
+
+
+@router.delete("/messengers/{link_id}")
+async def messenger_delete(link_id: uuid.UUID, request: Request, session: AsyncSession = Depends(get_session)):
+    row, user = await _session(request, session, stages=("ready",))
+    link = await session.get(MessengerLink, link_id)
+    if link is None or link.user_id != user.id:
+        raise HTTPException(404, {"code": "not_found", "message": "Способ не найден"})
+    if link.kind in await messenger.bots(session):   # выключенный бот входа уже не даёт — убрать его можно всегда
+        await _not_last(session, user)
+    await session.delete(link)
+    audit(session, "messenger.unlinked", actor=user.login, target=f"{link.kind}:{link.external_id}", ip=client_ip(request), severity="warning")
     await session.commit()
     return await _state(session, row, user, client_ip(request))
 

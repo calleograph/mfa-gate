@@ -14,7 +14,7 @@ from .config import settings
 from .db import sessionmaker
 from .models import AdminSession, AuditEvent, RateLimit, AuthRequest, Device, Heartbeat, OneTimeToken, PushOutbox, TotpFactor
 from .security.crypto import box
-from .services import authflow, events
+from .services import authflow, events, messenger
 from .services.push import PushError, build_providers
 
 log = logging.getLogger("mfa_gate.worker")
@@ -78,6 +78,7 @@ async def housekeeping() -> None:
 async def run() -> None:
     events.hub.start()
     providers = build_providers()
+    bots = messenger.start()   # noqa: F841 — ссылка держит задачи живыми
     log.info("worker запущен, push-провайдеры: %s", ", ".join(providers) or "нет (только long-poll)")
     last_housekeeping = 0.0
     async with httpx.AsyncClient(timeout=5) as http:

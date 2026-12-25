@@ -1,11 +1,12 @@
 """Device API v1 — контракт описан в docs/protocol/device-api.md."""
 from __future__ import annotations
 
+import hmac
 import time
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,7 +15,7 @@ from ..config import settings
 from ..db import get_session, sessionmaker
 from ..models import AuthRequest, Device, OneTimeToken, User
 from ..security.crypto import box, load_device_key, new_token, sha256_hex
-from ..services import authflow, events
+from ..services import authflow, events, messenger
 from ..services.audit import audit
 from ..services.push import build_providers
 from .deps import client_ip, device_auth, enroll_limiter
@@ -50,6 +51,19 @@ def push_config() -> dict:
 def _set_push(device: Device, push: PushChannel) -> None:
     device.push_provider = push.provider if push.token else "none"
     device.push_token_enc = box().encrypt(push.token, aad=b"push:" + str(device.id).encode()) if push.token else None
+
+
+@router.post("/max", include_in_schema=False)
+async def max_webhook(request: Request, background: BackgroundTasks, session: AsyncSession = Depends(get_session)):
+    """События бота MAX. Подлинность — секрет, который знает только MAX: он задан при подписке (services/messenger.py)."""
+    bot = (await messenger.bots(session)).get("max")
+    if bot is None or not hmac.compare_digest(request.headers.get("x-max-bot-api-secret", "").encode(), bot.hook_secret.encode()):
+        raise HTTPException(403, {"code": "forbidden", "message": "Неверный секрет"})
+    if event := messenger.parse_max(await request.json()):
+        text = await messenger.handle(session, bot, event)
+        await session.commit()
+        background.add_task(messenger.reply, bot, event, text)
+    return {"ok": True}
 
 
 @router.post("/enroll")

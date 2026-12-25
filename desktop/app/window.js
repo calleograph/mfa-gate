@@ -74,20 +74,25 @@ function loginForm() {
   queueMicrotask(() => (p.login ? password : login).focus());
   return [state('off', 'globe-lock', 'Не подключено', 'Логин и пароль — как на рабочем компьютере'), f];
 }
+const ASK = {
+  push: ['smartphone', 'Запрос на телефон', 'Одно касание в приложении MFA Gate'],
+  telegram: ['send', 'Telegram', 'Кнопка в сообщении бота компании'],
+  max: ['message-circle', 'MAX', 'Кнопка в сообщении бота компании'],
+};
 function challenge() {
   const m = S.status.methods ?? ['totp'];
-  const push = () => vpn.answer('push');
-  if (!codeStep && m.includes('push')) {
+  const asks = m.filter((x) => ASK[x]);
+  if (!codeStep && asks.length) {
     const opt = (ic, title, text, click) => h('button', { type: 'button', class: 'pick', on: { click } }, icon(ic), h('span', {}, h('strong', { text: title }), h('span', { text })));
     return [state('off', 'shield-check', 'Подтвердите, что это вы', 'Пароль верный. Выберите второй фактор.'),
-      h('div', { class: 'panel card' }, opt('smartphone', 'Запрос на телефон', 'Одно касание в приложении MFA Gate', push), m.includes('totp') && opt('key-round', 'Код из приложения', 'Шесть цифр из аутентификатора', () => { codeStep = true; render(); })),
+      h('div', { class: 'panel card' }, ...asks.map((x) => opt(...ASK[x], () => vpn.answer(x))), m.includes('totp') && opt('key-round', 'Код из приложения', 'Шесть цифр из аутентификатора', () => { codeStep = true; render(); })),
       btn('Отмена', 'ghost', () => vpn.disconnect())];
   }
   const code = h('input', { class: 'input code', id: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, pattern: '[0-9]{6}', required: true, title: 'Шесть цифр' });
   code.addEventListener('input', () => { code.value = code.value.replace(/\D/g, ''); if (code.value.length === 6) f.requestSubmit(); });
   const f = h('form', { class: 'panel card', on: { submit: (e) => { e.preventDefault(); if (/^\d{6}$/.test(code.value)) vpn.answer(code.value); } } }, field('Код из шести цифр', code), btn('Подтвердить', 'primary'));
   queueMicrotask(() => code.focus());
-  return [state('off', 'key-round', 'Введите код', 'Откройте приложение-аутентификатор на телефоне'), f, m.includes('push') ? btn('Другой способ', 'ghost', () => { codeStep = false; render(); }, 'arrow-left') : btn('Отмена', 'ghost', () => vpn.disconnect())];
+  return [state('off', 'key-round', 'Введите код', 'Откройте приложение-аутентификатор на телефоне'), f, asks.length ? btn('Другой способ', 'ghost', () => { codeStep = false; render(); }, 'arrow-left') : btn('Отмена', 'ghost', () => vpn.disconnect())];
 }
 function connected() {
   const s = S.status;
@@ -103,7 +108,7 @@ function parts() {
   const s = S.status;
   if (s.state === 'challenge') return challenge();
   if (s.state === 'connected') return connected();
-  if (s.state === 'waiting') return [state('busy', 'smartphone', 'Проверьте телефон', s.text), btn('Отмена', 'secondary', () => vpn.disconnect())];
+  if (s.state === 'waiting') return [state('busy', 'shield-check', 'Ждём подтверждения', s.text), btn('Отмена', 'secondary', () => vpn.disconnect())];
   if (s.state === 'connecting') return [state('busy', 'globe-lock', 'Подключаемся', s.text), btn('Отмена', 'secondary', () => vpn.disconnect())];
   return S.profiles.length ? loginForm() : noProfile();
 }

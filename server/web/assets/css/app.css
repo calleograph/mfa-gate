@@ -475,6 +475,7 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
 .cell-main .t2 { font-size: var(--f12); color: var(--faint); }
 .cell-main .t2.mono, .td-mono { font-family: var(--mono); }
 .td-mono { font-size: var(--f14); }
+@media (min-width: 768px) { .cell-main.who { width: max-content; max-width: 152px; overflow-wrap: anywhere; } }
 /* с боковой панелью 256 px таблице до 1280 не хватает места на второстепенные колонки */
 @media (max-width: 1279px) { .table .opt { display: none; } }
 @media (max-width: 1439px) { .table .opt2 { display: none; } }
@@ -486,6 +487,7 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
   .table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2) var(--s4); padding: var(--s4); border-bottom: 1px solid var(--line); }
   .table tbody tr:last-child { border-bottom: 0; }
   .table td { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--s3); grid-column: 1 / -1; padding: 0 !important; border: 0; }
+  .table td > .badge, .table td > .chip { justify-self: start; }
   .table td::before { content: attr(data-label); color: var(--faint); font-size: var(--f12); line-height: 1.75; }
   .table td.primary { grid-column: 1; grid-row: 1; display: block; }
   .table td.primary::before { display: none; }
@@ -624,7 +626,7 @@ dialog.modal::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur
 .auth-card .lead { color: var(--muted); font-size: var(--f16); margin-bottom: var(--s5); }
 .auth-panel { display: grid; gap: var(--s4); }
 .auth-panel .btn.primary { width: 100%; padding: 0 var(--s4); }
-.auth-alt { display: flex; justify-content: center; }
+.auth-alt { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s1) var(--s2); }
 .auth-foot { display: flex; justify-content: center; padding-top: var(--s5); }
 /* приложение для телефона: на главной кабинета под формой входа и в кабинете */
 .auth-main { gap: var(--s4); align-content: center; }
@@ -736,6 +738,11 @@ dialog.modal::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur
 .facts dd { overflow-wrap: anywhere; line-height: 1.5; margin-top: var(--s1); }
 .facts > div { min-width: 0; }
 time { white-space: nowrap; }
+.messenger { height: 100%; }
+.messenger .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.notes { display: grid; gap: var(--s4); list-style: none; }
+.notes li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: var(--s3); line-height: 1.5; }
+.notes .ic { margin-top: 2px; color: var(--accent-ink); }
 @media (max-width: 1023px) { .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 .list-rows { display: grid; }
@@ -806,6 +813,7 @@ details[open] > summary { margin-bottom: var(--s2); }
 .methods { display: grid; gap: var(--s3); }
 button.choice { width: 100%; font: inherit; color: var(--text); text-align: left; }
 button.choice:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.choice.method { min-height: 72px; }
 .choice.method .c-title { flex-wrap: wrap; }
 .choice.method .chip { flex: none; max-width: none; }
 .factor { display: flex; align-items: center; gap: var(--s3); min-width: 0; }

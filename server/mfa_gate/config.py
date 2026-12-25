@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8080"   # внутренний адрес портала сотрудника и панели (/admin/)
     device_url: str = ""          # внешний адрес Device API для телефонов (в QR привязки); пусто — как public_url
     server_name: str = "MFA Gate"
-    version: str = "0.5.0"
+    version: str = "0.6.0"
 
     # сколько ждать ответа на push; шлюзу нужен RADIUS-таймаут больше этого значения (рекомендуется >= 60 с)
     push_timeout: int = 45
@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     push_hms_app_id: str = ""
     push_hms_client_secret: str = ""
     push_unifiedpush_hosts: str = ""      # разрешённые хосты распределителей UnifiedPush, через запятую; пусто — выключено
+
+    # Telegram и MAX (services/messenger.py): токены задаются в панели
+    messenger_proxy: str = ""     # HTTP-прокси до мессенджеров, если прямого доступа нет: http://proxy.example.org:3128
+    telegram_api: str = "https://api.telegram.org"
+    max_api: str = "https://platform-api2.max.ru"
 
     audit_retention_days: int = 365
     auth_request_retention_days: int = 180

@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 
 from ..models import Group, Policy
 
-DEFAULT_METHODS = ["push", "totp"]
+METHODS = ("push", "telegram", "max", "totp")   # порядок — предпочтение, когда шлюз не умеет спросить сотрудника
+DEFAULT_METHODS = list(METHODS)   # мессенджеры доступны, только когда администратор подключил бота
 
 
 @dataclass
@@ -44,6 +45,6 @@ def evaluate(policies: Iterable[Policy], resource_id: uuid.UUID | None, groups: 
             continue
         if policy.exclude_groups and (_norm(policy.exclude_groups) & groups):
             continue
-        methods = [m for m in (policy.methods or DEFAULT_METHODS) if m in ("push", "totp")] or list(DEFAULT_METHODS)
+        methods = [m for m in (policy.methods or DEFAULT_METHODS) if m in METHODS] or list(DEFAULT_METHODS)
         return Decision(policy.action, methods, policy.on_unavailable or "deny", policy)
     return Decision("mfa")

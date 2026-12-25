@@ -601,7 +601,7 @@ export function pushWait({ start, poll, text, doneText, onApproved, onError, ret
   // живая область — только смена состояния и рубежи 1:00 / 0:10, а не каждая секунда таймера
   const live = h('p', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
   const mark = h('div', { class: 'pw-mark', 'aria-hidden': 'true' }, h('span', { class: 'a' }), h('span', { class: 'b' }));
-  const title = h('p', { class: 'pw-title', text: 'Отправляем запрос на телефон…' });
+  const title = h('p', { class: 'pw-title', text: 'Отправляем запрос…' });
   const textEl = h('p', { class: 'pw-text', text });
   const bar = h('i');
   const time = h('p', { class: 'pw-time', 'aria-hidden': 'true' });
@@ -623,8 +623,8 @@ export function pushWait({ start, poll, text, doneText, onApproved, onError, ret
       const r = await start();
       const end = new Date(r.expires_at).getTime();
       const total = Math.max(1000, end - Date.now());
-      title.textContent = 'Ждём подтверждения на телефоне';
-      say('Запрос отправлен на телефон. Подтвердите вход в приложении MFA Gate.');
+      title.textContent = 'Ждём подтверждения';
+      say(`Запрос отправлен. ${text}`);
       const tick = () => {
         const left = Math.max(0, end - Date.now());
         bar.style.setProperty('--p', String(left / total));
@@ -647,8 +647,8 @@ export function pushWait({ start, poll, text, doneText, onApproved, onError, ret
           return;
         }
         if (s.status === 'consumed') return fail('Подтверждение уже использовано', 'Этот запрос подтвердили в другой вкладке или сессии. Отправьте новый.');
-        if (s.status === 'denied') return fail('Запрос отклонён на телефоне', 'Если вход пытались выполнить не вы — смените пароль и сообщите ответственному за безопасность.');
-        if (s.status !== 'pending' || Date.now() > end + 3000) return fail('Время ожидания вышло', 'Телефон не ответил. Проверьте, что на нём есть интернет, и отправьте запрос снова.');
+        if (s.status === 'denied') return fail('Запрос отклонён', 'Если вход пытались выполнить не вы — смените пароль и сообщите ответственному за безопасность.');
+        if (s.status !== 'pending' || Date.now() > end + 3000) return fail('Время ожидания вышло', 'Ответа не было. Проверьте, что на телефоне есть интернет, и отправьте запрос снова.');
       }
     } catch (err) {
       if (err.name === 'AbortError' || onError(err)) return;
