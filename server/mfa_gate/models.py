@@ -112,10 +112,11 @@ class OneTimeToken(Base):
     __tablename__ = "one_time_tokens"
     id: Mapped[uuid.UUID] = _id()
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    purpose: Mapped[str] = mapped_column(String(32))                           # enroll_device | emergency_admin | backup_code | reenroll | link_telegram | link_max
+    purpose: Mapped[str] = mapped_column(String(32))                           # enroll_device | emergency_admin | backup_code | reenroll | link_* | sso_code
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    data: Mapped[dict | None] = mapped_column(JSONB)                           # sso_code: запрос сайта
     created_by: Mapped[str] = mapped_column(String(255), default="system")
     created_at: Mapped[datetime] = _created()
 
@@ -129,6 +130,23 @@ class Resource(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = _created()
+
+
+class SsoApp(Base):
+    """Сайт с единым входом. Название, описание и выключатель — у ресурса: на него же ссылаются политики."""
+    __tablename__ = "sso_apps"
+    id: Mapped[uuid.UUID] = _id()
+    resource_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"), unique=True)
+    protocol: Mapped[str] = mapped_column(String(8))                           # oidc | saml
+    client_id: Mapped[str] = mapped_column(String(512), unique=True)           # SAML: Entity ID сайта
+    secret_hash: Mapped[str | None] = mapped_column(String(64))                # пусто — сайт без сервера, обязателен PKCE
+    redirect_uris: Mapped[list] = mapped_column(JSONB, default=list)           # SAML: адреса ACS
+    launch_url: Mapped[str] = mapped_column(String(1024), default="")          # куда ведёт плитка в личном кабинете
+    name_id: Mapped[str] = mapped_column(String(16), default="login")          # SAML: login | email
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+
+    resource: Mapped[Resource] = relationship(lazy="joined")
 
 
 class RadiusClient(Base):
@@ -249,6 +267,8 @@ class AdminSession(Base):
     kind: Mapped[str] = mapped_column(String(16), default="admin")             # admin | portal — у каждой свой cookie
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     mfa_passed: Mapped[bool] = mapped_column(Boolean, default=False)
+    method: Mapped[str | None] = mapped_column(String(16))                     # portal: чем подтверждён вход и когда
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     csrf: Mapped[str] = mapped_column(String(64))
     ip: Mapped[str | None] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -289,5 +309,5 @@ class Heartbeat(Base):
     info: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
-__all__ = ["Base", "User", "Group", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "RadiusClient", "ApiClient",
+__all__ = ["Base", "User", "Group", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "ApiClient",
            "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat"]

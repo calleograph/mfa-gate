@@ -4,6 +4,7 @@ import {
   h, icon, pageHead, panel, button, busy, statusBadge, statusIcon, chip, risk, cellMain, timeEl, empty, errorState, loadingRegion, actionMenu,
   toast, toastError, formDialog, confirmDialog, secretDialog, notice, modal, form, num, clear, fill } from '../ui.js';
 import { crudPage } from './crud.js';
+import { openCatalog, siteParams, ssoFields, ssoBody } from './catalog.js';
 import { RESOURCE_KIND, ENCRYPTION } from '../labels.js';
 
 const enabledBadge = (on) => (on ? statusBadge('ok', 'Включён') : statusBadge('neutral', 'Выключен'));
@@ -20,20 +21,23 @@ const CIDR_RE = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
 const cidrCheck = (v) => (CIDR_RE.test(v) ? null : `«${v}» — не IP-адрес и не сеть`);
 
 // ------------------------------------------------------------------ ресурсы
+const SSO = { oidc: 'OpenID Connect', saml: 'SAML 2.0' };
 export function resourcesPage(ctx) {
   return crudPage(ctx, {
     area: 'resources', endpoint: '/resources', title: 'Ресурсы',
-    desc: 'То, что защищает MFA Gate: VPN-шлюзы и приложения. На ресурсы ссылаются RADIUS-клиенты, API-клиенты и политики.',
+    desc: 'Всё, куда сотрудники входят через MFA Gate: сайты, VPN, серверы. Правила входа для каждого задают политики.',
     createLabel: 'Добавить ресурс', createTitle: 'Новый ресурс', createdText: 'Ресурс создан',
     name: (r) => r.name,
-    empty: { iconName: 'server', title: 'Ресурсов пока нет', text: 'Добавьте VPN или приложение — затем подключите к нему RADIUS-клиент и настройте политику.' },
+    empty: { iconName: 'server', title: 'Ресурсов пока нет', text: 'Выберите сайт, VPN или сервер — панель подскажет, что настроить на его стороне.' },
+    onCreate: openCatalog,
     columns: () => [
       { label: 'Ресурс', primary: true, render: (r) => cellMain(r.name, r.description) },
-      { label: 'Тип', render: (r) => RESOURCE_KIND[r.kind] || r.kind },
+      { label: 'Тип', render: (r) => (r.sso ? cellMain('Сайт', SSO[r.sso.protocol]) : RESOURCE_KIND[r.kind] || r.kind) },
       { label: 'Статус', render: (r) => switchBadge(r.enabled) },
       { label: 'Создан', opt: true, render: (r) => timeEl(r.created_at) },
     ],
-    fields: () => [
+    formSize: 'lg',
+    fields: (_, row) => (row?.sso ? ssoFields(row.sso.protocol) : [
       { name: 'name', label: 'Название', required: true, placeholder: 'VPN головного офиса' },
       { name: 'kind', type: 'choices', label: 'Тип', default: 'vpn', options: [
         { value: 'vpn', label: 'VPN', icon: 'router', hint: 'Шлюз проверяет вход по RADIUS.' },
@@ -43,13 +47,39 @@ export function resourcesPage(ctx) {
       ] },
       { name: 'description', label: 'Описание', type: 'textarea', rows: 2 },
       { name: 'enabled', type: 'switch', label: 'Ресурс включён', default: true, hint: 'Выключенный ресурс отклоняет все входы с причиной «Ресурс отключён».' },
-    ],
-    toBody: (v) => ({ name: v.name, kind: v.kind, description: v.description || '', enabled: v.enabled }),
-    deleteText: () => 'Связанные RADIUS-клиенты перестанут работать, а политики, привязанные к ресурсу, перестанут к нему применяться.',
+    ]),
+    toForm: (r) => ({ ...r.sso, ...r }),
+    toBody: (v, row) => (row?.sso ? ssoBody(v, row.sso.protocol) : { name: v.name, kind: v.kind, description: v.description || '', enabled: v.enabled }),
+    afterSave: (res) => { if (res.secret) siteParams(res, res.secret); },   // сайт снова стал «с секретом»
+    rowMenu: (r, { reload, writable }) => (r.sso ? [
+      { label: 'Настройки для сайта', icon: 'book-open-text', onSelect: () => siteParams(r) },
+      writable && r.sso.protocol === 'oidc' && !r.sso.public ? { label: 'Выпустить новый секрет', icon: 'refresh-cw', onSelect: async () => {
+        const res = await confirmDialog({ title: `Новый секрет для «${r.name}»?`, confirmLabel: 'Выпустить', danger: true, action: () => post(`/resources/${r.id}/sso-secret`),
+          text: 'Старый секрет перестанет действовать сразу. Вход на сайт не заработает, пока вы не впишете новый в его настройки.' });
+        if (res) { siteParams(res, res.secret); reload(); }
+      } } : null,
+    ].filter(Boolean) : []),
+    deleteText: (r) => r.sso ? 'Сотрудники больше не смогут войти на этот сайт через MFA Gate. Если другого входа на нём нет, сначала включите его.' : 'Связанные RADIUS-клиенты перестанут работать, а политики, привязанные к ресурсу, перестанут к нему применяться.',
   });
 }
 
 // ------------------------------------------------------------------ RADIUS
+// общие с каталогом ресурсов (views/catalog.js)
+export const radiusFields = ({ resources }, row) => [
+  { name: 'name', label: 'Название', required: true, placeholder: 'Шлюз VPN в офисе', half: true },
+  { name: 'resource_id', type: 'select', label: 'Ресурс', half: true, options: resourceOptions(resources, 'Создать автоматически'), hint: 'Для политик по ресурсу. Не выбран — ресурс VPN с названием клиента создастся сам.' },
+  { name: 'address', label: 'Адрес шлюза', required: true, mono: true, half: true, placeholder: '192.0.2.10', hint: 'IP-адрес или сеть, например 198.51.100.0/28. Один адрес — один клиент.' },
+  { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе.' },
+  { name: 'first_factor', type: 'choices', label: 'Кто проверяет доменный пароль', default: 'mfa_gate', options: [
+    { value: 'mfa_gate', label: 'MFA Gate', icon: 'shield-check', hint: 'Шлюз передаёт логин и пароль (PAP), MFA Gate проверяет их в каталоге и запрашивает второй фактор.' },
+    { value: 'gateway', label: 'Сам шлюз', icon: 'router', risk: true, hint: 'Шлюз уже проверил пароль и присылает только логин или логин и OTP-код. MFA Gate доверяет этому только для этого клиента.' },
+  ] },
+  { name: 'secret', label: row ? 'Новый общий секрет' : 'Общий секрет', type: 'password', autocomplete: 'new-password', mono: true, trim: false,
+    hint: row ? 'Оставьте пустым, чтобы не менять. Или используйте «Сменить секрет» в меню — MFA Gate сгенерирует новый.' : 'Оставьте пустым — MFA Gate сгенерирует надёжный секрет и покажет его один раз. Свой — от 16 символов.' },
+  { name: 'enabled', type: 'switch', label: 'Клиент включён', default: true },
+];
+export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, secret: v.secret || null, enabled: v.enabled });
+
 export function radiusPage(ctx) {
   const showSecret = (c, secret) => secretDialog({
     title: `Секрет RADIUS-клиента «${c.name}»`,
@@ -70,20 +100,8 @@ export function radiusPage(ctx) {
       { label: 'Статус', render: (c) => switchBadge(c.enabled) },
       { label: 'Последний запрос', opt: true, render: (c) => timeEl(c.last_seen_at) },
     ],
-    fields: ({ resources }, row) => [
-      { name: 'name', label: 'Название', required: true, placeholder: 'Шлюз VPN в офисе', half: true },
-      { name: 'resource_id', type: 'select', label: 'Ресурс', half: true, options: resourceOptions(resources, 'Создать автоматически'), hint: 'Для политик по ресурсу. Не выбран — ресурс VPN с названием клиента создастся сам.' },
-      { name: 'address', label: 'Адрес шлюза', required: true, mono: true, half: true, placeholder: '192.0.2.10', hint: 'IP-адрес или сеть, например 198.51.100.0/28. Один адрес — один клиент.' },
-      { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе.' },
-      { name: 'first_factor', type: 'choices', label: 'Кто проверяет доменный пароль', default: 'mfa_gate', options: [
-        { value: 'mfa_gate', label: 'MFA Gate', icon: 'shield-check', hint: 'Шлюз передаёт логин и пароль (PAP), MFA Gate проверяет их в каталоге и запрашивает второй фактор.' },
-        { value: 'gateway', label: 'Сам шлюз', icon: 'router', risk: true, hint: 'Шлюз уже проверил пароль и присылает только логин или логин и OTP-код. MFA Gate доверяет этому только для этого клиента.' },
-      ] },
-      { name: 'secret', label: row ? 'Новый общий секрет' : 'Общий секрет', type: 'password', autocomplete: 'new-password', mono: true, trim: false,
-        hint: row ? 'Оставьте пустым, чтобы не менять. Или используйте «Сменить секрет» в меню — MFA Gate сгенерирует новый.' : 'Оставьте пустым — MFA Gate сгенерирует надёжный секрет и покажет его один раз. Свой — от 16 символов.' },
-      { name: 'enabled', type: 'switch', label: 'Клиент включён', default: true },
-    ].filter(Boolean),
-    toBody: (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, secret: v.secret || null, enabled: v.enabled }),
+    fields: radiusFields,
+    toBody: radiusBody,
     afterSave: (res) => { if (res.secret) showSecret(res, res.secret); },
     rowMenu: (c, { reload, writable }) => (writable ? [{ label: 'Сменить секрет', icon: 'refresh-cw', onSelect: async () => {
       const secret = randomSecret();

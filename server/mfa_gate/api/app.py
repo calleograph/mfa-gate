@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from ..config import settings
 from ..db import sessionmaker
 from ..services import events
-from . import auth, device, manage, portal
+from . import auth, device, manage, portal, sso
 
 log = logging.getLogger("mfa_gate.api")
 
@@ -90,6 +90,7 @@ def create_app() -> FastAPI:
     app.include_router(manage.router)
     app.include_router(device.router)
     app.include_router(portal.router)
+    app.include_router(sso.router)
 
     static = Path(cfg.static_dir)
     if static.is_dir():

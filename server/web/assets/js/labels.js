@@ -8,7 +8,7 @@ export const REQUEST_STATUS = {
   expired: ['warning', 'Истекло время'],
   consumed: ['ok', 'Подтверждён'],
 };
-export const CHANNEL = { radius: 'RADIUS', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет' };
+export const CHANNEL = { radius: 'RADIUS', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет', sso: 'Сайт' };
 export const MESSENGER = { telegram: 'Telegram', max: 'MAX' };
 export const MESSENGER_ICON = { telegram: 'send', max: 'message-circle' };
 export const METHOD = { push: 'Push', ...MESSENGER, totp: 'TOTP-код', choice: 'Выбирает сотрудник', policy: 'Политика', emergency: 'Аварийный код', backup_code: 'Резервный код' };
@@ -78,7 +78,7 @@ export const AUDIT_EVENT = {
   'totp.enrolled': 'Подключён TOTP',
   'totp.revoked': 'Удалён TOTP',
   'group.created': 'Создана группа', 'group.updated': 'Изменена группа', 'group.deleted': 'Удалена группа',
-  'resource.created': 'Создан ресурс', 'resource.updated': 'Изменён ресурс', 'resource.deleted': 'Удалён ресурс',
+  'resource.created': 'Создан ресурс', 'resource.updated': 'Изменён ресурс', 'resource.deleted': 'Удалён ресурс', 'resource.sso_secret': 'Выпущен новый секрет сайта', 'sso.login': 'Вход на сайт',
   'radius_client.created': 'Добавлен RADIUS-клиент', 'radius_client.updated': 'Изменён RADIUS-клиент', 'radius_client.deleted': 'Удалён RADIUS-клиент',
   'api_client.created': 'Создан API-клиент', 'api_client.updated': 'Изменён API-клиент', 'api_client.rotated': 'Сменён секрет API-клиента', 'api_client.deleted': 'Удалён API-клиент',
   'policy.created': 'Создана политика', 'policy.updated': 'Изменена политика', 'policy.deleted': 'Удалена политика',

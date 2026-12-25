@@ -11,19 +11,18 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import Select, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session, sessionmaker
 from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, MessengerLink, OneTimeToken, Policy,
-                      RadiusClient, Resource,
-                      TotpFactor, User)
+                      RadiusClient, Resource, SsoApp, TotpFactor, User)
 from ..radius.packet import parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
-from ..services import authflow, events, messenger, vpn
+from ..services import authflow, events, messenger, sso, vpn
 from ..services.audit import audit
 from ..services.policy import norm_name
 from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
@@ -442,43 +441,109 @@ async def delete_group(group_id: uuid.UUID, p: Principal = Depends(need("groups:
 
 
 # ---------------------------------------------------------------------------------------------------- ресурсы
+class SsoSettings(BaseModel):
+    """Единый вход на сайт. Протокол после создания не меняется."""
+    protocol: Literal["oidc", "saml"]
+    client_id: str = Field("", max_length=512, description="SAML: Entity ID сайта. OpenID Connect: выдаёт MFA Gate, поле не учитывается")
+    redirect_uris: list[str] = Field(min_length=1, max_length=20, description="Адреса возврата (redirect URI или ACS), сверяются буква в букву")
+    public: bool = Field(False, description="OpenID Connect: сайт без серверной части, вместо секрета — PKCE")
+    launch_url: str = Field("", max_length=1024, description="Адрес, который открывает плитка в личном кабинете")
+    name_id: Literal["login", "email"] = "login"
+
+    @field_validator("redirect_uris", "launch_url")
+    @classmethod
+    def _urls(cls, v):
+        for url in [v] if isinstance(v, str) else v:
+            if (url or not isinstance(v, str)) and (len(url) > 1024 or not sso.http_url(url)):
+                raise ValueError(f"«{url[:100]}» — не адрес вида https://portal.example.org/path")
+        return v
+
+    @model_validator(mode="after")
+    def _entity(self):
+        self.client_id = self.client_id.strip()
+        if self.protocol == "saml" and not self.client_id:
+            raise ValueError("Укажите Entity ID сайта")
+        return self
+
+
 class ResourceIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     kind: Literal["vpn", "server", "app", "other"] = "vpn"
     description: str = Field("", max_length=2000)
     enabled: bool = True
+    sso: SsoSettings | None = Field(None, description="Единый вход. При изменении: не указан — настройки прежние")
 
 
-def resource_out(r: Resource) -> dict:
-    return {"id": str(r.id), "name": r.name, "kind": r.kind, "description": r.description, "enabled": r.enabled, "created_at": _dt(r.created_at)}
+def resource_out(r: Resource, app: SsoApp | None = None) -> dict:
+    return {"id": str(r.id), "name": r.name, "kind": r.kind, "description": r.description, "enabled": r.enabled, "created_at": _dt(r.created_at),
+            "sso": {"protocol": app.protocol, "client_id": app.client_id, "redirect_uris": app.redirect_uris, "launch_url": app.launch_url,
+                    "public": app.secret_hash is None, "name_id": app.name_id, "last_used_at": _dt(app.last_used_at)} if app else None}
+
+
+async def _save_sso(session: AsyncSession, res: Resource, body: SsoSettings) -> tuple[SsoApp, str | None]:
+    """Настройки сайта; второе значение — новый секрет, который показывается один раз."""
+    app = await session.scalar(select(SsoApp).where(SsoApp.resource_id == res.id))
+    if app and app.protocol != body.protocol:
+        raise HTTPException(409, {"code": "protocol", "message": "Протокол изменить нельзя: добавьте сайт заново"})
+    if body.protocol == "saml" and await session.scalar(select(SsoApp.id).where(SsoApp.client_id == body.client_id, SsoApp.resource_id != res.id)):
+        raise HTTPException(409, {"code": "exists", "message": "Сайт с таким Entity ID уже подключён"})
+    if app is None:
+        app = SsoApp(resource_id=res.id, protocol=body.protocol, client_id=new_token(16))
+        session.add(app)
+    secret = None
+    if body.protocol == "saml":
+        app.client_id = body.client_id
+    elif body.public:
+        app.secret_hash = None
+    elif app.secret_hash is None:
+        secret = new_token()
+        app.secret_hash = sha256_hex(secret)
+    app.redirect_uris, app.launch_url, app.name_id = body.redirect_uris, body.launch_url, body.name_id
+    return app, secret
 
 
 @router.get("/resources", tags=["resources"])
 async def list_resources(_: Principal = Depends(need("resources:read")), session: AsyncSession = Depends(get_session)):
     rows = (await session.scalars(select(Resource).order_by(Resource.name))).all()
-    return {"items": [resource_out(r) for r in rows], "total": len(rows)}
+    apps = {a.resource_id: a for a in (await session.scalars(select(SsoApp))).all()}
+    return {"items": [resource_out(r, apps.get(r.id)) for r in rows], "total": len(rows)}
 
 
 @router.post("/resources", tags=["resources"], status_code=201)
 async def create_resource(body: ResourceIn, p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
     if await session.scalar(select(Resource.id).where(Resource.name == body.name)):
         raise HTTPException(409, {"code": "exists", "message": "Ресурс с таким именем уже есть"})
-    res = Resource(**body.model_dump())
+    res = Resource(**body.model_dump(exclude={"sso"}))
     session.add(res)
-    audit(session, "resource.created", actor=p.name, target=body.name, ip=p.ip)
+    await session.flush()
+    app, secret = await _save_sso(session, res, body.sso) if body.sso else (None, None)
+    audit(session, "resource.created", actor=p.name, target=body.name, ip=p.ip, **({"sso": app.protocol} if app else {}))
     await session.commit()
-    return resource_out(res)
+    return resource_out(res, app) | ({"secret": secret} if secret else {})
 
 
 @router.put("/resources/{resource_id}", tags=["resources"])
 async def update_resource(resource_id: uuid.UUID, body: ResourceIn, p: Principal = Depends(need("resources:write")),
                           session: AsyncSession = Depends(get_session)):
     res = _404(await session.get(Resource, resource_id))
-    for k, v in body.model_dump().items():
+    for k, v in body.model_dump(exclude={"sso"}).items():
         setattr(res, k, v)
+    app, secret = (await _save_sso(session, res, body.sso) if body.sso
+                   else (await session.scalar(select(SsoApp).where(SsoApp.resource_id == res.id)), None))
     audit(session, "resource.updated", actor=p.name, target=res.name, ip=p.ip)
     await session.commit()
-    return resource_out(res)
+    return resource_out(res, app) | ({"secret": secret} if secret else {})
+
+
+@router.post("/resources/{resource_id}/sso-secret", tags=["resources"])
+async def rotate_sso_secret(resource_id: uuid.UUID, p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
+    """Новый секрет OpenID Connect; прежний перестаёт действовать сразу."""
+    app = _404(await session.scalar(select(SsoApp).where(SsoApp.resource_id == resource_id, SsoApp.secret_hash.is_not(None))))
+    secret = new_token()
+    app.secret_hash = sha256_hex(secret)
+    audit(session, "resource.sso_secret", actor=p.name, target=app.resource.name, ip=p.ip, severity="warning")
+    await session.commit()
+    return resource_out(app.resource, app) | {"secret": secret}
 
 
 @router.delete("/resources/{resource_id}", tags=["resources"], status_code=204)

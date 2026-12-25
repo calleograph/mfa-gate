@@ -28,8 +28,12 @@ onSessionLost(() => authScreen('Сессия истекла — войдите �
 function apply(state) {
   me = state;
   setCsrf(state.csrf);
-  if (state.stage === 'ready') cabinet(); else authScreen(null, state);
+  if (state.stage === 'ready' && !siteRequest()) cabinet(); else authScreen(null, state);
 }
+
+// Вход на сайт: сервер прислал сюда браузер с запросом сайта в адресе (#/sso/…), app:<id> — плитка в самом кабинете
+const siteRequest = () => location.hash.match(/^#\/sso\/(.+)$/)?.[1];
+const SITE_ERRORS = { unknown_app: 'Этот сайт не подключён к MFA Gate или отключён администратором.', redirect_uri: 'Адрес возврата сайта не совпадает с тем, что записан в MFA Gate. Сообщите администратору.' };
 
 const factorCount = (f) => (f ? f.totp.length + f.devices.length + f.messengers.length : 0);
 // способы, где человек нажимает кнопку, а не вводит код
@@ -66,7 +70,7 @@ function authScreen(message, state) {
   function next(st) {
     me = st;
     setCsrf(st.csrf);
-    if (st.stage === 'ready') { stop(); setStep(3); cabinet(); return; }
+    if (st.stage === 'ready') { stop(); setStep(3); if (siteRequest()) enterSite(st); else cabinet(); return; }
     setStep(2);
     if (st.stage === 'mfa') mfaStep(st);
     else if (st.stage === 'enroll') enrollStep(st);
@@ -106,8 +110,30 @@ function authScreen(message, state) {
         }
       });
     });
-    fill(stage, ...head('Личный кабинет', 'Войдите доменной учётной записью, чтобы настроить второй фактор для VPN и корпоративных сервисов.'), frm);
+    fill(stage, ...head(site ? `Вход на «${site}»` : 'Личный кабинет', site ? 'Войдите доменной учётной записью — затем откроется сайт.'
+      : 'Войдите доменной учётной записью, чтобы настроить второй фактор для VPN и корпоративных сервисов.'), frm);
     login.focus();
+  }
+
+  // Второй фактор пройден — спрашиваем сервер, пускает ли на сайт политика; он же может попросить подтвердить вход ещё раз
+  async function enterSite(st) {
+    document.title = 'Вход на сайт — MFA Gate';
+    fill(stage, ...head(site ? `Вход на «${site}»` : 'Вход на сайт'), h('p', { class: 'pw-text', role: 'status', text: 'Открываем сайт…' }));
+    const ref = siteRequest();
+    try {
+      const r = await post('/portal/sso', ref.startsWith('app:') ? { app_id: ref.slice(4) } : { request: ref });
+      if (r.step_up) { setStep(2); mfaStep({ ...st, login_methods: r.step_up, lead: `Для «${r.name}» нужно подтвердить вход ещё раз.` }); return; }
+      if (r.redirect) { location.replace(r.redirect); return; }
+      const f = h('form', { method: 'post', action: r.post.url, hidden: true }, Object.entries(r.post.fields).map(([name, value]) => h('input', { type: 'hidden', name, value })));
+      document.body.append(f);
+      f.submit();
+    } catch (err) { if (!handled(err)) siteError(err.message, true); }
+  }
+
+  function siteError(message, signedIn) {
+    stop();
+    fill(stage, ...head('Не удалось войти на сайт'), h('div', { class: 'auth-panel' }, notice('error', message),
+      button(signedIn ? 'Открыть личный кабинет' : 'Перейти в личный кабинет', { kind: 'secondary', iconName: 'house', onClick: () => { history.replaceState(null, '', '/'); location.reload(); } })));
   }
 
   function mfaStep(st, prefer) {
@@ -123,7 +149,7 @@ function authScreen(message, state) {
 
   function chooseStep(st, asks) {
     stop();
-    fill(stage, ...head('Подтвердите вход', 'Пароль принят. Выберите, как подтвердить, что это вы.'), h('div', { class: 'auth-panel' }, h('div', { class: 'methods' },
+    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль принят. Выберите, как подтвердить, что это вы.'), h('div', { class: 'auth-panel' }, h('div', { class: 'methods' },
       asks.map((m) => opt(ASK[m].icon, ASK[m].label, m === 'push' ? 'Уведомление приложения MFA Gate' : 'Сообщение бота с кнопками', null, () => askStep(st, m))),
       hasCode(st) ? opt('key', 'Ввести код', st.login_methods.includes('totp') ? 'Шесть цифр из приложения или резервный код' : 'Резервный код', null, () => codeStep(st)) : null)));
     stage.querySelector('button').focus();
@@ -156,7 +182,7 @@ function authScreen(message, state) {
         }
       });
     });
-    fill(stage, ...head('Подтвердите вход', 'Пароль принят. Остался второй фактор.'), frm);
+    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль принят. Остался второй фактор.'), frm);
     code.focus();
   }
 
@@ -165,15 +191,15 @@ function authScreen(message, state) {
     const w = pushWait({
       start: () => api('/portal/mfa/push', { method: 'POST', body: {}, query: { method } }),
       poll: (id, signal) => api(`/portal/mfa/push/${encodeURIComponent(id)}`, { query: { wait: 25 }, signal }),
-      text: ASK[method].text,
-      doneText: 'Открываем личный кабинет…',
+      text: site ? ASK[method].text.replace('вход в личный кабинет', 'вход') : ASK[method].text,
+      doneText: site ? 'Открываем сайт…' : 'Открываем личный кабинет…',
       onApproved: next,
       retry: () => askStep(st, method),
       onError: handled,
       alt: others(st, method),
     });
     stop = w.stop;
-    fill(stage, ...head('Подтвердите вход', 'Пароль принят. Остался второй фактор.'), w.el);
+    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль принят. Остался второй фактор.'), w.el);
   }
 
   function enrollStep(st) {
@@ -247,7 +273,12 @@ function authScreen(message, state) {
       button('Выйти', { kind: 'secondary', iconName: 'log-out', onClick: logout })));
   }
 
-  if (state) next(state); else passwordStep(message);
+  let site = '';
+  const ref = siteRequest();
+  if (ref?.startsWith('error:')) { siteError(SITE_ERRORS[ref.slice(6)] || 'Сайт прислал запрос, который не удалось разобрать.'); return; }
+  const start = () => { if (state) next(state); else passwordStep(message); };
+  if (!ref || ref.startsWith('app:')) { start(); return; }
+  get('/portal/sso', { request: ref }).then((r) => { site = r.name; start(); }).catch((err) => siteError(err.message));
 }
 
 // QR + секрет + поле кода: общий для первичной настройки и для добавления в кабинете
@@ -406,6 +437,15 @@ function render(content) {
       button(codesLeft ? 'Создать новые' : 'Создать коды', { kind: codesLeft ? 'secondary' : 'primary', iconName: 'list-checks', onClick: () => newBackupCodes(refresh, codesLeft) })),
   });
 
+  const sites = h('div', { hidden: true });   // появится, если сотруднику есть что открыть
+  get('/portal/apps').then(({ items }) => {
+    if (!items.length) return;
+    sites.hidden = false;
+    fill(sites, panel({ title: 'Сайты', count: items.length, body: h('div', { class: 'panel-body choices' }, items.map((a) => h('a',
+      { class: 'choice method', href: a.url || `#/sso/app:${a.id}`, ...(a.url ? { target: '_blank', rel: 'noopener' } : { on: { click: () => setTimeout(() => apply(me)) } }) },
+      h('span', { class: 'c-title' }, icon(a.url ? 'external-link' : 'log-in'), a.name), a.description ? h('span', { class: 'c-text', text: a.description }) : null))) }));
+  }).catch(() => {});   // без плиток кабинет полностью работает
+
   const vpnBody = h('div');
   const vpnPanel = me.vpn ? panel({ title: 'Подключение к VPN', body: vpnBody }) : null;
   if (vpnPanel) appInfo.then((d) => fill(vpnBody, vpnBlock(d)));
@@ -426,7 +466,7 @@ function render(content) {
       cell(total, plural(total, ['способ входа', 'способа входа', 'способов входа']), total > 1 ? 'есть запасной способ' : total ? 'добавьте запасной способ' : 'вход в VPN невозможен', total < 2),
       cell(f.devices.length, plural(f.devices.length, ['телефон', 'телефона', 'телефонов']), f.devices.length ? 'подтверждение одним касанием' : 'push не подключён'),
       cell(codesLeft, 'резервных кодов', codesLeft ? 'на случай потери телефона' : 'не созданы', !codesLeft))),
-    h('div', { class: 'c-8 stack' }, factorsPanel, vpnPanel, panel({ title: 'История входов', body: historyBody })),
+    h('div', { class: 'c-8 stack' }, sites, factorsPanel, vpnPanel, panel({ title: 'История входов', body: historyBody })),
     h('div', { class: 'c-4 stack' }, backupPanel, appPanel, panel({ title: 'Сеансы личного кабинета', body: sessionsBody }), help)));
   appInfo.then((d) => (d ? fill(appBody, appBlock(d)) : appPanel.remove()));
 

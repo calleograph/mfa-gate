@@ -352,7 +352,8 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
 .form > * { grid-column: span 12; }
 .form > .half { grid-column: span 6; }
 @media (max-width: 767px) { .form > .half { grid-column: span 12; } }
-.form-section { grid-column: span 12; padding-top: var(--s2); border-top: 1px solid var(--line); }
+.form > .form-section { grid-column: span 12; }
+.form-section { padding-top: var(--s2); border-top: 1px solid var(--line); }
 .form-section:first-child { border-top: 0; padding-top: 0; }
 .form-section h3 { margin-bottom: var(--s1); }
 .form-section p { font-size: var(--f14); color: var(--muted); }
@@ -765,6 +766,10 @@ time { white-space: nowrap; }
 .panel-head > .page-actions { align-items: center; }
 .auth-panel .qr { justify-self: center; }
 details > summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; }
+details > summary { gap: var(--s2); color: var(--accent-ink); font-weight: 600; font-size: var(--f14); list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: ''; flex: none; width: 7px; height: 7px; margin: 0 var(--s1); border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .15s; }
+details[open] > summary::before { transform: rotate(45deg); }
 details[open] > summary { margin-bottom: var(--s2); }
 .cell-main .fix { font-size: var(--f14); color: var(--muted); line-height: 1.5; }
 .cell-main > .risk-line { justify-self: start; }
@@ -811,8 +816,9 @@ details[open] > summary { margin-bottom: var(--s2); }
 .ledger[data-n="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stack-s { display: grid; gap: var(--s3); align-content: start; }
 .methods { display: grid; gap: var(--s3); }
-button.choice { width: 100%; font: inherit; color: var(--text); text-align: left; }
-button.choice:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+button.choice { width: 100%; font: inherit; text-align: left; }
+button.choice, a.choice { color: var(--text); text-decoration: none; }
+button.choice:focus-visible, a.choice:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .choice.method { min-height: 72px; }
 .choice.method .c-title { flex-wrap: wrap; }
 .choice.method .chip { flex: none; max-width: none; }

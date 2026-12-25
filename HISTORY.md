@@ -195,3 +195,17 @@
 - Основные файлы: `agents/**`, `server/mfa_gate/services/messenger.py`, `server/mfa_gate/api/{auth,portal,manage,device}.py`, `server/web/assets/js/views/{servers,messengers}.js`, `server/web/assets/js/portal.js`, `desktop/app/window.js`, `.github/workflows/{agents,release}.yml`, `docs/adr/0019-*.md`, `docs/adr/0020-*.md`, `wiki/**`.
 - Результат: ruff, юнит 73, сквозные 43; вход по SSH в CI; Windows 11 по RDP вручную: код, телефон, отказ, неверные код и пароль, разблокировка, `remove`; панель на ширинах 320, 768, 1280, 1920 без горизонтальной прокрутки.
 - Незавершено: настоящие боты Telegram и MAX, Windows Server и доменные записи на сервере не проверены; OpenID Connect и SAML — следующий этап.
+
+## 2026-12-25 — выпуск 0.6.0
+- Сделано: PR #2 слит, тег v0.6.0. Предупреждение сканера секретов в PR ложное: сработало на название режима проверки пароля в тестах.
+- Основные файлы: `CHANGELOG.md`, `VERSION`.
+- Результат: проверки PR зелёные; дубль сборки macOS отменён GitHub из-за нехватки машин.
+
+## 2026-12-25 — 0.7.0: единый вход на сайты и каталог ресурсов
+- Сделано:
+  - поставщик входа OpenID Connect (код, PKCE) и SAML 2.0 через личный кабинет, политика и повторное подтверждение для каждого сайта; решение — ADR 0021;
+  - каталог «Что защищаем?» в «Добавить ресурс», окно «Настройки для сайта», плитки сайтов в кабинете;
+  - вики: «Единый вход на сайты» с пятью снимками.
+- Основные файлы: `server/mfa_gate/{api,services}/sso.py`, `server/mfa_gate/api/{portal,manage}.py`, `server/migrations/versions/0008_sso.py`, `server/web/assets/js/portal.js`, `server/web/assets/js/views/catalog.js`, `server/tests/{test_sso,test_stack}.py`.
+- Результат: ruff, юнит 88, сквозные сценарии единого входа; вход проверен на oauth2-proxy и Apache mod_auth_mellon; панель и кабинет — 390 и 1280, светлая и тёмная темы.
+- Незавершено: единый выход, замена ключа подписи; другие готовые продукты не проверялись.

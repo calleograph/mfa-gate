@@ -5,7 +5,7 @@ import { h, pageHead, table, button, notice, empty, cellMain, timeEl, loadingReg
 const OS = [{ value: 'linux', label: 'Linux (SSH)', icon: 'terminal' }, { value: 'windows', label: 'Windows (RDP)', icon: 'monitor' }];
 
 // key — «key_id:секрет»; без него ключ уже показан и в команде остаётся место для него
-export async function installGuide(name, key) {
+export async function installGuide(name, key, os = 'linux') {
   let info;
   try { info = await get('/portal/app'); } catch (err) { return toastError(err); }
   const url = `${location.origin}`;
@@ -27,29 +27,30 @@ export async function installGuide(name, key) {
   };
   const list = h('ol', { class: 'steps' });
   const show = (os) => fill(list, ...guides[os]());
-  show('linux');
+  show(os);
   const done = button('Готово', { kind: 'primary' });
   const m = modal({ title: `Установка на «${name}»`, size: 'lg', dismissible: !key, body: h('div', { class: 'stack-s' },
     key ? notice('warning', 'В команде — ключ этого сервера. Он показывается один раз: выполните команду сейчас или сохраните её в надёжном месте.') : notice('info', 'Вместо слова КЛЮЧ подставьте ключ, выданный при подключении. Потерян — выпустите новый в меню сервера.'),
     location.protocol === 'https:' ? null : notice('warning', 'Панель открыта без HTTPS: ключ и коды пойдут по сети открытым текстом. Подходит только для проверки.'),
-    segmented(OS, 'linux', show, 'Система сервера'), list), actions: [done] });
+    segmented(OS, os, show, 'Система сервера'), list), actions: [done] });
   done.addEventListener('click', () => m.close());
 }
+
+export const connectServer = (reload, os) => formDialog({
+  title: 'Подключить сервер', submitLabel: 'Далее',
+  fields: [{ name: 'name', label: 'Название', required: true, placeholder: 'Файловый сервер', hint: 'Его увидит сотрудник в запросе на вход. По этому же названию сервер выбирают в политиках.' }],
+  async onSubmit(v) {
+    const res = await post('/resources', { name: v.name, kind: 'server', description: '', enabled: true });
+    const key = await post('/api-clients', { name: v.name, scopes: ['auth:write'], resource_id: res.id, allowed_cidrs: [], enabled: true });
+    installGuide(v.name, `${key.key_id}:${key.secret}`, os);
+    reload();
+  },
+});
 
 export async function serversPage(ctx) {
   const { main, can, signal, reload } = ctx;
   const writable = can('resources:write') && can('apiclients:write');
-  const connect = () => formDialog({
-    title: 'Подключить сервер', submitLabel: 'Далее',
-    fields: [{ name: 'name', label: 'Название', required: true, placeholder: 'Файловый сервер', hint: 'Его увидит сотрудник в запросе на вход. По этому же названию сервер выбирают в политиках.' }],
-    async onSubmit(v) {
-      const res = await post('/resources', { name: v.name, kind: 'server', description: '', enabled: true });
-      const key = await post('/api-clients', { name: v.name, scopes: ['auth:write'], resource_id: res.id, allowed_cidrs: [], enabled: true });
-      installGuide(v.name, `${key.key_id}:${key.secret}`);
-      load();
-    },
-  });
-  const add = () => (writable ? button('Подключить сервер', { kind: 'primary', iconName: 'plus', onClick: connect }) : null);
+  const add = () => (writable ? button('Подключить сервер', { kind: 'primary', iconName: 'plus', onClick: () => connectServer(load) }) : null);
   const results = h('section', { class: 'panel' }, loadingRegion(4));
   main.append(pageHead({ title: 'Серверы', desc: 'Второй фактор при входе на Linux по SSH и на Windows по удалённому рабочему столу. Пароль, доменный или местный, по-прежнему проверяет сам сервер.', actions: [add()] }), results);
 

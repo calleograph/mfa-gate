@@ -3,7 +3,7 @@
  "info": {
   "title": "MFA Gate API",
   "description": "REST API MFA Gate. Интеграции: Basic-аутентификация `key_id:secret` API-клиента, права — scopes. Панель управления использует те же методы с сессией администратора.",
-  "version": "0.6.0"
+  "version": "0.7.0"
  },
  "paths": {
   "/health/live": {
@@ -1466,6 +1466,48 @@
     "responses": {
      "204": {
       "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/resources/{resource_id}/sso-secret": {
+   "post": {
+    "tags": [
+     "resources"
+    ],
+    "summary": "Rotate Sso Secret",
+    "description": "Новый секрет OpenID Connect; прежний перестаёт действовать сразу.",
+    "operationId": "rotate_sso_secret_api_v1_resources__resource_id__sso_secret_post",
+    "parameters": [
+     {
+      "name": "resource_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Resource Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
      },
      "422": {
       "description": "Validation Error",
@@ -3221,6 +3263,106 @@
     }
    }
   },
+  "/api/v1/portal/sso": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Sso Info",
+    "description": "Название сайта для экрана входа. Без входа: запрос зашифрован сервером, перебрать сайты нельзя.",
+    "operationId": "sso_info_api_v1_portal_sso_get",
+    "parameters": [
+     {
+      "name": "request",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "maxLength": 30000,
+       "title": "Request"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Sso Enter",
+    "description": "Решение о входе на сайт: политика сайта, при необходимости повторное подтверждение, затем ответ для браузера.",
+    "operationId": "sso_enter_api_v1_portal_sso_post",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SsoIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/apps": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "My Apps",
+    "description": "Сайты, которые сотруднику разрешены и открываются из кабинета.",
+    "operationId": "my_apps_api_v1_portal_apps_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/portal/totp": {
    "post": {
     "tags": [
@@ -4350,6 +4492,17 @@
       "type": "boolean",
       "title": "Enabled",
       "default": true
+     },
+     "sso": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/SsoSettings"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Единый вход. При изменении: не указан — настройки прежние"
      }
     },
     "type": "object",
@@ -4357,6 +4510,96 @@
      "name"
     ],
     "title": "ResourceIn"
+   },
+   "SsoIn": {
+    "properties": {
+     "request": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 30000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Request",
+      "description": "Запрос сайта из адреса страницы"
+     },
+     "app_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "App Id",
+      "description": "Ресурс: вход из кабинета, без запроса сайта (только SAML)"
+     }
+    },
+    "type": "object",
+    "title": "SsoIn"
+   },
+   "SsoSettings": {
+    "properties": {
+     "protocol": {
+      "type": "string",
+      "enum": [
+       "oidc",
+       "saml"
+      ],
+      "title": "Protocol"
+     },
+     "client_id": {
+      "type": "string",
+      "maxLength": 512,
+      "title": "Client Id",
+      "description": "SAML: Entity ID сайта. OpenID Connect: выдаёт MFA Gate, поле не учитывается",
+      "default": ""
+     },
+     "redirect_uris": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 20,
+      "minItems": 1,
+      "title": "Redirect Uris",
+      "description": "Адреса возврата (redirect URI или ACS), сверяются буква в букву"
+     },
+     "public": {
+      "type": "boolean",
+      "title": "Public",
+      "description": "OpenID Connect: сайт без серверной части, вместо секрета — PKCE",
+      "default": false
+     },
+     "launch_url": {
+      "type": "string",
+      "maxLength": 1024,
+      "title": "Launch Url",
+      "description": "Адрес, который открывает плитка в личном кабинете",
+      "default": ""
+     },
+     "name_id": {
+      "type": "string",
+      "enum": [
+       "login",
+       "email"
+      ],
+      "title": "Name Id",
+      "default": "login"
+     }
+    },
+    "type": "object",
+    "required": [
+     "protocol",
+     "redirect_uris"
+    ],
+    "title": "SsoSettings",
+    "description": "Единый вход на сайт. Протокол после создания не меняется."
    },
    "TotpConfirm": {
     "properties": {

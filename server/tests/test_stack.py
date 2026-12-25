@@ -9,11 +9,14 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import os
 import secrets
 import socket
 import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +25,9 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from lxml import etree
+from signxml import XMLVerifier
 
 from fake_bots import TOKENS, FakeBots
 from mfa_gate.radius import packet as rp
@@ -933,3 +938,142 @@ def test_audit_search_and_export(ctx):
     lines = ctx.api.get("/api/v1/audit/export.csv", params={"event": "user."}).text.splitlines()
     assert lines[0].startswith("at,event") and len(lines) == total + 1
     assert len(ctx.api.get("/api/v1/audit/export.csv", params={"event": "нет-такого"}).text.splitlines()) == 1
+
+
+# ------------------------------------------------------------------------------------------------ единый вход на сайты
+def _site(ctx, name: str, **sso) -> dict:
+    return ctx.ok(ctx.api.post("/api/v1/resources", json={"name": f"{name} {RUN}", "kind": "app", "sso": sso}), 201)
+
+
+def _signed_in(ctx, name: str) -> tuple[Portal, str]:
+    """Сотрудник, вошедший в кабинет по коду. Возвращает и секрет TOTP."""
+    ctx.user(name, email=f"{name}@example.org")
+    p = Portal()
+    p.login(f"{name}-{RUN}")
+    setup = ctx.ok(p.post("/totp"))
+    ctx.ok(p.post(f"/totp/{setup['factor_id']}/confirm", {"code": totp.code_at(setup["secret"])}))
+    return p, setup["secret"]
+
+
+def _go(path: str, method: str = "GET", **kw) -> str:
+    """Переход браузера с чужого сайта: cookie кабинета не приходит (SameSite=Strict). Возвращает, куда отправили."""
+    r = httpx.request(method, URL + path, follow_redirects=False, **kw)
+    assert r.status_code == 303, r.text
+    return r.headers["location"]
+
+
+def test_sso_oidc_code_flow(ctx):
+    back = "https://site.example.org/callback?tenant=1"
+    site = _site(ctx, "Портал", protocol="oidc", redirect_uris=[back], launch_url="https://site.example.org/")
+    assert ctx.ok(ctx.api.get("/api/v1/resources"))["items"] and "secret" not in str(ctx.ok(ctx.api.get("/api/v1/resources")))
+    auth = (site["sso"]["client_id"], site["secret"])
+    meta = ctx.ok(ctx.dev.get("/.well-known/openid-configuration"))
+    assert meta["token_endpoint"] == meta["issuer"] + "/sso/token"
+
+    verifier = secrets.token_urlsafe(48)
+    query = {"client_id": auth[0], "redirect_uri": back, "response_type": "code", "scope": "openid profile email groups", "state": "s&1", "nonce": "n1",
+             "code_challenge": b64u(hashlib.sha256(verifier.encode()).digest()), "code_challenge_method": "S256"}
+    # чужой адрес возврата не получает ничего, остальные ошибки возвращаются сайту
+    assert _go("/sso/authorize", params=query | {"redirect_uri": "https://evil.example.org/"}) == "/#/sso/error:redirect_uri"
+    assert _go("/sso/authorize", params=query | {"client_id": "nobody"}) == "/#/sso/error:unknown_app"
+    assert "error=login_required" in _go("/sso/authorize", params=query | {"prompt": "none"})
+    assert "error=invalid_request" in _go("/sso/authorize", params=query | {"code_challenge_method": "plain"})
+
+    blob = _go("/sso/authorize", params=query).removeprefix("/#/sso/")
+    assert ctx.ok(Portal().get("/sso", request=blob))["name"] == site["name"], "название сайта видно до входа"
+    p = Portal()
+    assert p.post("/sso", {"request": blob}).status_code == 401, "без входа сайт кода не получит"
+    p, secret = _signed_in(ctx, "sso-olga")
+    assert [a["name"] for a in ctx.ok(p.get("/apps"))["items"] if a["name"] == site["name"]]
+
+    def enter() -> str:
+        to = ctx.ok(p.post("/sso", {"request": blob}))["redirect"]
+        got = parse_qs(urlparse(to).query)
+        assert to.startswith(back + "&") and got["state"] == ["s&1"] and got["iss"] == [meta["issuer"]]
+        return got["code"][0]
+
+    def token(code: str, **kw) -> httpx.Response:
+        form = {"grant_type": "authorization_code", "code": code, "redirect_uri": back, "code_verifier": verifier} | kw.pop("form", {})
+        return ctx.dev.post("/sso/token", data=form, **({"auth": auth} | kw))
+
+    assert token(enter(), auth=(auth[0], "wrong")).status_code == 401
+    for wrong in ({"code_verifier": "x" * 50}, {"redirect_uri": "https://site.example.org/other"}):
+        code = enter()
+        assert token(code, form=wrong).json() == {"error": "invalid_grant"}
+        assert token(code).status_code == 400, "код гаснет и после неудачной попытки"
+    code = enter()
+    with ThreadPoolExecutor(8) as pool:
+        got = [r for r in pool.map(lambda _: token(code), range(8)) if r.status_code == 200]
+    assert len(got) == 1, "код одноразовый и при одновременных запросах"
+    tokens = got[0].json()
+
+    # ID-токен проверяем опубликованным ключом
+    key = ctx.ok(ctx.dev.get("/sso/jwks.json"))["keys"][0]
+    num = lambda v: int.from_bytes(base64.urlsafe_b64decode(v + "=="), "big")   # noqa: E731
+    head, body, sign = tokens["id_token"].split(".")
+    rsa.RSAPublicNumbers(num(key["e"]), num(key["n"])).public_key().verify(
+        base64.urlsafe_b64decode(sign + "=="), f"{head}.{body}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    claims = json.loads(base64.urlsafe_b64decode(body + "=="))
+    assert claims["aud"] == auth[0] and claims["iss"] == meta["issuer"] and claims["nonce"] == "n1" and claims["preferred_username"] == f"sso-olga-{RUN}"
+    info = ctx.ok(ctx.dev.get("/sso/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"}))
+    assert info["sub"] == claims["sub"] == ctx.users["sso-olga"]["id"] and info["email"] == "sso-olga@example.org" and info["groups"] == []
+    assert ctx.dev.get("/sso/userinfo", headers={"Authorization": f"Bearer {tokens['id_token']}"}).status_code == 401, "ID-токен — не пропуск"
+    assert any(x["channel"] == "sso" and x["resource"] == site["name"] for x in ctx.ok(p.get("/history"))["items"])
+
+    # сайт просит подтвердить вход заново
+    time.sleep(1.1)
+    again = _go("/sso/authorize", params=query | {"prompt": "login"}).removeprefix("/#/sso/")
+    assert ctx.ok(p.post("/sso", {"request": again}))["step_up"] == ["totp"]
+
+    # политика только для этого сайта
+    rule = {"name": f"sso {RUN}", "priority": 1, "resource_ids": [site["id"]], "action": "mfa", "methods": ["push"]}
+    policy = ctx.ok(ctx.api.post("/api/v1/policies", json=rule), 201)
+    assert p.post("/sso", {"request": blob}).json()["code"] == "no_factor", "вошли по коду, а сайту нужен телефон"
+    ctx.ok(ctx.api.put(f"/api/v1/policies/{policy['id']}", json=rule | {"action": "deny"}))
+    assert p.post("/sso", {"request": blob}).status_code == 403
+    assert site["name"] not in [a["name"] for a in ctx.ok(p.get("/apps"))["items"]]
+    ctx.ok(ctx.api.delete(f"/api/v1/policies/{policy['id']}"), 204)
+
+    # отключённый сотрудник, новый секрет, удалённый сайт
+    code = enter()
+    fresh = ctx.ok(ctx.api.post(f"/api/v1/resources/{site['id']}/sso-secret"))["secret"]
+    assert token(code).status_code == 401 and token(code, auth=(auth[0], fresh)).status_code == 200
+    ctx.ok(ctx.api.delete(f"/api/v1/resources/{site['id']}"), 204)
+    assert p.post("/sso", {"request": blob}).json()["code"] == "sso_unknown_app"
+    assert ctx.dev.get("/sso/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"}).status_code == 401
+
+
+def test_sso_public_client_needs_pkce(ctx):
+    back = "https://spa.example.org/"
+    site = _site(ctx, "Браузерное", protocol="oidc", redirect_uris=[back], public=True)
+    assert "secret" not in site and site["sso"]["public"]
+    base = {"client_id": site["sso"]["client_id"], "redirect_uri": back, "response_type": "code", "scope": "openid"}
+    assert "PKCE" in _go("/sso/authorize", params=base)
+    p, _ = _signed_in(ctx, "spa")
+    blob = _go("/sso/authorize", params=base | {"code_challenge": b64u(hashlib.sha256(b"v" * 43).digest()), "code_challenge_method": "S256"}).removeprefix("/#/sso/")
+    code = parse_qs(urlparse(ctx.ok(p.post("/sso", {"request": blob}))["redirect"]).query)["code"][0]
+    r = ctx.dev.post("/sso/token", data={"grant_type": "authorization_code", "code": code, "redirect_uri": back, "client_id": base["client_id"], "code_verifier": "v" * 43})
+    assert "email" not in ctx.ok(r)["id_token"]
+
+
+def test_sso_saml_both_directions(ctx):
+    acs, entity = f"https://saml-{RUN}.example.org/acs", f"https://saml-{RUN}.example.org/meta"
+    assert ctx.api.post("/api/v1/resources", json={"name": "x", "kind": "app", "sso": {"protocol": "saml", "redirect_uris": [acs]}}).status_code == 422
+    assert ctx.api.post("/api/v1/resources", json={"name": "x", "kind": "app", "sso": {"protocol": "saml", "client_id": "e", "redirect_uris": ["javascript:1"]}}).status_code == 422
+    site = _site(ctx, "Заявки", protocol="saml", client_id=entity, redirect_uris=[acs], name_id="email")
+    p, _ = _signed_in(ctx, "sso-sam")
+    xml = (f'<p:AuthnRequest xmlns:p="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:a="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r1" Version="2.0" '
+           f'AssertionConsumerServiceURL="{acs}"><a:Issuer>{entity}</a:Issuer></p:AuthnRequest>')
+    packed = base64.b64encode(zlib.compress(xml.encode())[2:-4]).decode()
+    by_get = _go("/sso/saml", params={"SAMLRequest": packed, "RelayState": "/tickets?id=5"})
+    by_post = _go("/sso/saml", "POST", data={"SAMLRequest": base64.b64encode(xml.encode()).decode(), "RelayState": "/tickets?id=5"})
+    cert = ctx.dev.get("/sso/saml/certificate").text
+    for body, reply_to in (({"request": by_get.removeprefix("/#/sso/")}, "_r1"), ({"request": by_post.removeprefix("/#/sso/")}, "_r1"), ({"app_id": site["id"]}, None)):
+        post = ctx.ok(p.post("/sso", body))["post"]
+        assert post["url"] == acs and post["fields"].get("RelayState") == ("/tickets?id=5" if reply_to else None)
+        signed = XMLVerifier().verify(etree.fromstring(base64.b64decode(post["fields"]["SAMLResponse"])), x509_cert=cert).signed_xml
+        assert signed.findtext(".//{*}NameID") == "sso-sam@example.org" and signed.find(".//{*}SubjectConfirmationData").get("InResponseTo") == reply_to
+    other = base64.b64encode(zlib.compress(xml.replace(acs, "https://evil.example.org/").encode())[2:-4]).decode()
+    assert _go("/sso/saml", params={"SAMLRequest": other}) == "/#/sso/error:redirect_uri"
+    assert _go("/sso/saml", params={"SAMLRequest": "@@"}) == "/#/sso/error:bad_request"
+    assert "EntityDescriptor" in ctx.dev.get("/sso/saml/metadata").text
