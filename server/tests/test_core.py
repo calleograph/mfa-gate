@@ -1,4 +1,5 @@
 """Логика без БД: политики, маскирование журнала, подпись устройства, шифрование с AAD."""
+import asyncio
 import base64
 import os
 import uuid
@@ -312,6 +313,7 @@ def test_portal_app_links_match_server_version():
     d = portal._app_links("9.8.7")
     assert [i["flavor"] for i in d["android"]] == ["gms", "foss"]
     assert d["android"][0]["url"].endswith("/download/v9.8.7/mfa-gate-authenticator-9.8.7-gms.apk") and "<svg" in d["android"][1]["qr_svg"]
+    assert [i["flavor"] for i in asyncio.run(portal.app_download())["android"]] == ["foss"]   # FCM в тестах не настроен
 
 
 def test_untrusted_proxy_address_is_not_taken_for_company_network(monkeypatch):
@@ -345,3 +347,22 @@ def test_radius_port_is_same_inside_and_outside_container():
     if not compose.exists():
         pytest.skip("нет каталога deploy рядом с тестами")
     assert "${MFA_GATE_RADIUS_PORT:?}:${MFA_GATE_RADIUS_PORT:?}/udp" in compose.read_text()
+
+
+async def test_impossible_login_is_unknown_not_a_crash():
+    from mfa_gate.services import authflow
+    for login in ("ivan@", "\\", "a\\b\\c", "a\0b"):
+        assert await authflow.find_user(None, login) is None
+
+
+def test_messenger_session_does_not_give_admin_a_stronger_factor():
+    from types import SimpleNamespace as Row
+
+    from fastapi import HTTPException
+
+    from mfa_gate.api.portal import _need_strong
+    for role, method in ((None, "telegram"), ("admin", "totp"), ("admin", "push"), ("admin", None)):
+        _need_strong(Row(method=method), Row(admin_role=role))
+    for kind in ("telegram", "max"):
+        with pytest.raises(HTTPException):
+            _need_strong(Row(method=kind), Row(admin_role="auditor"))

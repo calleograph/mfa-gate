@@ -188,7 +188,7 @@ def test_wrong_password_and_unknown_user_rejected(ctx):
 
 def test_user_without_factor_rejected(ctx):
     pkt, _ = radius(f"eve-{RUN}", "Correct-Horse-Battery-1", ctx.radius_secret)
-    assert pkt.code == rp.ACCESS_REJECT and "фактор" in (pkt.text(rp.REPLY_MESSAGE) or "")
+    assert pkt.code == rp.ACCESS_REJECT and "не подключён" in (pkt.text(rp.REPLY_MESSAGE) or "")
     listed = ctx.ok(ctx.api.get("/api/v1/users", params={"q": RUN, "factor": "none", "size": 200}))["items"]
     assert f"eve-{RUN}" in {u["login"] for u in listed} and all(not u["devices"] and not u["totp"] for u in listed)
 
@@ -350,7 +350,7 @@ def test_policy_deny_and_group_exception(ctx):
                                                          "groups": [group["name"]], "action": "deny"}), 201)
     try:
         pkt, _ = radius(f"eve-{RUN}", "Correct-Horse-Battery-1", ctx.radius_secret)
-        assert pkt.code == rp.ACCESS_REJECT and "политик" in (pkt.text(rp.REPLY_MESSAGE) or "")
+        assert pkt.code == rp.ACCESS_REJECT and "не разрешён" in (pkt.text(rp.REPLY_MESSAGE) or "")
         denied = ctx.ok(ctx.api.get("/api/v1/auth-requests", params={"login": f"eve-{RUN}", "reason": "policy_deny"}))["items"]
         assert denied[0]["policy"] == deny["name"], "в истории видно, какая политика сработала"
         ctx.ok(ctx.api.put(f"/api/v1/policies/{deny['id']}", json={"name": f"allow {RUN}", "priority": 1, "resource_ids": [ctx.resource["id"]],
@@ -509,7 +509,7 @@ def test_long_polls_do_not_exhaust_db_pool(ctx):
 
 
 def test_login_rate_limit_is_shared_between_api_instances(ctx):
-    """Лимит попыток входа (20 в минуту с адреса) хранится в PostgreSQL: параллельные запросы к двум экземплярам api
+    """Лимит попыток входа (20 в минуту на человека) хранится в PostgreSQL: параллельные запросы к двум экземплярам api
     в сумме пропускают ровно 20. Второй экземпляр — MFA_GATE_TEST_URL2 (если не задан, оба потока идут в один)."""
     urls = [URL, os.environ.get("MFA_GATE_TEST_URL2") or URL]
     client_ip = f"203.0.113.{secrets.randbelow(200) + 20}"   # отдельный «адрес клиента» через X-Forwarded-For от доверенного прокси
@@ -619,7 +619,7 @@ def test_portal_first_enrollment_totp_and_backup_codes(ctx):
     token = p.c.cookies.get("mfa_gate_portal")
     assert httpx.get(f"{URL}/api/v1/auth/me", cookies={"mfa_gate_session": token}).status_code == 401
 
-    # второй вход: фактор уже есть → только второй фактор; резервный код одноразовый
+    # второй вход: фактор уже есть → только второй фактор; запасной код одноразовый
     q = Portal()
     st = q.login(login)
     assert st["stage"] == "mfa" and set(st["login_methods"]) == {"totp", "backup"}
@@ -733,6 +733,45 @@ def test_messenger_as_second_factor(ctx, bots, kind):
     ctx.ok(ctx.api.delete(f"/api/v1/users/{user['id']}/messengers/{link['id']}"), 204)
     assert Portal().login(user["login"])["enroll_denied"] == "reenroll", "без способа заново по одному паролю нельзя"
     assert ctx.dev.post("/api/device/v1/max", json={"update_type": "bot_started"}, headers={"X-Max-Bot-Api-Secret": "x"}).status_code == 403
+
+
+def test_choice_does_not_accept_forbidden_code(ctx, bots):
+    """Политика разрешает телефон и Telegram: код вместо выбора не принимается, хотя он у сотрудника подключён."""
+    user, me = ctx.user("nocode"), secrets.randbelow(10**9)
+    p = Portal()
+    p.login(user["login"])
+    bots.start("telegram", me, parse_qs(urlparse(ctx.ok(p.post("/messengers/telegram/link"))["url"]).query)["start"][0])
+    bots.wait("telegram", me, lambda m: user["login"] in m["text"])
+    ctx.enroll("nocode")
+    issued = ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp"))
+    ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp/{issued['factor_id']}/confirm", json={"code": totp.code_at(issued["secret"], time.time() - 30)}))
+    res = ctx.ok(ctx.api.post("/api/v1/resources", json={"name": f"nocode {RUN}"}), 201)
+    rule = ctx.ok(ctx.api.post("/api/v1/policies", json={"name": f"nocode {RUN}", "priority": 1, "resource_ids": [res["id"]], "methods": ["push", "telegram"]}), 201)
+    try:
+        asked = ctx.ok(ctx.api.post("/api/v1/access-requests", json={"login": user["login"], "resource_id": res["id"], "choose": True}))
+        assert (asked["status"], asked["methods"]) == ("choice", ["push", "telegram"])
+        done = ctx.ok(ctx.api.post(f"/api/v1/access-requests/{asked['id']}/otp", json={"code": totp.code_at(issued["secret"])}))
+        assert (done["status"], done["reason"]) == ("rejected", "invalid_otp")
+        used = ctx.api.delete(f"/api/v1/resources/{res['id']}")
+        assert used.status_code == 409 and used.json()["code"] == "resource_in_use"
+    finally:
+        ctx.ok(ctx.api.delete(f"/api/v1/policies/{rule['id']}"), 204)
+    ctx.ok(ctx.api.delete(f"/api/v1/resources/{res['id']}"), 204)
+
+
+def test_deleting_resource_revokes_its_api_key(ctx):
+    res = ctx.ok(ctx.api.post("/api/v1/resources", json={"name": "Сервер с ключом", "kind": "server"}), 201)
+    key = ctx.ok(ctx.api.post("/api/v1/api-clients", json={"name": "ключ сервера", "scopes": ["auth:write"], "resource_id": res["id"]}), 201)
+    ctx.ok(ctx.api.delete(f"/api/v1/resources/{res['id']}"), 204)
+    assert key["id"] not in [k["id"] for k in ctx.ok(ctx.api.get("/api/v1/api-clients"))["items"]]
+
+
+def test_radius_odd_attributes_are_answered(ctx):
+    odd, _ = radius("ivan@", "x", ctx.radius_secret)
+    assert "Внутренняя" not in (odd.text(rp.REPLY_MESSAGE) or "") and odd.code == rp.ACCESS_REJECT
+    user = ctx.user("longaddr")
+    long, _ = radius(user["login"], "Correct-Horse-Battery-1", ctx.radius_secret, calling="a" * 200)
+    assert "не подключён" in long.text(rp.REPLY_MESSAGE)
 
 
 def test_radius_gateway_first_factor(ctx):

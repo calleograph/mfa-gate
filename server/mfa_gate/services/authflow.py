@@ -37,11 +37,11 @@ REASONS = {
     "locked": "Временная блокировка после ошибок входа.",
     "directory_unavailable": "Каталог LDAP/AD недоступен — вход запрещён.",
     "directory_denied": "Каталог отклонил вход (учётная запись заблокирована, пароль истёк или нет нужной группы).",
-    "policy_deny": "Доступ запрещён политикой.",
-    "no_factor": "У пользователя нет доступного второго фактора.",
+    "policy_deny": "Вход сюда не разрешён, обратитесь к администратору.",
+    "no_factor": "Телефон для подтверждения входа не подключён: сделайте это на странице MFA Gate.",
     "invalid_otp": "Неверный или уже использованный одноразовый код.",
     "push_denied": "Пользователь отклонил запрос.",
-    "push_expired": "Нет ответа на push в отведённое время.",
+    "push_expired": "Вход не подтвердили вовремя.",
     "push_limited": "Слишком много неподтверждённых запросов на телефон. Повторите через 10 минут.",
     "messenger_failed": "Мессенджер не доставил запрос: бот заблокирован или отключён. Выберите другой способ.",
     "resource_disabled": "Ресурс отключён.",
@@ -144,11 +144,13 @@ async def find_user(session: AsyncSession, login: str) -> User | None:
     from . import ldap as ldap_service   # noqa: PLC0415
 
     login = login.strip().lower()
-    user = await session.scalar(select(User).where(User.login == login))
-    if user is None:
+    try:
         short = ldap_service.parse_login(login)[0].lower()
-        if short != login:
-            user = await session.scalar(select(User).where(User.login == short, User.source == "ldap"))
+    except ldap_service.LdapError:   # «ivan@», «a\\b\\c»: такого логина не бывает — обычный отказ, а не сбой сервера
+        return None
+    user = await session.scalar(select(User).where(User.login == login))
+    if user is None and short != login:
+        user = await session.scalar(select(User).where(User.login == short, User.source == "ldap"))
     return user
 
 
@@ -466,9 +468,11 @@ async def answer_challenge(session: AsyncSession, request_id: uuid.UUID, otp: st
         _finish(session, req, "rejected", reason)
         return Outcome("reject", reason, req.id, public_message(reason))
     typed = otp.strip().lower()
+    allowed = METHODS
+    if req.method == "choice" and req.policy_id and (policy := await session.get(Policy, req.policy_id)):
+        allowed = policy.methods or METHODS
     if user is not None and req.method == "choice" and (typed in METHODS or typed in ("1", "2", "3")):
-        policy = await session.get(Policy, req.policy_id) if req.policy_id else None
-        methods = [m for m in await user_methods(session, user, (policy.methods if policy else None) or METHODS) if m != "totp"]
+        methods = [m for m in await user_methods(session, user, allowed) if m != "totp"]
         method = methods[int(typed) - 1] if typed.isdigit() and int(typed) <= len(methods) else typed
         if method not in methods or await push_flooded(session, user):
             reason = "push_limited" if method in methods else "no_factor"
@@ -476,7 +480,7 @@ async def answer_challenge(session: AsyncSession, request_id: uuid.UUID, otp: st
             return Outcome("reject", reason, req.id, public_message(reason))
         await ask(session, user, req, method)
         return Outcome("pending", None, req.id, WAITING[method])
-    if user is not None and await verify_totp(session, user, otp):
+    if user is not None and "totp" in allowed and await verify_totp(session, user, otp):
         _finish(session, req, "approved", None, "totp")
         await _login_ok(session, user)
         return Outcome("accept", None, req.id)

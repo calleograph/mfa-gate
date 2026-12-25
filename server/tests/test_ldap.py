@@ -100,6 +100,18 @@ def test_parse_login_rejects(raw):
     assert e.value.code == "not_found"
 
 
+def test_expired_ad_account_is_refused_without_password():
+    """Вход по ключу SSH или через шлюз: пароль AD не проверяет, значит срок записи проверяем сами."""
+    cfg = L._snapshot(make_dir(kind="ad", id_attribute="objectGUID", bind_dn=""))
+    filetime = lambda shift: str(int((time.time() + shift + 11_644_473_600) * 10**7)).encode()   # noqa: E731
+    for value in (b"0", b"9223372036854775807", filetime(3600)):
+        L._check_enabled(cfg, {"raw_attributes": {"accountExpires": [value]}})
+    L._check_enabled(cfg, {"raw_attributes": {}})
+    with pytest.raises(L.LdapError) as e:
+        L._check_enabled(cfg, {"raw_attributes": {"accountExpires": [filetime(-60)]}})
+    assert e.value.code == "account_disabled"
+
+
 def test_object_guid_to_uuid():
     raw = bytes.fromhex("e004253f894fd3119a0c0305e82c3301")     # порядок байтов AD (первые три поля little-endian)
     assert L.guid_to_str(raw) == "3f2504e0-4f89-11d3-9a0c-0305e82c3301"

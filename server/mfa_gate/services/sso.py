@@ -172,7 +172,7 @@ def parse_authn_request(value: str, *, deflated: bool) -> dict:
     if root.tag != f"{{{SAMLP}}}AuthnRequest" or not re.fullmatch(r"[A-Za-z_][\w.-]{0,255}", request_id, re.ASCII):
         raise SsoError("bad_request")
     return {"issuer": (root.findtext(f"{{{SAML}}}Issuer") or "").strip(), "id": request_id, "acs": root.get("AssertionConsumerServiceURL"),
-            "force": root.get("ForceAuthn") in ("true", "1"), "passive": root.get("IsPassive") in ("true", "1")}
+            "force": root.get("ForceAuthn") in ("true", "1")}
 
 
 def _text(value: str) -> str:

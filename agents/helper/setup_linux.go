@@ -121,6 +121,7 @@ func install(cfg *Config) error {
 	if err != nil {
 		return err
 	}
+	prev, prevErr := os.ReadFile(sshdConf) // повторная настройка: при ошибке остаётся прежняя защита
 	if err := replace(sshdConf, sshdText(cfg), 0o644); err != nil {
 		return err
 	}
@@ -133,6 +134,9 @@ func install(cfg *Config) error {
 		err = replace(pamFile, pam, 0o644)
 	}
 	if err != nil {
+		if prevErr == nil {
+			return errors.Join(err, replace(sshdConf, string(prev), 0o644))
+		}
 		os.Remove(sshdConf)
 		return err
 	}

@@ -173,7 +173,7 @@ async def create_user(body: UserIn, p: Principal = Depends(need("users:write")),
                 break
         if found is None and failed:
             raise HTTPException(503, {"code": "directory_unavailable", "message": f"Поиск в каталоге не удался: {', '.join(failed)}. "
-                                      "Запустите диагностику в разделе «LDAP / AD»"})
+                                      "Запустите диагностику в разделе «Домен (AD)»"})
         if found is None:
             raise HTTPException(404, {"code": "not_in_directory", "message": "Пользователь не найден ни в одном каталоге"})
     session.add(user)
@@ -549,7 +549,13 @@ async def rotate_sso_secret(resource_id: uuid.UUID, p: Principal = Depends(need(
 @router.delete("/resources/{resource_id}", tags=["resources"], status_code=204)
 async def delete_resource(resource_id: uuid.UUID, p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
     res = _404(await session.get(Resource, resource_id))
+    # политика без единственного ресурса стала бы действовать на все ресурсы, а запрет — перестал бы действовать
+    if used := [x.name for x in (await session.scalars(select(Policy))).all() if str(res.id) in x.resource_ids]:
+        raise HTTPException(409, {"code": "resource_in_use", "message": "Ресурс используется в политиках: "
+                                  + ", ".join(f"«{x}»" for x in used) + ". Сначала уберите его оттуда"})
     audit(session, "resource.deleted", actor=p.name, target=res.name, ip=p.ip, severity="warning")
+    # ключ привязан к этому ресурсу: оставшись без него, он подошёл бы к любому
+    await session.execute(delete(ApiClient).where(ApiClient.resource_id == res.id))
     await session.delete(res)
     await session.commit()
 
@@ -1053,10 +1059,12 @@ async def dashboard(_: Principal = Depends(need("system:read")), session: AsyncS
         "totp": await count(TotpFactor, TotpFactor.status == "active"), "messengers": await count(MessengerLink), "resources": await count(Resource),
         "radius_clients": await count(RadiusClient, RadiusClient.enabled), "locked_users": await count(User, User.locked_until > datetime.now(UTC)),
         "users_without_factor": await session.scalar(select(func.count()).select_from(User).where(User.status == "active", *NO_FACTOR)),
+        # без администраторов: по ним видно, начали ли работать сотрудники
+        "directories": await count(LdapDirectory),
+        "employees": (staff := await count(User, User.status == "active", User.admin_role.is_(None))),
+        "employees_ready": staff - await count(User, User.status == "active", User.admin_role.is_(None), *NO_FACTOR),
         "last24h": by_status,
         "recent": [request_out(r) for r in (await session.scalars(select(AuthRequest).order_by(AuthRequest.created_at.desc()).limit(8))).all()],
-        "attention": [audit_out(a) for a in (await session.scalars(select(AuditEvent).where(AuditEvent.severity.in_(["warning", "critical"]))
-                                                                    .order_by(AuditEvent.at.desc()).limit(8))).all()],
     }
 
 

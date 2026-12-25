@@ -154,7 +154,7 @@ cmd_backup() {   # backup [метка] — pg_dump в каталог с мани
   echo "$dir"
 }
 
-cmd_restore() {   # restore <каталог копии>
+cmd_restore() {   # restore <каталог копии>; второй аргумент — версия для отката
   load_env
   local dir="${1:?укажите каталог резервной копии}"
   [[ -f "$dir/db.dump" && -f "$dir/manifest" ]] || die "$dir не похож на резервную копию MFA Gate"
@@ -175,6 +175,8 @@ cmd_restore() {   # restore <каталог копии>
   dc exec -T postgres psql -U mfagate -d postgres -qc 'DROP DATABASE IF EXISTS mfa_gate_prev' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'ALTER DATABASE mfagate RENAME TO mfa_gate_prev' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'ALTER DATABASE mfa_gate_restore RENAME TO mfagate' >/dev/null
+  # только теперь: сорвись загрузка раньше, прежняя программа запустилась бы на новой базе
+  [[ -z "${2:-}" ]] || { set_env MFA_GATE_VERSION "$2"; load_env; }
   dc up -d
   wait_healthy 180 || die "после восстановления сервисы не стали healthy: ./mfagatectl logs"
   say "восстановлено; прежняя база сохранена как mfa_gate_prev"
@@ -206,10 +208,27 @@ cmd_auto_backup() {   # auto-backup on [ЧЧ:ММ] | off | status — ежедн
   esac
 }
 
-cmd_update() {   # update <версия>
+latest_version() {   # по адресу, куда ведёт releases/latest: у него нет лимита запросов, как у API GitHub
+  [[ "$MFA_GATE_REPO" == OWNER/* ]] && die "задайте MFA_GATE_REPO в .env"
+  local url; url="$(curl -fsSLI --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$MFA_GATE_REPO/releases/latest")" || true
+  [[ "$url" =~ /tag/v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "не удалось узнать последнюю версию на github.com — проверьте доступ в Интернет"
+  echo "${BASH_REMATCH[1]}"
+}
+
+newer() { [[ "$1" != "$2" && "$(printf '%s\n' "$1" "$2" | sort -V | tail -n1)" == "$1" ]]; }   # newer A B — A новее B
+
+cmd_update() {   # update [версия]; без версии — последняя
   load_env
-  local target="${1:?укажите версию, например ./mfagatectl update 0.2.0}" previous="$MFA_GATE_VERSION" backup
+  local target="${1:-}" previous="$MFA_GATE_VERSION" backup root="$HERE/.."
+  [[ -n "$target" ]] || target="$(latest_version)" || exit 1
   valid_version "$target"
+  if [[ -d "$root/.git" ]] && newer "$target" "$(tr -d '[:space:]' < "$root/VERSION")"; then   # состав контейнеров и эта команда — той же версии, что и образ
+    if git -C "$root" fetch -q origin "refs/tags/v$target:refs/tags/v$target" 2>/dev/null; then
+      git -C "$root" checkout -q "v$target" || die "файлы в $(realpath "$root") изменены вручную: верните их (git status) и повторите"
+      exec "$HERE/mfagatectl" update "$target"
+    fi
+    warn "файлы версии $target с GitHub не получены — обновляется только образ"
+  fi
   # иначе сведения для отката затёрлись бы: «прежней» стала бы эта же версия
   [[ "$target" != "$previous" ]] || { say "версия $target уже установлена — ничего не изменено (перезапуск и миграции: mfagatectl install)"; return 0; }
   say "обновление $previous → $target"
@@ -242,11 +261,9 @@ cmd_rollback() {   # возврат к версии и копии из посл�
     warn "в версии $previous нет VPN-шлюза — он выключается"
     cmd_vpn off
   fi
-  set_env MFA_GATE_VERSION "$previous"
-  load_env
-  ensure_image
+  (MFA_GATE_VERSION="$previous"; ensure_image) || die "образ $previous недоступен — ничего не изменено"
   dc up -d --no-deps postgres
-  cmd_restore "$backup"
+  cmd_restore "$backup" "$previous"
 }
 
 cmd_vpn() {   # vpn on <адрес> [порт] [udp|tcp] | off | status — встроенный VPN-шлюз (OpenVPN)
@@ -267,7 +284,7 @@ cmd_vpn() {   # vpn on <адрес> [порт] [udp|tcp] | off | status — вс
       load_env
       dc up -d || die "контейнеры не запустились: mfagatectl logs vpn"
       wait_healthy 120 || die "VPN-шлюз не запустился: mfagatectl logs vpn"
-      say "VPN-шлюз работает: $host:$port/$proto. Дальше: панель → «VPN-шлюз» → «Настроить» → сети компании"
+      say "VPN-шлюз работает: $host:$port/$proto. Дальше: панель → «Встроенный VPN» → «Настроить» → сети компании"
       say "если сервер за роутером — пробросьте на него порт $port/$proto" ;;
     off)
       [[ -n "${MFA_GATE_VPN_HOST:-}" ]] || { say "VPN-шлюз не включён"; return 0; }
@@ -285,11 +302,8 @@ cmd_vpn() {   # vpn on <адрес> [порт] [udp|tcp] | off | status — вс
 
 cmd_check_update() {
   load_env
-  [[ "$MFA_GATE_REPO" == OWNER/* ]] && die "задайте MFA_GATE_REPO в .env"
-  local latest
-  latest="$(curl -fsSL "https://api.github.com/repos/$MFA_GATE_REPO/releases/latest" | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n1)"
-  [[ -n "$latest" ]] || die "не удалось получить список выпусков $MFA_GATE_REPO"
-  if [[ "$latest" == "$MFA_GATE_VERSION" ]]; then say "установлена последняя версия $latest"; else say "доступна версия $latest (установлена $MFA_GATE_VERSION): ./mfagatectl update $latest"; fi
+  local latest; latest="$(latest_version)" || exit 1
+  if [[ "$latest" == "$MFA_GATE_VERSION" ]]; then say "установлена последняя версия $latest"; else say "доступна версия $latest (установлена $MFA_GATE_VERSION): sudo mfagatectl update"; fi
 }
 
 cmd_diagnose() {   # сводка в терминал + архив для поддержки без секретов
@@ -335,11 +349,13 @@ cmd_uninstall() {   # uninstall [--purge] — остановить и удали
       || die "данные удалить не удалось — проверьте вручную $DATA и $BACKUPS"
     [[ -z "$(ls -A "$DATA" 2>/dev/null)" && -z "$(ls -A "$BACKUPS" 2>/dev/null)" ]] || die "в $DATA или $BACKUPS остались файлы"
     rm -f "$ENV_FILE"
-    say "MFA Gate удалён вместе с данными"
+    [[ "$(readlink -f /usr/local/bin/mfagatectl 2>/dev/null)" != "$HERE/mfagatectl" ]] || rm -f /usr/local/bin/mfagatectl
+    docker image rm "$MFA_GATE_IMAGE:$MFA_GATE_VERSION" >/dev/null 2>&1 || true
+    say "MFA Gate удалён вместе с данными. Docker и файлы программы остались: $(realpath "$HERE/..")"
   else
     cmd_auto_backup off
     dc down --remove-orphans
-    say "контейнеры удалены; данные сохранены в $DATA и $BACKUPS — повторный ./mfagatectl install вернёт систему"
+    say "контейнеры удалены; данные сохранены в $DATA и $BACKUPS — вернуть систему: sudo $(realpath "$HERE/..")/install.sh"
   fi
 }
 
@@ -352,7 +368,7 @@ usage() {
   restart [сервис]        перезапуск (api, radius, worker, vpn, postgres)
   status                  состояние контейнеров и версия
   logs [сервис]           журналы (последние 200 строк, -f для слежения: logs api -f)
-  update <версия>         копия → новая версия → миграции → проверка → откат при сбое
+  update [версия]         обновить до последней (или указанной) версии: копия → обновление → проверка → откат при сбое
   rollback                вернуть версию и базу до последнего update
   check-update            проверить новую версию на GitHub
   backup                  резервная копия базы в MFA_GATE_BACKUPS

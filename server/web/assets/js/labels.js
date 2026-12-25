@@ -1,7 +1,7 @@
 // Подписи и статусы предметной области. Статус всегда = цвет + значок + текст (ui.statusBadge).
 export const REQUEST_STATUS = {
   approved: ['ok', 'Подтверждён'],
-  allowed: ['ok', 'Пропущен политикой'],
+  allowed: ['ok', 'Пропущен по правилу'],
   pending: ['pending', 'Ожидает ответа'],
   denied: ['error', 'Отклонён сотрудником'],
   rejected: ['error', 'Отказ'],
@@ -11,7 +11,7 @@ export const REQUEST_STATUS = {
 export const CHANNEL = { radius: 'RADIUS', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет', sso: 'Сайт' };
 export const MESSENGER = { telegram: 'Telegram', max: 'MAX' };
 export const MESSENGER_ICON = { telegram: 'send', max: 'message-circle' };
-export const METHOD = { push: 'Push', ...MESSENGER, totp: 'TOTP-код', choice: 'Выбирает сотрудник', policy: 'Политика', emergency: 'Аварийный код', backup_code: 'Резервный код' };
+export const METHOD = { push: 'Телефон', ...MESSENGER, totp: 'Код', choice: 'Выбирает сотрудник', policy: 'Правило', emergency: 'Аварийный код', backup_code: 'Запасной код' };
 // Совпадает с authflow.REASONS на сервере: нужен для фильтра (в ответе списка есть reason_text)
 export const REASONS = {
   local_password: 'Неверный пароль (локальная запись)',
@@ -21,11 +21,11 @@ export const REASONS = {
   locked: 'Временная блокировка',
   directory_unavailable: 'Каталог недоступен',
   directory_denied: 'Каталог отклонил вход',
-  policy_deny: 'Запрещено политикой',
+  policy_deny: 'Запрещено правилом входа',
   no_factor: 'Нет второго фактора',
   invalid_otp: 'Неверный одноразовый код',
-  push_denied: 'Push отклонён',
-  push_expired: 'Нет ответа на push',
+  push_denied: 'Отклонён на телефоне',
+  push_expired: 'Нет ответа с телефона',
   messenger_failed: 'Бот не смог написать сотруднику',
   push_limited: 'Слишком много push подряд',
   resource_disabled: 'Ресурс отключён',
@@ -67,11 +67,11 @@ export const AUDIT_EVENT = {
   'portal.login': 'Вход в личный кабинет',
   'portal.mfa': 'Второй фактор в личном кабинете',
   'portal.enroll_denied': 'Отказ в самостоятельной настройке',
-  'portal.backup_codes_issued': 'Выпущены резервные коды',
-  'portal.backup_code_used': 'Вход по резервному коду',
+  'portal.backup_codes_issued': 'Выпущены запасные коды',
+  'portal.backup_code_used': 'Вход по запасному коду',
   'portal.session_closed': 'Завершён сеанс личного кабинета',
   'user.reenroll_allowed': 'Разрешена повторная настройка',
-  'user.backup_codes_reset': 'Сброшены резервные коды',
+  'user.backup_codes_reset': 'Сброшены запасные коды',
   'messenger.enabled': 'Подключён бот мессенджера', 'messenger.disabled': 'Отключён бот мессенджера', 'messenger.link_issued': 'Выдана ссылка на бота',
   'messenger.linked': 'Подключён мессенджер', 'messenger.unlinked': 'Отвязан мессенджер',
   'totp.issued': 'Выпущен TOTP',
@@ -81,12 +81,12 @@ export const AUDIT_EVENT = {
   'resource.created': 'Создан ресурс', 'resource.updated': 'Изменён ресурс', 'resource.deleted': 'Удалён ресурс', 'resource.sso_secret': 'Выпущен новый секрет сайта', 'sso.login': 'Вход на сайт',
   'radius_client.created': 'Добавлен RADIUS-клиент', 'radius_client.updated': 'Изменён RADIUS-клиент', 'radius_client.deleted': 'Удалён RADIUS-клиент',
   'api_client.created': 'Создан API-клиент', 'api_client.updated': 'Изменён API-клиент', 'api_client.rotated': 'Сменён секрет API-клиента', 'api_client.deleted': 'Удалён API-клиент',
-  'policy.created': 'Создана политика', 'policy.updated': 'Изменена политика', 'policy.deleted': 'Удалена политика',
+  'policy.created': 'Добавлено правило входа', 'policy.updated': 'Изменено правило входа', 'policy.deleted': 'Удалено правило входа',
   'vpn.updated': 'Изменены настройки VPN', 'vpn.connected': 'Подключение к VPN', 'vpn.disconnected': 'Отключение от VPN',
   'ldap.created': 'Добавлен каталог', 'ldap.updated': 'Изменён каталог', 'ldap.deleted': 'Удалён каталог', 'ldap.diagnosed': 'Диагностика каталога',
 };
 export const AUDIT_GROUPS = [
   ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['messenger.', 'Мессенджеры'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
-  ['policy.', 'Политики'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
+  ['policy.', 'Правила входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
 ];

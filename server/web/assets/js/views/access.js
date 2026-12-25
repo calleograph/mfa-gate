@@ -7,10 +7,10 @@ import { revokeDevice } from './users.js';
 export function groupsPage(ctx) {
   return crudPage(ctx, {
     area: 'groups', endpoint: '/groups', title: 'Группы',
-    desc: 'Группы используются в политиках. Группу MFA Gate можно сопоставить группе каталога — тогда доменные пользователи попадают в неё автоматически.',
+    desc: 'Группы нужны для правил входа. Группу MFA Gate можно сопоставить группе каталога — тогда доменные пользователи попадают в неё автоматически.',
     createLabel: 'Создать группу', createTitle: 'Новая группа', createdText: 'Группа создана',
     name: (g) => g.name,
-    empty: { iconName: 'users-round', title: 'Групп пока нет', text: 'Создайте группу, чтобы назначать политики не каждому пользователю, а сразу отделу или роли.' },
+    empty: { iconName: 'users-round', title: 'Групп пока нет', text: 'Создайте группу, чтобы задавать правила входа сразу для отдела, а не для каждого.' },
     columns: () => [
       { label: 'Группа', primary: true, render: (g) => cellMain(g.name, g.description) },
       { label: 'Группа каталога', render: (g) => (g.directory_group ? h('span', { class: 'td-mono', text: g.directory_group }) : null) },
@@ -24,7 +24,7 @@ export function groupsPage(ctx) {
       { name: 'radius_attributes', label: 'Передавать VPN-шлюзу', type: 'tags', mono: true, placeholder: 'Filter-Id=vpn-staff', hint: 'Шлюз получит это при входе участника и назначит права. Имя=значение, Enter после каждого. Имена: Filter-Id, Class, Framed-Pool, Mikrotik-Group, Mikrotik-Address-List.' },
     ],
     toBody: (v) => ({ name: v.name, description: v.description || '', directory_group: v.directory_group || null, radius_attributes: v.radius_attributes || [] }),
-    deleteText: (g) => `Группа исчезнет у ${g.directory_group ? 'всех её участников, в том числе пришедших из каталога' : `${num(g.members)} участников`}. Группу, которая используется в политике, удалить нельзя.`,
+    deleteText: (g) => `Группа исчезнет у ${g.directory_group ? 'всех её участников, в том числе пришедших из каталога' : `${num(g.members)} участников`}. Группу, которая используется в правиле входа, удалить нельзя.`,
   });
 }
 
@@ -32,7 +32,7 @@ export async function devicesPage(ctx) {
   const { main, query, can, setQuery, signal } = ctx;
   const SIZE = 50;
   let page = Number(query.get('page')) || 1;
-  const head = pageHead({ title: 'Устройства', desc: 'Телефоны, привязанные к пользователям. Привязать новый телефон можно в карточке пользователя.' });
+  const head = pageHead({ title: 'Телефоны', desc: 'Телефоны, привязанные к пользователям. Привязать новый телефон можно в карточке пользователя.' });
   const results = h('section', { class: 'panel', 'aria-live': 'polite' });
   main.append(head, results);
   async function load() {

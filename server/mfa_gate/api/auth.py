@@ -18,7 +18,7 @@ from ..security import totp
 from ..security.crypto import box, hash_password, new_token, sha256_hex, verify_password
 from ..services import authflow
 from ..services.audit import audit
-from .deps import ROLE_LABELS, ROLES, SESSION_COOKIE, Principal, admin_session, client_ip, cookie_secure, in_networks, login_limiter, need, network_ip
+from .deps import ROLE_LABELS, ROLES, SESSION_COOKIE, Principal, admin_session, check_login_rate, client_ip, cookie_secure, in_networks, need, network_ip
 
 router = APIRouter(prefix="/api/v1", tags=["auth"])
 
@@ -35,7 +35,10 @@ class CodeIn(BaseModel):
 def _me(user: User, row: AdminSession) -> dict:
     return {"login": user.login, "display_name": user.display_name, "role": user.admin_role, "role_label": ROLE_LABELS.get(user.admin_role or ""),
             "permissions": sorted(ROLES.get(user.admin_role or "", set())), "csrf": row.csrf, "mfa_passed": row.mfa_passed,
-            "must_change_password": user.must_change_password, "source": user.source}
+            "must_change_password": user.must_change_password, "source": user.source, "portal_url": settings().public_url}
+
+
+PANEL_METHODS = ("push", "totp")   # мессенджер слабее телефона с ключом: в панель не пускает
 
 
 async def _pending_session(request: Request, session: AsyncSession) -> tuple[AdminSession, User]:
@@ -48,7 +51,7 @@ async def _pending_session(request: Request, session: AsyncSession) -> tuple[Adm
 @router.post("/auth/login")
 async def login(body: LoginIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
     ip = client_ip(request)
-    await login_limiter.check(session, ip)
+    await check_login_rate(session, ip, body.login)
     if not in_networks(network_ip(request), settings().admin_networks):   # до проверки пароля: извне его здесь не подобрать
         audit(session, "admin.login", actor=body.login.strip().lower(), ip=ip, result="fail", severity="warning", reason="network")
         await session.commit()
@@ -63,11 +66,9 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
     row = AdminSession(id=sha256_hex(token), user_id=user.id, csrf=new_token(16), ip=ip,
                        expires_at=datetime.now(UTC) + timedelta(minutes=10))   # до прохождения MFA — короткая сессия
     session.add(row)
-    has_totp = await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
-    has_push = await session.scalar(select(Device.id).where(Device.user_id == user.id, Device.status == "active").limit(1))
+    methods = await authflow.user_methods(session, user, PANEL_METHODS)
     await session.commit()
     response.set_cookie(SESSION_COOKIE, token, httponly=True, secure=cookie_secure(request), samesite="strict", path="/")
-    methods = [m for m, ok in (("totp", has_totp), ("push", has_push)) if ok]
     nxt = "password_change" if user.must_change_password else ("mfa" if methods else "totp_setup")
     return {"next": nxt, "methods": methods, "csrf": row.csrf}
 
@@ -85,8 +86,8 @@ class PasswordIn(BaseModel):
 @router.post("/auth/password")
 async def change_password(body: PasswordIn, request: Request, session: AsyncSession = Depends(get_session)):
     """Смена собственного пароля (локальная учётная запись). До второго фактора — только для временного пароля."""
-    await login_limiter.check(session, client_ip(request))
     row, user = await _pending_session(request, session)
+    await check_login_rate(session, client_ip(request), user.login)
     if not row.mfa_passed and not user.must_change_password:
         raise HTTPException(401, {"code": "mfa_required", "message": "Требуется второй фактор"})
     if row.mfa_passed and request.headers.get("x-csrf-token") != row.csrf:
@@ -106,9 +107,7 @@ async def change_password(body: PasswordIn, request: Request, session: AsyncSess
     await session.commit()
     if row.mfa_passed:
         return {"ok": True}
-    has_totp = await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
-    has_push = await session.scalar(select(Device.id).where(Device.user_id == user.id, Device.status == "active").limit(1))
-    methods = [m for m, ok in (("totp", has_totp), ("push", has_push)) if ok]
+    methods = await authflow.user_methods(session, user, PANEL_METHODS)
     return {"next": "mfa" if methods else "totp_setup", "methods": methods, "csrf": row.csrf}
 
 
@@ -124,8 +123,8 @@ async def _mfa_ok(session: AsyncSession, row: AdminSession, user: User, ip: str,
 @router.post("/auth/mfa")
 async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(get_session)):
     """TOTP-код или аварийный одноразовый код (выдаётся только командой mfagatectl emergency на сервере)."""
-    await login_limiter.check(session, client_ip(request))
     row, user = await _pending_session(request, session)
+    await check_login_rate(session, client_ip(request), user.login)
     _require_password_changed(user)
     await check_lock(session, user)
     if await authflow.verify_totp(session, user, body.code):
@@ -183,8 +182,8 @@ async def session_push_result(session: AsyncSession, row: AdminSession, user: Us
 
 @router.post("/auth/mfa/push")
 async def mfa_push(request: Request, session: AsyncSession = Depends(get_session)):
-    await login_limiter.check(session, client_ip(request))
     row, user = await _pending_session(request, session)
+    await check_login_rate(session, client_ip(request), user.login)
     _require_password_changed(user)
     await check_lock(session, user)
     return await session_push(session, row, user, client_ip(request), "admin", "Панель управления MFA Gate")
@@ -207,9 +206,9 @@ async def _require_no_factor(session: AsyncSession, user: User) -> None:
     if (await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
             or await session.scalar(select(Device.id).where(Device.user_id == user.id).limit(1))
             or await session.scalar(select(MessengerLink.id).where(MessengerLink.user_id == user.id).limit(1))):
-        # мессенджер слабее телефона с ключом, поэтому панель его не принимает: код или телефон добавляют в личном кабинете
+        # мессенджер слабее телефона с ключом, поэтому панель его не принимает, а кабинет с ним не даёт добавить более сильный способ
         raise HTTPException(409, {"code": "already_enrolled", "message": "Второй фактор уже подключался — войдите с ним; "
-                                  "если подключён только мессенджер, добавьте код или телефон в личном кабинете; "
+                                  "если подключён только мессенджер, код или телефон выдаст главный администратор; "
                                   "если телефон утерян, нужен аварийный код (mfagatectl emergency) или главный администратор"})
 
 

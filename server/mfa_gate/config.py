@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8080"   # внутренний адрес портала сотрудника и панели (/admin/)
     device_url: str = ""          # внешний адрес Device API для телефонов (в QR привязки); пусто — как public_url
     server_name: str = "MFA Gate"
-    version: str = "0.7.1"
+    version: str = "0.8.0"
 
     # сколько ждать ответа на push; шлюзу нужен RADIUS-таймаут больше этого значения (рекомендуется >= 60 с)
     push_timeout: int = 45
@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     audit_retention_days: int = 365
     auth_request_retention_days: int = 180
 
-    published_http: str = ""      # адрес:порт хоста для HTTP и RADIUS — только для экрана «Адреса и публикация»
+    published_http: str = ""      # адрес:порт хоста для HTTP и RADIUS — только для экрана «Адреса»
     published_radius: str = ""
 
     log_level: str = "INFO"

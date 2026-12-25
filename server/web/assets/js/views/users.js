@@ -2,15 +2,33 @@
 import { get, post, patch, del } from '../api.js';
 import {
   h, icon, pageHead, panel, button, iconButton, busy, statusBadge, chip, table, cellMain, timeEl, empty, errorState, loadingRegion,
-  pager, segmented, actionMenu, toast, toastError, formDialog, confirmDialog, modal, notice, qrImage, secretBox, fmtDate, num, plural, clear, fill } from '../ui.js';
+  pager, segmented, actionMenu, toast, toastError, formDialog, confirmDialog, modal, notice, qrImage, secretBox, fmtDate, num, plural, clear, fill, copyText } from '../ui.js';
 import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, SOURCE, ROLES } from '../labels.js';
 
 const canRoles = (can) => can('admins:write');
 const userStatus = (u) => (u.status === 'disabled' ? statusBadge('neutral', 'Отключён') : u.locked_until ? statusBadge('warning', 'Заблокирован') : statusBadge('ok', 'Активен'));
 const factorsCell = (u) => {
   if (!u.devices && !u.totp && !u.messengers?.length) return statusBadge('warning', 'Нет фактора', 'plain');
-  return h('div', { class: 'chips' }, u.devices ? chip(`Телефон ${u.devices}`) : null, u.totp ? chip(`TOTP ${u.totp}`) : null, (u.messengers || []).map((k) => chip(MESSENGER[k])));
+  return h('div', { class: 'chips' }, u.devices ? chip(`Телефон ${u.devices}`) : null, u.totp ? chip(`Код ${u.totp}`) : null, (u.messengers || []).map((k) => chip(MESSENGER[k])));
 };
+
+// ------------------------------------------------------------------ приглашение
+// готовое письмо: администратору не нужно придумывать, как объяснить настройку
+export function inviteDialog(me) {
+  const text = `Здравствуйте!
+
+Теперь при входе в рабочие сервисы нужно подтверждение телефоном. Настройте его один раз, это займёт около 5 минут:
+
+1. На рабочем компьютере откройте ${me.portal_url}/
+2. Введите логин и пароль, с которыми входите в компьютер.
+3. Выберите, какой у вас телефон, и следуйте подсказкам на экране.
+4. В конце сохраните запасные коды: они помогут, если телефон потеряется.
+
+Никому не сообщайте коды и не подтверждайте вход, если входите не вы. Если что-то не получается, напишите администратору.`;
+  const copy = button('Скопировать письмо', { kind: 'primary', iconName: 'copy', onClick: () => copyText(text, copy) });
+  modal({ title: 'Пригласить сотрудников', body: h('div', { class: 'stack-s' },
+    h('p', { class: 'muted', text: 'Отправьте это письмо сотрудникам. Каждый настроит вход сам, помощь администратора не нужна.' }), h('div', { class: 'letter', text })), actions: [copy] });
+}
 
 // ------------------------------------------------------------------ список
 export async function usersList(ctx) {
@@ -19,7 +37,8 @@ export async function usersList(ctx) {
   const SIZE = 50;
   const head = pageHead({
     title: 'Пользователи',
-    actions: [can('users:write') ? button('Добавить пользователя', { kind: 'primary', iconName: 'user-plus', onClick: () => createUser(ctx) }) : null],
+    actions: [button('Пригласить', { kind: 'secondary', iconName: 'send', onClick: () => inviteDialog(ctx.me) }),
+      can('users:write') ? button('Добавить пользователя', { kind: 'primary', iconName: 'user-plus', onClick: () => createUser(ctx) }) : null],
   });
   const searchInput = h('input', { class: 'input', type: 'search', id: 'u-q', placeholder: 'Логин, имя или почта', value: st.q, autocomplete: 'off' });
   const toolbar = h('div', { class: 'toolbar' },
@@ -152,9 +171,9 @@ async function allowReenroll(u, reload) {
 }
 
 async function resetBackup(u, reload) {
-  const ok = await confirmDialog({ title: 'Сбросить резервные коды?', danger: true, confirmLabel: 'Сбросить', target: u.login,
-    text: 'Все неиспользованные резервные коды перестанут действовать. Сотрудник сможет создать новые в личном кабинете.', action: () => del(`/users/${u.id}/backup-codes`) });
-  if (ok) { toast('Резервные коды сброшены'); reload(); }
+  const ok = await confirmDialog({ title: 'Сбросить запасные коды?', danger: true, confirmLabel: 'Сбросить', target: u.login,
+    text: 'Все неиспользованные запасные коды перестанут действовать. Сотрудник сможет создать новые в личном кабинете.', action: () => del(`/users/${u.id}/backup-codes`) });
+  if (ok) { toast('Запасные коды сброшены'); reload(); }
 }
 
 async function unlock(u, reload) {
@@ -221,7 +240,7 @@ export async function userCard(ctx) {
     can('users:write') ? actionMenu([
       u.locked_until ? { label: 'Снять блокировку', icon: 'lock-open', onSelect: () => unlock(u, reload) } : null,
       can('devices:write') ? { label: 'Разрешить повторную настройку', icon: 'refresh-cw', onSelect: () => allowReenroll(u, reload) } : null,
-      can('devices:write') && u.backup_codes_left ? { label: 'Сбросить резервные коды', icon: 'list-checks', onSelect: () => resetBackup(u, reload) } : null,
+      can('devices:write') && u.backup_codes_left ? { label: 'Сбросить запасные коды', icon: 'list-checks', onSelect: () => resetBackup(u, reload) } : null,
       u.status === 'active'
         ? { label: 'Отключить учётную запись', icon: 'ban', onSelect: () => setStatus(u, 'disabled', reload) }
         : { label: 'Включить учётную запись', icon: 'circle-check', onSelect: () => setStatus(u, 'active', reload) },
@@ -309,7 +328,7 @@ export async function userCard(ctx) {
       h('dt', { text: 'Роль' }), h('dd', { text: u.admin_role_label || 'Нет доступа к панели' }),
       h('dt', { text: 'Группы' }), h('dd', null, u.groups.length ? h('div', { class: 'chips' }, u.groups.map((g) => chip(g.name))) : '—'),
       u.source === 'ldap' ? [h('dt', { text: 'Группы каталога' }), h('dd', null, u.directory_groups.length ? h('div', { class: 'chips' }, u.directory_groups.filter((g) => !g.includes('=')).slice(0, 12).map((g) => chip(g))) : '—')] : null,
-      h('dt', { text: 'Резервные коды' }), h('dd', { text: u.backup_codes_left ? `осталось ${num(u.backup_codes_left)}` : 'не созданы' }),
+      h('dt', { text: 'Запасные коды' }), h('dd', { text: u.backup_codes_left ? `осталось ${num(u.backup_codes_left)}` : 'не созданы' }),
       h('dt', { text: 'Последний вход' }), h('dd', { text: fmtDate(u.last_login_at) }),
       h('dt', { text: 'Создан' }), h('dd', { text: fmtDate(u.created_at) }))),
   });

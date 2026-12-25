@@ -251,6 +251,9 @@ async def answer(http: httpx.AsyncClient, bot: Bot, event: Event, text: str) -> 
         await send(http, bot, event.account, text)
 
 
+BATCH = 20
+
+
 async def _account(session: AsyncSession, req: AuthRequest) -> str | None:
     """Куда писать: последняя привязка сотрудника."""
     return await session.scalar(select(MessengerLink.external_id).where(MessengerLink.user_id == req.user_id, MessengerLink.kind == req.method)
@@ -280,12 +283,13 @@ async def _close_request(http: httpx.AsyncClient, bot: Bot, req: AuthRequest, ac
         log.info("сообщение не обновлено: %s", exc)
 
 
-async def deliver(http: httpx.AsyncClient, bot: Bot) -> None:
-    """Отправляет новые запросы и убирает кнопки у решённых. Параллельно: один медленный ответ не задерживает остальные входы."""
+async def deliver(http: httpx.AsyncClient, bot: Bot) -> bool:
+    """Отправляет новые запросы и убирает кнопки у решённых. Параллельно: один медленный ответ не задерживает остальные входы.
+    True — порция была полной и ушла: в очереди может быть ещё, ждать события не нужно."""
     async with sessionmaker()() as session:
         fresh = (await session.scalars(select(AuthRequest).where(
             AuthRequest.status == "pending", AuthRequest.method == bot.kind, AuthRequest.message_ref.is_(None),
-            AuthRequest.expires_at > datetime.now(UTC)).limit(20).with_for_update(skip_locked=True))).all()
+            AuthRequest.expires_at > datetime.now(UTC)).limit(BATCH).with_for_update(skip_locked=True))).all()
         accounts = [await _account(session, req) for req in fresh]
         sent = await asyncio.gather(*(_send_request(http, bot, req, account) for req, account in zip(fresh, accounts, strict=True)))
         for req, ok in zip(fresh, sent, strict=True):
@@ -294,11 +298,12 @@ async def deliver(http: httpx.AsyncClient, bot: Bot) -> None:
                 await events.notify(session, f"req:{req.id}")
         await session.commit()
         decided = (await session.scalars(select(AuthRequest).where(
-            AuthRequest.message_ref != "", AuthRequest.method == bot.kind, AuthRequest.status != "pending").limit(20)
+            AuthRequest.message_ref != "", AuthRequest.method == bot.kind, AuthRequest.status != "pending").limit(BATCH)
             .with_for_update(skip_locked=True))).all()
         accounts = [await _account(session, req) for req in decided]
         await asyncio.gather(*(_close_request(http, bot, req, account) for req, account in zip(decided, accounts, strict=True)))
         await session.commit()
+        return len(decided) == BATCH or len(fresh) == BATCH and all(req.message_ref or req.status != "pending" for req in fresh)
 
 
 # ------------------------------------------------------------------------------------------------- фоновая работа (worker)
@@ -391,8 +396,8 @@ async def _deliver_forever(kind: str) -> None:
     async with http_client(kind) as http:
         while True:
             try:
-                if bot := await _current(kind):
-                    await deliver(http, bot)
+                if (bot := await _current(kind)) and await deliver(http, bot):
+                    continue
             except Exception:
                 log.exception("отправка в %s завершилась ошибкой", TITLES[kind])
             await events.hub.wait("messenger", 2.0)

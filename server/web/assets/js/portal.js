@@ -4,6 +4,10 @@ import { h, icon, brandMark, button, busy, notice, qrImage, secretBox, clear, fi
   cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait } from './ui.js';
 import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, MESSENGER_ICON } from './labels.js';
 
+// кабинет открыт на самом телефоне: навести камеру на свой же экран нельзя — вместо QR-кодов кнопки
+const onAndroid = /Android/.test(navigator.userAgent);
+const onPhone = onAndroid || /iPhone|iPad/.test(navigator.userAgent);
+
 // старые закладки панели (/#/users) — теперь панель живёт по адресу /admin/
 if (/^#\/(users|groups|devices|resources|radius|api-clients|ldap|policies|history|problems|audit|diagnostics|publication)\b/.test(location.hash)) {
   location.replace('/admin/' + location.hash);
@@ -15,10 +19,10 @@ const appInfo = get('/portal/app').catch(() => null);
 let app = null;
 appInfo.then((d) => { app = d; });
 const DENIED = {
-  reenroll: 'Второй фактор для вашей учётной записи уже настраивался. Если телефон потерян или сброшен, обратитесь к администратору — он разрешит повторную настройку на сутки.',
-  network: 'Первую настройку можно пройти только из сети компании. Подключитесь к офисной сети и войдите снова.',
+  reenroll: 'Подтверждение входа для вашей учётной записи уже настраивали. Если телефон потерян или сброшен, напишите администратору: он разрешит настроить заново.',
+  network: 'Первый раз настроить вход можно только в офисе. Подключитесь к сети компании и войдите снова.',
   proxy: 'Сервер не может определить, из какой сети вы вошли, поэтому настройка закрыта. Сообщите администратору: в диагностике MFA Gate есть подсказка «Reverse proxy».',
-  group: 'Самостоятельная настройка второго фактора для вашей учётной записи не разрешена. Обратитесь к администратору.',
+  group: 'Вашей учётной записи настройку выполняет администратор. Обратитесь к нему.',
 };
 let me = null;
 let stop = () => {};
@@ -38,7 +42,7 @@ const SITE_ERRORS = { unknown_app: 'Этот сайт не подключён к
 const factorCount = (f) => (f ? f.totp.length + f.devices.length + f.messengers.length : 0);
 // способы, где человек нажимает кнопку, а не вводит код
 const ASK = {
-  push: { label: 'Запрос на телефон', icon: 'smartphone', text: 'Откройте уведомление MFA Gate на телефоне и подтвердите вход в личный кабинет.' },
+  push: { label: 'Запрос на телефон', icon: 'smartphone', text: 'Возьмите телефон, откройте уведомление MFA Gate и нажмите «Подтвердить».' },
   telegram: { label: MESSENGER.telegram, icon: MESSENGER_ICON.telegram, text: 'Откройте сообщение бота в Telegram и нажмите «Подтвердить».' },
   max: { label: MESSENGER.max, icon: MESSENGER_ICON.max, text: 'Откройте сообщение бота в MAX и нажмите «Подтвердить».' },
 };
@@ -47,19 +51,15 @@ const head = (title, lead) => [h('h1', { text: title }), lead ? h('p', { class: 
 // ================================================================== вход и первичная настройка
 function authScreen(message, state) {
   stop();
-  const foldA = h('div', { class: 'fold is-current', text: 'Учётная запись' });
-  const foldB = h('div', { class: 'fold', text: 'Второй фактор' });
+  const foldA = h('div', { class: 'fold is-current', text: 'Пароль' });
+  const foldB = h('div', { class: 'fold', text: 'Подтверждение' });
   const stage = h('div');
-  const appSlot = h('div', { class: 'app-slot' });
   fill(root, h('div', { class: 'auth' },
     h('main', { class: 'auth-main' }, h('div', { class: 'auth-card' },
       h('div', { class: 'brand' }, brandMark(), 'MFA Gate'),
       h('div', { class: 'folds', role: 'img', 'aria-label': 'Вход в два шага' }, foldA, foldB),
-      stage),
-      appSlot),
+      stage)),
     h('footer', { class: 'auth-foot' }, themeSwitch())));
-  appInfo.then((d) => d && fill(appSlot, h('section', { class: 'auth-card app-card', 'aria-labelledby': 'app-h' },
-    h('h2', { id: 'app-h', text: 'Приложение для телефона' }), appBlock(d))));
   const setStep = (n) => {
     foldA.className = 'fold ' + (n === 1 ? 'is-current' : 'is-done');
     foldB.className = 'fold ' + (n === 2 ? 'is-current' : n > 2 ? 'is-done' : '');
@@ -91,7 +91,7 @@ function authScreen(message, state) {
     const submit = button('Продолжить', { kind: 'primary', type: 'submit' });
     const frm = h('form', { class: 'auth-panel', novalidate: true },
       h('div', { class: 'field' }, h('label', { for: 'pl-login', text: 'Логин' }), login,
-        h('p', { class: 'hint', id: 'pl-login-h', text: 'Как при входе в рабочий компьютер: ivanov, DOMAIN\\ivanov или ivanov@example.org' })),
+        h('p', { class: 'hint', id: 'pl-login-h', text: 'Например, ivanov' })),
       h('div', { class: 'field' }, h('label', { for: 'pl-pass', text: 'Пароль' }), pass),
       errBox, submit);
     frm.addEventListener('submit', (e) => {
@@ -110,8 +110,8 @@ function authScreen(message, state) {
         }
       });
     });
-    fill(stage, ...head(site ? `Вход на «${site}»` : 'Личный кабинет', site ? 'Войдите доменной учётной записью — затем откроется сайт.'
-      : 'Войдите доменной учётной записью, чтобы настроить второй фактор для VPN и корпоративных сервисов.'), frm);
+    fill(stage, ...head(site ? `Вход на «${site}»` : 'Личный кабинет', site ? 'Введите логин и пароль, как на рабочем компьютере. Затем откроется сайт.'
+      : 'Введите логин и пароль, как на рабочем компьютере.'), frm);
     login.focus();
   }
 
@@ -149,9 +149,9 @@ function authScreen(message, state) {
 
   function chooseStep(st, asks) {
     stop();
-    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль принят. Выберите, как подтвердить, что это вы.'), h('div', { class: 'auth-panel' }, h('div', { class: 'methods' },
-      asks.map((m) => opt(ASK[m].icon, ASK[m].label, m === 'push' ? 'Уведомление приложения MFA Gate' : 'Сообщение бота с кнопками', null, () => askStep(st, m))),
-      hasCode(st) ? opt('key', 'Ввести код', st.login_methods.includes('totp') ? 'Шесть цифр из приложения или резервный код' : 'Резервный код', null, () => codeStep(st)) : null)));
+    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль верный. Как подтвердить, что это вы?'), h('div', { class: 'auth-panel' }, h('div', { class: 'methods' },
+      asks.map((m) => methodButton(ASK[m].icon, ASK[m].label, m === 'push' ? 'Придёт уведомление, нажмёте одну кнопку' : 'Бот пришлёт сообщение с кнопкой', null, () => askStep(st, m))),
+      hasCode(st) ? methodButton('key', 'Ввести код', st.login_methods.includes('totp') ? 'Шесть цифр из приложения или запасной код' : 'Запасной код', null, () => codeStep(st)) : null)));
     stage.querySelector('button').focus();
   }
 
@@ -161,11 +161,11 @@ function authScreen(message, state) {
     const errBox = h('div', { 'aria-live': 'polite' });
     const code = h('input', { class: 'input otp-input', id: 'pl-code', inputmode: backupOnly ? 'text' : 'numeric', autocomplete: 'one-time-code', maxlength: 64,
       placeholder: backupOnly ? 'xxxxx-xxxxx' : '000000', 'aria-describedby': 'pl-code-h', autocapitalize: 'none', spellcheck: 'false' });
-    const hint = [st.login_methods.includes('totp') ? 'шесть цифр из приложения-аутентификатора' : null, st.login_methods.includes('backup') ? 'резервный код из сохранённого списка' : null]
+    const hint = [st.login_methods.includes('totp') ? 'шесть цифр из приложения на телефоне' : null, st.login_methods.includes('backup') ? 'запасной код из сохранённого списка' : null]
       .filter(Boolean).join(' или ');
     const submit = button('Войти', { kind: 'primary', type: 'submit' });
     const frm = h('form', { class: 'auth-panel', novalidate: true },
-      h('div', { class: 'field' }, h('label', { for: 'pl-code', text: backupOnly ? 'Резервный код' : 'Код подтверждения' }), code,
+      h('div', { class: 'field' }, h('label', { for: 'pl-code', text: backupOnly ? 'Запасной код' : 'Код' }), code,
         h('p', { class: 'hint', id: 'pl-code-h', text: hint.charAt(0).toUpperCase() + hint.slice(1) + '.' })),
       errBox, submit,
       h('div', { class: 'auth-alt' }, others(st, 'code')));
@@ -182,7 +182,7 @@ function authScreen(message, state) {
         }
       });
     });
-    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль принят. Остался второй фактор.'), frm);
+    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль верный. Остался один шаг.'), frm);
     code.focus();
   }
 
@@ -191,7 +191,7 @@ function authScreen(message, state) {
     const w = pushWait({
       start: () => api('/portal/mfa/push', { method: 'POST', body: {}, query: { method } }),
       poll: (id, signal) => api(`/portal/mfa/push/${encodeURIComponent(id)}`, { query: { wait: 25 }, signal }),
-      text: site ? ASK[method].text.replace('вход в личный кабинет', 'вход') : ASK[method].text,
+      text: ASK[method].text,
       doneText: site ? 'Открываем сайт…' : 'Открываем личный кабинет…',
       onApproved: next,
       retry: () => askStep(st, method),
@@ -199,33 +199,28 @@ function authScreen(message, state) {
       alt: others(st, method),
     });
     stop = w.stop;
-    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль принят. Остался второй фактор.'), w.el);
+    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль верный. Остался один шаг.'), w.el);
   }
 
   function enrollStep(st) {
     stop();
-    document.title = 'Настройка второго фактора — MFA Gate';
-    const list = h('div', { class: 'methods' },
-      st.methods.includes('totp') ? opt('key', 'Приложение-аутентификатор', 'Код из шести цифр в любом приложении TOTP: Яндекс Ключ, Google или Microsoft Authenticator, Aegis.', 'Рекомендуется', () => totpSetup(st)) : null,
-      st.methods.includes('push') ? opt('smartphone', 'Телефон с MFA Gate', 'Уведомление на Android-телефон: подтверждение одним касанием и отпечатком пальца.', null, () => phoneSetup(st)) : null,
-      Object.keys(MESSENGER).filter((k) => st.methods.includes(k)).map((k) => opt(MESSENGER_ICON[k], MESSENGER[k], 'Бот компании пришлёт сообщение с кнопками «Подтвердить» и «Отклонить».', null, () => messengerSetup(st, k))));
-    fill(stage, ...head('Настройте второй фактор', 'Он защищает вход в VPN и личный кабинет: кроме пароля понадобится телефон. Выберите удобный способ — позже можно добавить второй.'),
-      h('div', { class: 'auth-panel' }, list, notice('info', 'Настройка доступна 15 минут после входа. Не закрывайте страницу, пока не закончите.')));
+    document.title = 'Настройка входа — MFA Gate';
+    fill(stage, ...head('Как вы будете подтверждать вход?', 'Кроме пароля понадобится телефон. Тогда никто не войдёт вместо вас, даже если узнает пароль.'),
+      h('div', { class: 'auth-panel' }, methodChoice(st, { totp: () => totpSetup(st), push: () => phoneSetup(st), messenger: (k) => messengerSetup(st, k) })));
   }
 
   async function totpSetup(st) {
     stop();
-    fill(stage, ...head('Приложение-аутентификатор'), h('div', { class: 'push-wait', role: 'status' }, h('p', { class: 'pw-text', text: 'Готовим секрет…' })));
+    fill(stage, ...head('Код из приложения'), h('div', { class: 'push-wait', role: 'status' }, h('p', { class: 'pw-text', text: 'Готовим…' })));
     let data;
     try { data = await post('/portal/totp'); } catch (err) {
       if (handled(err)) return;
-      fill(stage, ...head('Приложение-аутентификатор'), notice('error', err.message), button('Назад', { kind: 'secondary', iconName: 'arrow-left', onClick: () => enrollStep(st) }));
+      fill(stage, ...head('Код из приложения'), notice('error', err.message), button('Назад', { kind: 'secondary', iconName: 'arrow-left', onClick: () => enrollStep(st) }));
       return;
     }
     const f = totpForm(data, async (code) => next(await post(`/portal/totp/${encodeURIComponent(data.factor_id)}/confirm`, { code })), handled);
-    fill(stage, ...head('Приложение-аутентификатор', 'Отсканируйте QR-код в приложении и введите код, который оно покажет.'), f,
+    fill(stage, ...head('Код из приложения'), f,
       h('div', { class: 'auth-alt' }, button('Выбрать другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => enrollStep(st) })));
-    f.querySelector('input.otp-input').focus();
   }
 
   async function messengerSetup(st, kind) {
@@ -236,24 +231,15 @@ function authScreen(message, state) {
       if (!handled(err)) fill(stage, ...head(MESSENGER[kind]), notice('error', err.message), back);
       return;
     }
-    fill(stage, ...head(MESSENGER[kind], 'Подключите бота — затем подтвердите в нём первый вход.'), messengerSteps(data),
+    fill(stage, ...head(MESSENGER[kind]), messengerSteps(data),
       h('p', { class: 'hint', role: 'status', 'aria-live': 'polite', text: 'Ждём, когда вы нажмёте «Старт»…' }), h('div', { class: 'auth-alt' }, back));
     waitEnrolled(`${MESSENGER[kind]} подключён`);
   }
 
   async function phoneSetup(st) {
     stop();
-    fill(stage, ...head('Телефон с MFA Gate'), h('div', { class: 'push-wait', role: 'status' }, h('p', { class: 'pw-text', text: 'Готовим ссылку привязки…' })));
-    let data;
-    try { data = await post('/portal/devices/enrollment'); } catch (err) {
-      if (handled(err)) return;
-      fill(stage, ...head('Телефон с MFA Gate'), notice('error', err.message), button('Назад', { kind: 'secondary', iconName: 'arrow-left', onClick: () => enrollStep(st) }));
-      return;
-    }
-    const live = h('p', { class: 'hint', role: 'status', 'aria-live': 'polite', text: 'Ждём, когда телефон привяжется…' });
-    fill(stage, ...head('Телефон с MFA Gate', 'Привяжите телефон — затем подтвердите на нём первый вход.'), phoneSteps(data), live,
-      h('div', { class: 'auth-alt' }, button('Выбрать другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => enrollStep(st) })));
-    waitEnrolled('Телефон привязан');
+    const back = () => button('Выбрать другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => enrollStep(st) });
+    fill(stage, ...head('Телефон Android'), phoneGuide(() => waitEnrolled('Телефон подключён'), handled), h('div', { class: 'auth-alt' }, back()));
   }
 
   // телефон и мессенджер привязываются мимо этой страницы — узнаём об этом по смене стадии сессии
@@ -281,21 +267,34 @@ function authScreen(message, state) {
   get('/portal/sso', { request: ref }).then((r) => { site = r.name; start(); }).catch((err) => siteError(err.message));
 }
 
-// QR + секрет + поле кода: общий для первичной настройки и для добавления в кабинете
+const methodButton = (iconName, title, text, badge, onClick) => h('button', { type: 'button', class: 'choice method', on: { click: onClick } },
+  h('span', { class: 'c-title' }, icon(iconName), title, badge ? h('span', { class: 'chip accent', text: badge }) : null),
+  h('span', { class: 'c-text', text }));
+
+// Выбор способа по тому, какой у человека телефон, а не по названию технологии: общий для первой настройки и кабинета
+function methodChoice(st, go) {
+  const has = (k) => st.factors?.messengers.some((x) => x.kind === k);
+  return h('div', { class: 'methods' },
+    st.methods.includes('push') ? methodButton('smartphone', 'Телефон Android', 'Придёт уведомление, нажмёте одну кнопку.', 'Удобнее всего', go.push) : null,
+    st.methods.includes('totp') ? methodButton('key', st.methods.includes('push') ? 'iPhone или другой телефон' : 'Код из приложения', 'Приложение покажет шесть цифр, введёте их при входе.', null, go.totp) : null,
+    Object.keys(MESSENGER).filter((k) => st.methods.includes(k) && !has(k)).map((k) => methodButton(MESSENGER_ICON[k], `Через ${MESSENGER[k]}`, 'Бот компании пришлёт сообщение с кнопкой.', null, () => go.messenger(k))));
+}
+
+// Приложение с кодами: общий для первичной настройки и для добавления в кабинете
 function totpForm(data, confirm, onErr = () => false) {
   const errBox = h('div', { 'aria-live': 'polite' });
   const id = 'tc' + Math.random().toString(36).slice(2, 7);
   const code = h('input', { class: 'input otp-input', id, inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '000000' });
-  const submit = button('Подтвердить', { kind: 'primary', type: 'submit' });
-  const frm = h('form', { class: 'auth-panel', novalidate: true },
-    h('div', { class: 'qr-wrap' }, qrImage(data.qr_svg, 'QR-код для приложения-аутентификатора'),
-      h('div', { class: 'qr-side' }, h('ol', null,
-        h('li', { text: 'Откройте приложение-аутентификатор и нажмите «Добавить».' }),
-        h('li', { text: 'Отсканируйте QR-код или введите секрет вручную.' }),
-        h('li', { text: 'Введите шесть цифр, которые покажет приложение.' })))),
-    h('div', { class: 'field' }, h('span', { class: 'label', text: 'Секрет для ручного ввода' }), secretBox(data.secret.replace(/(.{4})/g, '$1 ').trim(), 'Скопировать секрет')),
-    h('div', { class: 'field' }, h('label', { for: id, text: 'Код из приложения' }), code),
-    errBox, submit);
+  const submit = button('Готово', { kind: 'primary', type: 'submit' });
+  const secret = secretBox(data.secret.replace(/(.{4})/g, '$1 ').trim(), 'Скопировать ключ');
+  const frm = h('form', { class: 'auth-panel', novalidate: true }, h('ol', { class: 'steps' },
+    h('li', null, h('strong', { text: 'Установите приложение с кодами' }), h('p', { class: 'muted', text: 'Подойдёт любое: «Яндекс Ключ», Google Authenticator, Microsoft Authenticator. Оно есть в магазине приложений телефона.' })),
+    onPhone ? h('li', null, h('strong', { text: 'Добавьте в него эту учётную запись' }), h('div', { class: 'btn-row' }, button('Открыть приложение', { kind: 'secondary', iconName: 'external-link', href: data.otpauth })),
+      h('details', null, h('summary', { text: 'Кнопка не сработала' }), h('p', { class: 'muted', text: 'Скопируйте ключ. В приложении выберите «Добавить» → «Ввести вручную» и вставьте его.' }), secret))
+      : h('li', null, h('strong', { text: 'Нажмите в нём «Добавить» и наведите камеру на этот код' }), qrImage(data.qr_svg, 'QR-код для приложения с кодами'),
+        h('details', null, h('summary', { text: 'Камера не читает код' }), h('p', { class: 'muted', text: 'В приложении выберите «Ввести вручную» и введите этот ключ.' }), secret)),
+    h('li', null, h('label', { for: id }, h('strong', { text: 'Введите шесть цифр, которые показывает приложение' })), code)),
+  errBox, submit);
   frm.addEventListener('submit', (e) => {
     e.preventDefault();
     clear(errBox);
@@ -313,50 +312,68 @@ function totpForm(data, confirm, onErr = () => false) {
 }
 
 function messengerSteps(data) {
-  return h('div', { class: 'qr-wrap' }, qrImage(data.qr_svg, `QR-код: бот в ${data.title}`),
+  return h('div', { class: 'qr-wrap' }, onPhone ? null : qrImage(data.qr_svg, `QR-код: бот в ${data.title}`),
     h('div', { class: 'qr-side' }, h('ol', null,
-      h('li', null, 'Наведите камеру телефона на код. ', h('a', { href: data.url, target: '_blank', rel: 'noopener noreferrer', text: `Или откройте ${data.title} на этом устройстве` }), '.'),
+      h('li', null, onPhone ? 'Откройте чат с ботом: ' : 'Наведите камеру телефона на код. Или ', h('a', { href: data.url, target: '_blank', rel: 'noopener noreferrer', text: onPhone ? `открыть ${data.title}` : `откройте ${data.title} на этом компьютере` }), '.'),
       h('li', { text: 'Нажмите «Старт» (или «Начать») в открывшемся чате с ботом.' }),
       h('li', { text: 'Бот ответит, что подключён.' })),
       h('p', { class: 'faint', text: `Ссылка действует ${data.minutes} минут и только для вас: не пересылайте её.` })));
 }
 
-function phoneSteps(data) {
-  return h('div', { class: 'qr-wrap' }, qrImage(data.qr_svg, 'QR-код привязки телефона'),
-    h('div', { class: 'qr-side' }, h('ol', null,
-      h('li', null, 'Установите на Android-телефон приложение MFA Gate Authenticator: ', appLinks(app), '.'),
-      h('li', { text: 'В приложении нажмите «Сканировать QR-код» (если телефон уже привязан к другому серверу — «Серверы» → «Привязать ещё сервер») и наведите камеру на этот код.' }),
-      h('li', { text: 'Разрешите уведомления: по ним вы будете подтверждать вход.' })),
-      h('p', { class: 'faint', text: `Код действует до ${fmtDate(data.expires_at)} и подходит для одного телефона.` })));
-}
-
-// Блок скачивания: на компьютере — QR-код (навести камеру телефона), на телефоне — кнопка
-function appBlock(d) {
-  return h('div', { class: 'app-block' },
-    h('p', { class: 'muted', text: `MFA Gate Authenticator подтверждает вход в VPN одним касанием. Android 8.0 и новее, версия ${d.version}.` }),
-    h('ul', { class: 'app-list' }, d.android.map((a) => h('li', { class: 'app-item' },
-      h('div', { class: 'app-qr' }, qrImage(a.qr_svg, `QR-код для скачивания: ${a.title}`)),
-      h('div', { class: 'app-text' }, h('strong', { text: a.title }), h('span', { class: 'muted', text: a.text }),
-        button('Скачать APK', { kind: a.flavor === 'gms' ? 'primary' : 'secondary', size: 'sm', iconName: 'download', href: a.url, ariaLabel: `Скачать APK: ${a.title}` }))))),
-    h('p', { class: 'faint', text: 'iPhone: подключите любое приложение-аутентификатор с кодами — Яндекс Ключ, Google Authenticator или Microsoft Authenticator.' }));
+// Телефон с MFA Gate: сначала приложение, потом привязка. По одному QR-коду на экране, чтобы их не перепутать.
+// waiting() вызывается, когда показана привязка: с этого момента страница ждёт телефон
+function phoneGuide(waiting, onErr = () => false) {
+  const box = h('div', { class: 'auth-panel' });
+  function install(flavor = 0) {
+    if (!app) return link();
+    const a = app.android[flavor];
+    fill(box, h('p', { class: 'step-of', text: 'Шаг 1 из 2' }), h('h2', { text: 'Установите приложение MFA Gate' }),
+      onAndroid ? button('Скачать приложение', { kind: 'secondary', iconName: 'download', href: a.url })
+        : [qrImage(a.qr_svg, 'QR-код для скачивания приложения'), h('p', { class: 'muted', text: 'Наведите камеру телефона на код и откройте ссылку.' })],
+      h('p', { class: 'muted', text: 'Откройте скачанный файл. Если телефон спросит, можно ли устанавливать приложения из этого источника, — разрешите.' }),
+      button('Приложение установлено', { kind: 'primary', onClick: link }),
+      app.android.length > 1 ? button(flavor ? 'Обычный телефон с Google' : 'Huawei или телефон без Google', { kind: 'ghost', onClick: () => install(1 - flavor) }) : null);
+  }
+  async function link() {
+    fill(box, h('p', { class: 'muted', role: 'status', text: 'Готовим…' }));
+    let data;
+    try { data = await post('/portal/devices/enrollment'); } catch (err) {
+      if (!onErr(err)) fill(box, notice('error', err.message), button('Попробовать снова', { kind: 'secondary', onClick: link }));
+      return;
+    }
+    fill(box, app ? h('p', { class: 'step-of', text: 'Шаг 2 из 2' }) : null, h('h2', { text: 'Подключите телефон' }),
+      onAndroid ? [button('Подключить этот телефон', { kind: 'primary', iconName: 'smartphone', href: data.uri }), h('p', { class: 'muted', text: 'Откроется приложение MFA Gate. Нажмите в нём «Привязать» и разрешите уведомления.' })]
+        : [qrImage(data.qr_svg, 'QR-код для подключения телефона'), h('p', { class: 'muted', text: 'Откройте на телефоне приложение MFA Gate, нажмите «Сканировать QR-код» и наведите камеру. Затем разрешите уведомления.' })],
+      h('p', { class: 'hint', role: 'status', 'aria-live': 'polite', text: `Ждём телефон. Код действует до ${fmtDate(data.expires_at).split(', ').pop()}.` }),
+      app ? button('Назад: установка приложения', { kind: 'ghost', iconName: 'arrow-left', onClick: () => install() }) : null);
+    waiting();
+  }
+  appInfo.then(() => install());
+  return box;
 }
 
 // Программа VPN: первой — кнопка для системы, с которой открыт кабинет
 function vpnBlock(d) {
   const ua = navigator.userAgent;
-  const mine = /Android|iPhone|iPad/.test(ua) ? '' : ua.includes('Windows') ? 'windows' : ua.includes('Mac OS') ? 'macos-arm64' : ua.includes('Linux') ? 'linux' : '';
+  const mine = ua.includes('Windows') ? 'windows' : ua.includes('Mac OS') ? 'macos-arm64' : ua.includes('Linux') ? 'linux' : '';
   const system = { windows: 'monitor', 'macos-arm64': 'apple', 'macos-x64': 'laptop', linux: 'terminal' };
-  const apps = d ? [...d.desktop].sort((x, y) => (y.os === mine) - (x.os === mine)) : [];
+  const link = (a, kind) => button(a.title, { kind, size: 'sm', iconName: system[a.os], href: a.url, ariaLabel: `Скачать программу: ${a.title}` });
+  const apps = d ? d.desktop : [];
+  const own = apps.filter((a) => a.os === mine || (mine === 'macos-arm64' && a.os === 'macos-x64')), rest = apps.filter((a) => !own.includes(a));
+  const file = (kind) => button('Скачать файл настроек', { kind, size: 'sm', iconName: 'download', href: '/api/v1/portal/vpn/profile' });
+  if (onAndroid) return h('div', { class: 'panel-body' }, h('ol', { class: 'steps vpn-steps' },
+    h('li', null, h('strong', { text: 'Скачайте файл настроек' }), h('div', { class: 'btn-row' }, file('primary'))),
+    h('li', null, h('strong', { text: 'Откройте приложение MFA Gate, раздел «VPN», и выберите этот файл' })),
+    h('li', null, h('strong', { text: 'Нажмите «Подключить»' }), h('p', { class: 'muted', text: 'Логин и пароль — как на рабочем компьютере.' }))));
+  if (onPhone) return h('div', { class: 'panel-body' }, h('p', { class: 'muted', text: 'Программы VPN для iPhone пока нет. Откройте эту страницу на компьютере или телефоне Android.' }));
   return h('div', { class: 'panel-body' }, h('ol', { class: 'steps vpn-steps' },
-    h('li', null, h('strong', { text: 'Установите программу MFA Gate VPN' }), h('div', { class: 'btn-row' }, apps.map((a) => button(a.title, { kind: a.os === mine ? 'primary' : 'secondary', size: 'sm', iconName: system[a.os], href: a.url, ariaLabel: `Скачать программу: ${a.title}` })))),
-    h('li', null, h('strong', { text: 'Скачайте профиль и перетащите его в окно программы' }), h('div', { class: 'btn-row' }, button('Скачать профиль', { kind: mine ? 'secondary' : 'primary', size: 'sm', iconName: 'download', href: '/api/v1/portal/vpn/profile' }))),
-    h('li', null, h('strong', { text: 'Нажмите «Подключиться»' }), h('p', { class: 'muted', text: 'Логин и пароль — как на рабочем компьютере. Затем подтвердите вход на телефоне или введите код.' }))),
-    h('p', { class: 'faint', text: 'При первом запуске система спросит, доверяете ли вы программе: в Windows нажмите «Подробнее» → «Выполнить в любом случае», в macOS — «Настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть».' }));
+    h('li', null, h('strong', { text: 'Установите программу MFA Gate VPN' }), h('div', { class: 'btn-row' }, (own.length ? own : apps).map((a) => link(a, a.os === mine ? 'primary' : 'secondary'))),
+      own.length ? h('details', null, h('summary', { text: 'Другая система' }), h('div', { class: 'btn-row' }, rest.map((a) => link(a, 'secondary')))) : null,
+      mine === 'windows' ? h('p', { class: 'muted', text: 'Если Windows покажет синее окно, нажмите «Подробнее» → «Выполнить в любом случае».' })
+        : mine === 'macos-arm64' ? h('p', { class: 'muted', text: 'Если macOS не откроет файл: «Системные настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть».' }) : null),
+    h('li', null, h('strong', { text: 'Скачайте файл настроек и перетащите его в окно программы' }), h('div', { class: 'btn-row' }, file('secondary'))),
+    h('li', null, h('strong', { text: 'Нажмите «Подключиться»' }), h('p', { class: 'muted', text: 'Логин и пароль — как на рабочем компьютере. Затем подтвердите вход телефоном.' }))));
 }
-
-// короткие ссылки для шага «установите приложение»
-const appLinks = (d) => (d ? h('span', null, h('a', { href: d.android[0].url, text: 'для телефонов с Google' }), ' или ', h('a', { href: d.android[1].url, text: 'без Google (Huawei и др.)' }))
-  : h('span', { text: 'файл выдаёт администратор' }));
 
 async function logout() {
   stop();
@@ -390,111 +407,92 @@ const greeting = (u) => { const w = (u.display_name || '').trim().split(/\s+/); 
 function render(content) {
   const f = me.factors;
   const total = factorCount(f);
-  const cell = (v, k, d, warn) => h('div', { class: 'cell' }, h('span', { class: 'v', text: num(v) }), h('span', { class: 'k', text: k }), h('span', { class: 'd' + (warn ? ' warn' : ''), text: d }));
   const refresh = async (state) => { me = state || await get('/portal/me'); render(content); };
-
-  const add = [
-    me.methods.includes('totp') ? button('Приложение', { kind: 'secondary', size: 'sm', iconName: 'plus', ariaLabel: 'Добавить приложение-аутентификатор', onClick: () => addTotp(refresh) }) : null,
-    me.methods.includes('push') ? button('Телефон', { kind: 'secondary', size: 'sm', iconName: 'plus', ariaLabel: 'Привязать телефон с MFA Gate', onClick: () => addPhone(refresh) }) : null,
-    ...Object.keys(MESSENGER).filter((k) => me.methods.includes(k) && !f.messengers.some((x) => x.kind === k)).map((k) => button(MESSENGER[k], { kind: 'secondary', size: 'sm', iconName: 'plus', ariaLabel: `Подключить ${MESSENGER[k]}`, onClick: () => addMessenger(k, refresh) })),
-  ].filter(Boolean);
-  const rows = [
-    ...f.devices.map((d) => ({ kind: 'push', id: d.id, title: d.name, sub: `Телефон · ${d.push === 'none' ? 'уведомления через постоянное соединение' : 'push-уведомления'}`, added: d.created_at, used: d.last_seen_at, usedLabel: 'на связи' })),
-    ...f.totp.map((t) => ({ kind: 'totp', id: t.id, title: t.name, sub: 'Приложение-аутентификатор · код TOTP', added: t.created_at, used: t.last_used_at, usedLabel: 'использован' })),
-    ...f.messengers.map((x) => ({ kind: x.kind, id: x.id, title: MESSENGER[x.kind], sub: x.name || 'Сообщение бота с кнопками', added: x.created_at, used: x.last_used_at, usedLabel: 'использован' })),
-  ];
-  const DROP = {   // вопрос, кнопка, что сказать потом, запрос
-    push: ['Отвязать телефон?', 'Отвязать', 'Телефон отвязан', (id) => post(`/portal/devices/${id}/revoke`)],
-    totp: ['Удалить приложение?', 'Удалить', 'Приложение удалено', (id) => del(`/portal/totp/${id}`)],
-    ...Object.fromEntries(Object.entries(MESSENGER).map(([k, t]) => [k, [`Отвязать ${t}?`, 'Отвязать', `${t} отвязан`, (id) => del(`/portal/messengers/${id}`)]])),
+  const add = () => {
+    const m = modal({ title: 'Добавить способ', body: methodChoice(me, { totp: () => { m.close(); addTotp(refresh); }, push: () => { m.close(); addPhone(refresh); }, messenger: (k) => { m.close(); addMessenger(k, refresh); } }) });
   };
-  const removeFactor = (r) => confirmDialog({
-    title: DROP[r.kind][0], target: r.title, danger: true, confirmLabel: DROP[r.kind][1],
-    text: 'Этим способом больше нельзя будет подтвердить вход. Если телефон потерян — правильное решение.',
-    action: async () => { refresh(await DROP[r.kind][3](r.id)); toast(DROP[r.kind][2]); },
+
+  // одно следующее действие вместо счётчиков: человеку надо знать, всё ли в порядке и что нажать
+  const codesLeft = f.backup_codes_left;
+  const next = !total ? ['warning', 'Подключите телефон', 'Без него вы не сможете войти в рабочие сервисы.', button('Подключить', { kind: 'primary', onClick: add })]
+    : !codesLeft ? ['warning', 'Остался один шаг: запасные коды', 'Если телефон потеряется, с таким кодом вы войдёте сюда и подключите новый. Распечатайте коды или сохраните в надёжном месте.', button('Создать коды', { kind: 'primary', onClick: () => newBackupCodes(refresh, 0) })]
+      : ['ok', 'Всё настроено', 'Ничего делать не нужно. При входе в рабочие сервисы вводите пароль и подтверждайте вход телефоном.', null];
+  const status = h('section', { class: 'panel next-step', dataset: { s: next[0] }, 'aria-label': 'Состояние' },
+    h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon(next[0] === 'ok' ? 'shield-check' : 'shield-alert')), h('div', null, h('h2', { text: next[1] }), h('p', { class: 'muted', text: next[2] })), next[3]);
+
+  const DROP = {   // запрос, что сказать потом
+    push: [(id) => post(`/portal/devices/${id}/revoke`), 'Телефон отключён'],
+    totp: [(id) => del(`/portal/totp/${id}`), 'Приложение отключено'],
+    ...Object.fromEntries(Object.entries(MESSENGER).map(([k, t]) => [k, [(id) => del(`/portal/messengers/${id}`), `${t} отключён`]])),
+  };
+  const rows = [
+    ...f.devices.map((d) => ({ kind: 'push', id: d.id, title: d.name, sub: 'Телефон: уведомление с кнопкой', used: d.last_seen_at })),
+    ...f.totp.map((t) => ({ kind: 'totp', id: t.id, title: t.name, sub: 'Код из шести цифр', used: t.last_used_at })),
+    ...f.messengers.map((x) => ({ kind: x.kind, id: x.id, title: MESSENGER[x.kind], sub: x.name || 'Сообщение бота с кнопкой', used: x.last_used_at })),
+  ];
+  const drop = (r) => confirmDialog({
+    title: `Отключить «${r.title}»?`, danger: true, confirmLabel: 'Отключить',
+    text: 'Подтвердить вход этим способом больше не получится. Если телефон потерян — так и нужно.',
+    action: async () => { refresh(await DROP[r.kind][0](r.id)); toast(DROP[r.kind][1]); },
   });
   const factorsPanel = panel({
-    title: 'Способы входа', count: total, actions: add,
-    body: rows.length ? table({
-      caption: 'Подключённые способы подтверждения входа',
-      columns: [
-        { label: 'Способ', primary: true, render: (r) => h('div', { class: 'factor' }, h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon(ASK[r.kind]?.icon || 'key')), cellMain(r.title, r.sub)) },
-        { label: 'Добавлен', opt: 1, render: (r) => timeEl(r.added) },
-        { label: 'Активность', render: (r) => (r.used ? h('span', null, r.usedLabel + ' ', timeEl(r.used)) : h('span', { class: 'faint', text: 'ещё не использовался' })) },
-        { cls: 'act', srLabel: 'Действия', render: (r) => (total > 1 ? actionMenu([{ label: DROP[r.kind][1], icon: 'trash-2', danger: true, onSelect: () => removeFactor(r) }], `Действия: ${r.title}`) : h('span')) },
-      ],
-      rows,
-    }) : h('div', { class: 'panel-body' }, empty({ iconName: 'shield-alert', title: 'Нет ни одного способа входа', text: 'Вы вошли по резервному коду. Подключите приложение, телефон или мессенджер, иначе не сможете подключиться к VPN.', compact: true })),
-    foot: total === 1 ? h('span', { class: 'muted', text: 'Единственный способ удалить нельзя — сначала подключите второй.' }) : null,
-  });
-
-  const codesLeft = f.backup_codes_left;
-  const backupPanel = panel({
-    title: 'Резервные коды',
-    body: h('div', { class: 'panel-body stack-s' },
-      h('p', { class: 'muted', text: 'Одноразовые коды для входа в личный кабинет, если телефона нет под рукой. Войдя по коду, вы сможете привязать новый телефон.' }),
-      codesLeft ? h('p', null, h('strong', { text: `${num(codesLeft)} ${plural(codesLeft, ['код остался', 'кода осталось', 'кодов осталось'])}` })) : notice('warning', 'Кодов нет. Создайте их и сохраните в надёжном месте.'),
-      button(codesLeft ? 'Создать новые' : 'Создать коды', { kind: codesLeft ? 'secondary' : 'primary', iconName: 'list-checks', onClick: () => newBackupCodes(refresh, codesLeft) })),
+    title: 'Чем вы подтверждаете вход',
+    body: rows.length ? h('ul', { class: 'sessions' }, rows.map((r) => h('li', null,
+      h('div', { class: 'factor' }, h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon(ASK[r.kind]?.icon || 'key')), h('div', { class: 'cell-main' }, h('span', { class: 't1', text: r.title }), h('span', { class: 't2' }, r.sub, r.used ? [', последний раз ', timeEl(r.used)] : null))),
+      total > 1 ? button('Отключить', { kind: 'ghost', size: 'sm', ariaLabel: `Отключить ${r.title}`, onClick: () => drop(r) }) : null)))
+      : h('div', { class: 'panel-body' }, h('p', { class: 'muted', text: 'Пока ничем. Вы вошли по запасному коду.' })),
+    foot: button('Добавить ещё', { kind: 'ghost', size: 'sm', iconName: 'plus', onClick: add }),
   });
 
   const sites = h('div', { hidden: true });   // появится, если сотруднику есть что открыть
   get('/portal/apps').then(({ items }) => {
     if (!items.length) return;
     sites.hidden = false;
-    fill(sites, panel({ title: 'Сайты', count: items.length, body: h('div', { class: 'panel-body choices' }, items.map((a) => h('a',
+    fill(sites, panel({ title: 'Мои сайты', body: h('div', { class: 'panel-body choices', dataset: { n: '2' } }, items.map((a) => h('a',
       { class: 'choice method', href: a.url || `#/sso/app:${a.id}`, ...(a.url ? { target: '_blank', rel: 'noopener' } : { on: { click: () => setTimeout(() => apply(me)) } }) },
       h('span', { class: 'c-title' }, icon(a.url ? 'external-link' : 'log-in'), a.name), a.description ? h('span', { class: 'c-text', text: a.description }) : null))) }));
   }).catch(() => {});   // без плиток кабинет полностью работает
 
   const vpnBody = h('div');
-  const vpnPanel = me.vpn ? panel({ title: 'Подключение к VPN', body: vpnBody }) : null;
-  if (vpnPanel) appInfo.then((d) => fill(vpnBody, vpnBlock(d)));
-  const appBody = h('div', { class: 'panel-body' }, loadingRegion(2));
-  const appPanel = panel({ title: 'Приложение для телефона', body: appBody });
-  const historyBody = h('div', null, loadingRegion(4));
-  const sessionsBody = h('div', null, loadingRegion(2));
-  const help = panel({
-    title: 'Если телефон потерян',
-    body: h('div', { class: 'panel-body stack-s' },
-      h('p', { class: 'muted', text: 'Отвяжите его здесь, если можете войти другим способом или резервным кодом. Если войти нечем — обратитесь к администратору: он отзовёт телефон и разрешит настроить новый.' })),
-  });
+  if (me.vpn) appInfo.then((d) => fill(vpnBody, vpnBlock(d)));
 
-  fill(content, h('div', { class: 'grid' },
-    h('header', { class: 'c-12 page-head' }, h('div', { class: 'titles' }, h('h1', { text: `Здравствуйте, ${greeting(me)}` }),
-      h('p', { class: 'page-desc', text: 'Здесь настраивается второй фактор для VPN и корпоративных сервисов: что подключено, где использовалось и как восстановить доступ.' }))),
-    h('section', { class: 'c-12 panel', 'aria-label': 'Состояние защиты' }, h('div', { class: 'ledger', 'data-n': '3' },
-      cell(total, plural(total, ['способ входа', 'способа входа', 'способов входа']), total > 1 ? 'есть запасной способ' : total ? 'добавьте запасной способ' : 'вход в VPN невозможен', total < 2),
-      cell(f.devices.length, plural(f.devices.length, ['телефон', 'телефона', 'телефонов']), f.devices.length ? 'подтверждение одним касанием' : 'push не подключён'),
-      cell(codesLeft, 'резервных кодов', codesLeft ? 'на случай потери телефона' : 'не созданы', !codesLeft))),
-    h('div', { class: 'c-8 stack' }, sites, factorsPanel, vpnPanel, panel({ title: 'История входов', body: historyBody })),
-    h('div', { class: 'c-4 stack' }, backupPanel, appPanel, panel({ title: 'Сеансы личного кабинета', body: sessionsBody }), help)));
-  appInfo.then((d) => (d ? fill(appBody, appBlock(d)) : appPanel.remove()));
-
-  get('/portal/history').then((r) => fill(historyBody, r.items.length ? table({
+  // редкое — свёрнуто и загружается, только когда открыли
+  const more = (title, load, body = h('div', null, loadingRegion(2))) => {
+    const el = h('details', null, h('summary', { text: title }), body);
+    if (load) el.addEventListener('toggle', () => el.open && load(body), { once: true });
+    return el;
+  };
+  const loadHistory = (body) => get('/portal/history').then((r) => fill(body, r.items.length ? table({
     caption: 'Последние входы',
     columns: [
       { label: 'Когда', primary: true, render: (x) => cellMain(fmtDate(x.at), x.source_ip || '') },
-      { label: 'Куда', render: (x) => cellMain(x.resource || CHANNEL[x.channel] || x.channel, CHANNEL[x.channel] || '') },
-      { label: 'Способ', opt: 1, render: (x) => METHOD[x.method] || x.method },
+      { label: 'Куда', render: (x) => x.resource || CHANNEL[x.channel] || x.channel },
+      { label: 'Чем подтверждён', opt: 1, render: (x) => ({ push: 'Телефон', totp: 'Код' })[x.method] || METHOD[x.method] || '—' },
       { label: 'Результат', render: (x) => { const [s, t] = REQUEST_STATUS[x.status] || ['neutral', x.status]; return h('div', { class: 'cell-main' }, statusBadge(s, t), x.reason ? h('span', { class: 't2', text: x.reason }) : null); } },
     ],
     rows: r.items,
-  }) : h('div', { class: 'panel-body' }, empty({ iconName: 'history', title: 'Входов пока не было', compact: true }))))
-    .catch((err) => fill(historyBody, h('div', { class: 'panel-body' }, errorState(err))));
+  }) : empty({ iconName: 'history', title: 'Входов пока не было', compact: true }))).catch((err) => fill(body, errorState(err)));
+  const loadSessions = (body) => get('/portal/sessions').then((r) => fill(body, h('ul', { class: 'sessions' }, r.items.map((s) => h('li', null,
+    h('div', { class: 'cell-main' }, h('span', { class: 't1', text: s.current ? 'Это окно' : (s.ip || 'Другое устройство') }), h('span', { class: 't2' }, 'вход ', timeEl(s.created_at), s.current && s.ip ? ` · ${s.ip}` : '')),
+    s.current ? h('span', { class: 'chip accent', text: 'сейчас' }) : button('Выйти там', { kind: 'ghost', size: 'sm', onClick: async () => {
+      try { await del(`/portal/sessions/${s.id}`); toast('Кабинет там закрыт'); loadSessions(body); } catch (err) { toastError(err); }
+    } })))))).catch((err) => fill(body, errorState(err)));
 
-  const loadSessions = () => get('/portal/sessions').then((r) => fill(sessionsBody, h('ul', { class: 'sessions' }, r.items.map((s) => h('li', null,
-    h('div', { class: 'cell-main' }, h('span', { class: 't1', text: s.current ? 'Этот сеанс' : (s.ip || 'Другой сеанс') }), h('span', { class: 't2' }, 'вход ', timeEl(s.created_at), s.current && s.ip ? ` · ${s.ip}` : '')),
-    s.current ? h('span', { class: 'chip accent', text: 'сейчас' }) : button('Завершить', { kind: 'ghost', size: 'sm', onClick: async () => {
-      try { await del(`/portal/sessions/${s.id}`); toast('Сеанс завершён'); loadSessions(); } catch (err) { toastError(err); }
-    } }))))))
-    .catch((err) => fill(sessionsBody, h('div', { class: 'panel-body' }, errorState(err))));
-  loadSessions();
+  fill(content, h('div', { class: 'simple' },
+    h('h1', { text: `Здравствуйте, ${greeting(me)}` }),
+    status, sites, me.vpn ? panel({ title: 'Работа из дома (VPN)', body: vpnBody }) : null, factorsPanel,
+    panel({ title: 'Дополнительно', cls: 'more', body: h('div', { class: 'panel-body' },
+      more('Потерял или сменил телефон', null, h('ol', { class: 'steps' },
+        h('li', { text: 'Нажмите «Добавить ещё» и подключите новый телефон.' }), h('li', { text: 'Отключите старый в списке выше.' }), h('li', { text: 'Если войти сюда нечем, позвоните администратору: он разрешит настроить всё заново.' }))),
+      codesLeft ? more('Запасные коды', null, h('div', { class: 'stack-s' }, h('p', { class: 'muted', text: `Осталось ${num(codesLeft)} ${plural(codesLeft, ['код', 'кода', 'кодов'])}. Каждый открывает этот кабинет один раз, если телефона нет под рукой.` }),
+        h('div', { class: 'btn-row' }, button('Создать новые', { kind: 'secondary', size: 'sm', onClick: () => newBackupCodes(refresh, codesLeft) })))) : null,
+      more('История входов', loadHistory), more('Где открыт мой кабинет', loadSessions)) })));
 }
 
 async function addTotp(refresh) {
   let data;
   try { data = await post('/portal/totp'); } catch (err) { toastError(err); return; }
-  const m = modal({ title: 'Приложение-аутентификатор', subtitle: 'Новый способ входа', size: 'lg',
+  const m = modal({ title: 'Код из приложения',
     body: totpForm(data, async (code) => { const st = await post(`/portal/totp/${encodeURIComponent(data.factor_id)}/confirm`, { code }); m.close(); toast('Приложение подключено'); refresh(st); }) });
 }
 
@@ -502,7 +500,7 @@ async function addMessenger(kind, refresh) {
   let data;
   try { data = await post(`/portal/messengers/${kind}/link`); } catch (err) { toastError(err); return; }
   let timer = 0;
-  const m = modal({ title: `Подключить ${MESSENGER[kind]}`, subtitle: 'Новый способ входа', size: 'lg', body: h('div', { class: 'stack-s' }, messengerSteps(data)),
+  const m = modal({ title: `Подключить ${MESSENGER[kind]}`, body: h('div', { class: 'stack-s' }, messengerSteps(data)),
     actions: [button('Готово', { kind: 'secondary', onClick: () => m.close() })], onClose: () => { clearInterval(timer); refresh(); } });
   timer = setInterval(async () => {
     try {
@@ -512,32 +510,30 @@ async function addMessenger(kind, refresh) {
   }, 3000);
 }
 
-async function addPhone(refresh) {
-  let data;
-  try { data = await post('/portal/devices/enrollment'); } catch (err) { toastError(err); return; }
+function addPhone(refresh) {
   const before = me.factors.devices.length;
-  const live = h('p', { class: 'hint', role: 'status', 'aria-live': 'polite', text: 'Ждём, когда телефон привяжется…' });
   let timer = 0;
-  const m = modal({ title: 'Привязать телефон', subtitle: 'MFA Gate Authenticator для Android', size: 'lg', body: h('div', { class: 'stack-s' }, phoneSteps(data), live),
-    actions: [button('Готово', { kind: 'secondary', onClick: () => m.close() })], onClose: () => { clearInterval(timer); refresh(); } });
-  timer = setInterval(async () => {
-    try {
-      const st = await get('/portal/me');
-      if (st.factors && st.factors.devices.length > before) { clearInterval(timer); me = st; toast('Телефон привязан'); m.close(); }
-    } catch { clearInterval(timer); }
-  }, 3000);
+  const m = modal({ title: 'Телефон Android', onClose: () => { clearInterval(timer); refresh(); }, body: phoneGuide(() => {
+    clearInterval(timer);
+    timer = setInterval(async () => {
+      try {
+        const st = await get('/portal/me');
+        if (st.factors && st.factors.devices.length > before) { clearInterval(timer); me = st; toast('Телефон подключён'); m.close(); }
+      } catch { clearInterval(timer); }
+    }, 3000);
+  }) });
 }
 
 async function newBackupCodes(refresh, hadCodes) {
-  if (hadCodes && !await confirmDialog({ title: 'Создать новые резервные коды?', text: 'Прежние неиспользованные коды перестанут действовать.', confirmLabel: 'Создать', action: async () => {} })) return;
+  if (hadCodes && !await confirmDialog({ title: 'Создать новые запасные коды?', text: 'Прежние неиспользованные коды перестанут действовать.', confirmLabel: 'Создать', action: async () => {} })) return;
   let codes;
   try { ({ codes } = await post('/portal/backup-codes')); } catch (err) { toastError(err); return; }
   const text = codes.join('\n');
   const download = () => {
-    const a = h('a', { href: URL.createObjectURL(new Blob([`Резервные коды MFA Gate (${me.login})\n\n${text}\n`], { type: 'text/plain' })), download: 'mfa-gate-backup-codes.txt' });
+    const a = h('a', { href: URL.createObjectURL(new Blob([`Запасные коды MFA Gate (${me.login})\n\n${text}\n`], { type: 'text/plain' })), download: 'mfa-gate-backup-codes.txt' });
     document.body.append(a); a.click(); a.remove();
   };
-  modal({ title: 'Резервные коды', subtitle: 'Каждый код срабатывает один раз', dismissible: true,
+  modal({ title: 'Запасные коды', subtitle: 'Каждый код срабатывает один раз', dismissible: true,
     body: h('div', { class: 'stack-s' }, notice('warning', 'Сохраните коды сейчас: после закрытия окна их нельзя будет посмотреть снова.'),
       h('ol', { class: 'codes' }, codes.map((c) => h('li', null, h('code', { text: c }))))),
     actions: [button('Скачать', { kind: 'secondary', iconName: 'download', onClick: download }),

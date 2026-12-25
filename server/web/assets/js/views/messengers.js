@@ -46,7 +46,7 @@ export async function messengersPage(ctx) {
         h('div', null, h('dt', { text: 'Бот' }), h('dd', null, link(m.kind === 'telegram' ? `https://t.me/${m.username}` : `https://max.ru/${m.username}`, `@${m.username}`))),
         h('div', null, h('dt', { text: 'Подключили' }), h('dd', { text: `${num(m.linked)} ${plural(m.linked, ['сотрудник', 'сотрудника', 'сотрудников'])}` })),
         h('div', null, h('dt', { text: 'Как приходят ответы' }), h('dd', { text: m.webhook ? 'MAX сам обращается к внешнему адресу' : 'сервер опрашивает мессенджер' }))),
-      m.kind === 'max' && !m.webhook ? notice('warning', 'MAX разрешает опрос только для проверки. Для работы опубликуйте внешний адрес для телефонов по HTTPS на порту 443 — раздел «Адреса и публикация».') : null,
+      m.kind === 'max' && !m.webhook ? notice('warning', 'MAX разрешает опрос только для проверки. Для работы опубликуйте внешний адрес для телефонов по HTTPS на порту 443 — раздел «Настройки → Адреса».') : null,
       writable ? h('div', { class: 'btn-row' }, button('Сменить токен', { iconName: 'key', onClick: () => connect(m) }), button('Отключить', { kind: 'danger-ghost', onClick: () => disconnect(m) })) : null,
     ] : [
       h('ol', { class: 'steps' }, STEPS[m.kind].map((s) => h('li', null, h('span', null, ...s)))),
@@ -54,12 +54,12 @@ export async function messengersPage(ctx) {
     ])),
   });
   main.replaceChildren(
-    pageHead({ title: 'Мессенджеры', desc: 'Сотрудник подтверждает вход кнопкой в Telegram или MAX. Бот свой у каждой организации, отдельное приложение ставить не нужно.' }),
+    pageHead({ title: 'Telegram и MAX', desc: 'Сотрудник подтверждает вход кнопкой в Telegram или MAX. Бот свой у каждой организации, отдельное приложение ставить не нужно.' }),
     h('div', { class: 'grid stretch' },
       ...d.items.map((m) => h('div', { class: 'c-6' }, card(m))),
       h('div', { class: 'c-12' }, panel({ title: 'Что важно знать', body: h('ul', { class: 'panel-body notes' },
-        h('li', null, icon('user-round'), h('span', { text: 'Сотрудник подключает мессенджер сам: личный кабинет → «Способы входа» → «Telegram» или «MAX».' })),
-        h('li', null, icon('shield'), h('span', null, 'Кому какой способ разрешён, решают ', h('a', { href: '#/policies', text: 'политики' }), '. В уже созданных политиках мессенджеры выключены.')),
+        h('li', null, icon('user-round'), h('span', { text: 'Сотрудник подключает мессенджер сам: личный кабинет → «Добавить ещё» → «Telegram» или «MAX».' })),
+        h('li', null, icon('shield'), h('span', null, 'Кому какой способ разрешён, решают ', h('a', { href: '#/policies', text: 'правила входа' }), '. В уже созданных правилах мессенджеры выключены.')),
         h('li', null, icon('lock'), h('span', { text: 'В панель управления мессенджер не пускает: администратору нужен телефон с MFA Gate или код. Мессенджер защищён слабее — его могут увести вместе с номером.' })),
         h('li', null, icon('wifi-off'), h('span', { text: 'Нет прямого доступа к мессенджеру с сервера? Укажите прокси: MFA_GATE_MESSENGER_PROXY в deploy/.env.' })))}))));
 }
