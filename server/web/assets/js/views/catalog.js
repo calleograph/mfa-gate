@@ -32,7 +32,7 @@ const VPN = [
 const SERVERS = [
   { icon: 'terminal', title: 'Linux', text: 'Вход по SSH.', perm: 'apiclients:write', open: (d) => connectServer(d.reload, 'linux') },
   { icon: 'monitor', title: 'Windows', text: 'Удалённый рабочий стол (RDP) и вход за самим компьютером.', perm: 'apiclients:write', open: (d) => connectServer(d.reload, 'windows') },
-  { icon: 'circle-dashed', title: 'Только название', text: 'Пустой ресурс для политик: подключите к нему что-нибудь позже.', open: (d) => d.openForm() },
+  { icon: 'circle-dashed', title: 'Только название', text: 'Чтобы задать правила заранее: подключите к нему что-нибудь позже.', open: (d) => d.openForm() },
 ];
 
 // d: { ctx, reload, openForm }

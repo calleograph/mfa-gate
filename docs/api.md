@@ -22,7 +22,7 @@ MFA Gate предоставляет три программных интерфе
 
 ### Ключ API (интеграции)
 
-Ключ создаётся в панели («API-клиенты» → «Создать ключ») или командой на сервере из каталога `deploy/` (compose читает `deploy/.env` и `compose.override.yml` из текущего каталога):
+Ключ создаётся в панели («Ключи API» → «Создать ключ») или командой на сервере из каталога `deploy/` (compose читает `deploy/.env` и `compose.override.yml` из текущего каталога):
 
 ```bash
 cd /opt/mfa-gate/deploy && sudo docker compose exec api python -m mfa_gate create-api-client "Портал" --scopes auth:write

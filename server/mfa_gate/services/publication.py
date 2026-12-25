@@ -1,4 +1,4 @@
-"""Карта адресов для экрана «Адреса и публикация»: что куда опубликовать на reverse proxy и межсетевом экране (docs/network.md)."""
+"""Карта адресов для экрана «Адреса»: что куда опубликовать на reverse proxy и межсетевом экране (docs/network.md)."""
 from __future__ import annotations
 
 from urllib.parse import urlsplit

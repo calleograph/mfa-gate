@@ -16,34 +16,36 @@ const app = document.getElementById('app');
 const state = { me: null, perms: new Set() };
 export const can = (perm) => state.perms.has('*') || state.perms.has(perm);
 
+// Шесть разделов по задачам администратора; внутри раздела — вкладки. Видны только разрешённые роли.
 const NAV = [
-  { items: [{ path: '/', label: 'Обзор', icon: 'layout-dashboard', perm: 'system:read' }] },
-  { group: 'Доступ', items: [
-    { path: '/users', label: 'Пользователи', icon: 'user-round', perm: 'users:read' },
-    { path: '/groups', label: 'Группы', icon: 'users', perm: 'groups:read' },
-    { path: '/devices', label: 'Устройства', icon: 'smartphone', perm: 'devices:read' },
-    { path: '/policies', label: 'Политики', icon: 'shield', perm: 'policies:read' },
+  { label: 'Обзор', icon: 'layout-dashboard', tabs: [{ path: '/', perm: 'system:read' }] },
+  { label: 'Сотрудники', icon: 'users', tabs: [
+    { path: '/users', label: 'Пользователи', perm: 'users:read' },
+    { path: '/groups', label: 'Группы', perm: 'groups:read' },
+    { path: '/devices', label: 'Телефоны', perm: 'devices:read' },
   ] },
-  { group: 'Интеграции', items: [
-    { path: '/resources', label: 'Ресурсы', icon: 'app-window', perm: 'resources:read' },
-    { path: '/vpn', label: 'VPN-шлюз', icon: 'globe-lock', perm: 'resources:read' },
-    { path: '/servers', label: 'Серверы', icon: 'server', perm: 'resources:read' },
-    { path: '/messengers', label: 'Мессенджеры', icon: 'message-circle', perm: 'resources:read' },
-    { path: '/radius', label: 'RADIUS-клиенты', icon: 'router', perm: 'radius:read' },
-    { path: '/api-clients', label: 'API-клиенты', icon: 'braces', perm: 'apiclients:read' },
-    { path: '/ldap', label: 'LDAP / AD', icon: 'folder-tree', perm: 'ldap:read' },
+  { label: 'Что защищаем', icon: 'shield-check', tabs: [
+    { path: '/resources', label: 'Все ресурсы', perm: 'resources:read' },
+    { path: '/vpn', label: 'Встроенный VPN', perm: 'resources:read' },
+    { path: '/radius', label: 'VPN-шлюзы', perm: 'radius:read' },
+    { path: '/servers', label: 'Серверы', perm: 'resources:read' },
+    { path: '/api-clients', label: 'Ключи API', perm: 'apiclients:read' },
   ] },
-  { group: 'Контроль', items: [
-    { path: '/history', label: 'История входов', icon: 'history', perm: 'requests:read' },
-    { path: '/audit', label: 'Журнал', icon: 'scroll-text', perm: 'audit:read' },
+  { label: 'Правила входа', icon: 'list-checks', tabs: [{ path: '/policies', perm: 'policies:read' }] },
+  { label: 'История', icon: 'history', tabs: [
+    { path: '/history', label: 'Входы', perm: 'requests:read' },
+    { path: '/problems', label: 'Проблемы входа', perm: 'requests:read' },
+    { path: '/audit', label: 'Действия администраторов', perm: 'audit:read' },
   ] },
-  { group: 'Система', items: [
-    { path: '/publication', label: 'Адреса и публикация', icon: 'waypoints', perm: 'system:read' },
-    { path: '/diagnostics', label: 'Диагностика', icon: 'stethoscope', perm: 'system:read' },
+  { label: 'Настройки', icon: 'waypoints', tabs: [
+    { path: '/ldap', label: 'Домен (AD)', perm: 'ldap:read' },
+    { path: '/messengers', label: 'Telegram и MAX', perm: 'resources:read' },
+    { path: '/publication', label: 'Адреса', perm: 'system:read' },
+    { path: '/diagnostics', label: 'Проверка системы', perm: 'system:read' },
   ] },
 ];
-// разделы без своего пункта меню подсвечивают родительский: «Проблемы входа» — вид «Истории входов»
-const NAV_ALIAS = { '/problems': '/history' };
+const allowedTabs = (s) => s.tabs.filter((x) => can(x.perm));
+const firstAllowed = () => NAV.map((s) => ({ label: s.label, path: allowedTabs(s)[0]?.path })).find((s) => s.path);
 
 const ROUTES = [
   ['/', overview, 'system:read'],
@@ -89,18 +91,11 @@ function buildShell() {
   const initials = (me.display_name || me.login).split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
   navLinks = [];
   const nav = h('nav', { class: 'nav', 'aria-label': 'Разделы' });
-  for (const g of NAV) {
-    const items = g.items.filter((it) => can(it.perm));
-    if (!items.length) continue;
-    const gid = g.group ? 'ng-' + g.group : null;
-    nav.append(h('div', { class: 'nav-group', role: g.group ? 'group' : null, 'aria-labelledby': gid },
-      g.group ? h('div', { class: 'nav-label', id: gid, text: g.group }) : null,
-      h('ul', null, items.map((it) => {
-        const a = h('a', { href: '#' + it.path, dataset: { path: it.path } }, icon(it.icon), it.label);
-        navLinks.push(a);
-        return h('li', null, a);
-      }))));
-  }
+  nav.append(h('ul', null, NAV.filter((s) => allowedTabs(s).length).map((s) => {
+    const a = h('a', { href: '#' + allowedTabs(s)[0].path }, icon(s.icon), s.label);
+    navLinks.push([s, a]);
+    return h('li', null, a);
+  })));
   const closeBtn = iconButton('x', 'Закрыть меню', () => toggleNav(false));
   const sidebar = h('aside', { class: 'sidebar', id: 'sidebar', 'aria-label': 'Навигация' },
     h('div', { class: 'side-head' }, h('a', { class: 'brand', href: '#/' }, brandMark(), 'MFA Gate'), closeBtn),
@@ -161,15 +156,17 @@ async function render() {
   if (location.hash !== curHash) { prevHash = curHash; curHash = location.hash; }
   routeAbort?.abort();
   routeAbort = new AbortController();
-  const raw = '/' + (path.split('/')[1] || '');
-  const section = NAV_ALIAS[raw] || raw;
-  navLinks.forEach((a) => (a.dataset.path === section ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
-  navLinks.find((a) => a.dataset.path === section)?.scrollIntoView({ block: 'nearest' });   // меню длиннее экрана — текущий раздел виден
+  const here = '/' + (path.split('/')[1] || '');
+  const section = NAV.find((s) => s.tabs.some((x) => x.path === here));
+  navLinks.forEach(([s, a]) => (s === section ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   if (shell.classList.contains('nav-open')) { shell.classList.remove('nav-open'); menuBtn.setAttribute('aria-expanded', 'false'); }
-  clear(mainEl);
+  const tabs = section ? allowedTabs(section) : [];
+  const view = h('div', { class: 'view' });
+  fill(mainEl, tabs.length > 1 ? h('nav', { class: 'tabs', 'aria-label': section.label }, tabs.map((x) => h('a', { href: '#' + x.path, 'aria-current': x.path === here ? 'page' : null, text: x.label }))) : null, view);
+  mainEl.querySelector('.tabs [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   const m = match(path);
   const ctx = {
-    main: mainEl, query, params: m?.params || {}, signal: routeAbort.signal, can, me: state.me, prev: prevHash,
+    main: view, query, params: m?.params || {}, signal: routeAbort.signal, can, me: state.me, prev: prevHash,
     navigate: (hash) => { location.hash = hash; },
     // фильтры и страница — в адресе без новой записи истории; «назад» ведёт на предыдущий раздел
     setQuery(obj) {
@@ -181,17 +178,17 @@ async function render() {
   };
   if (!m) {
     setTitle('Не найдено');
-    mainEl.append(empty({ iconName: 'circle-alert', title: 'Такой страницы нет', text: 'Проверьте адрес или вернитесь на обзор.', action: button('На обзор', { href: '#/' }) }));
+    view.append(empty({ iconName: 'circle-alert', title: 'Такой страницы нет', text: 'Проверьте адрес или вернитесь на обзор.', action: button('На обзор', { href: '#/' }) }));
   } else if (m.perm && !can(m.perm)) {
     setTitle('Нет доступа');
-    const first = NAV.flatMap((g) => g.items).find((it) => can(it.perm));
-    mainEl.append(empty({ iconName: 'lock', title: 'Раздел недоступен для вашей роли', text: `Нужно право ${m.perm}. Его выдаёт главный администратор.`, action: first ? button(first.label, { href: '#' + first.path }) : null }));
+    const first = firstAllowed();
+    view.append(empty({ iconName: 'lock', title: 'Раздел недоступен для вашей роли', text: `Нужно право ${m.perm}. Его выдаёт главный администратор.`, action: first ? button(first.label, { href: '#' + first.path }) : null }));
   } else {
     try { await m.view(ctx); } catch (err) {
       if (err?.name === 'AbortError') return;
       console.error(err);
       if (err?.status === 401) return;
-      clear(mainEl).append(errorState(err, render));
+      clear(view).append(errorState(err, render));
     }
   }
   if (!firstRender) { const h1 = mainEl.querySelector('h1'); if (h1) { h1.tabIndex = -1; h1.focus({ preventScroll: true }); } window.scrollTo(0, 0); }
@@ -221,7 +218,7 @@ function start(me) {
   firstRender = true;
   // администратор без права на обзор попадает в первый доступный раздел
   if (!location.hash || location.hash === '#/' || location.hash === '#') {
-    if (!can('system:read')) { const first = NAV.flatMap((g) => g.items).find((it) => can(it.perm)); if (first) { location.replace('#' + first.path); return; } }
+    if (!can('system:read')) { const first = firstAllowed(); if (first) { location.replace('#' + first.path); return; } }
   }
   render();
 }

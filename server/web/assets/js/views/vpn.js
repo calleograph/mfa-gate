@@ -25,15 +25,15 @@ export async function vpnPage(ctx) {
     },
   });
   const head = pageHead({
-    title: 'VPN-шлюз',
-    desc: 'Сотрудник загружает профиль, вводит доменный логин и пароль и подтверждает вход вторым фактором. Кому разрешён VPN, решают политики для ресурса «VPN MFA Gate».',
+    title: 'Встроенный VPN',
+    desc: 'Сотрудник ставит программу, вводит рабочий логин и пароль и подтверждает вход телефоном. Кому разрешён VPN, задают правила входа для «VPN MFA Gate».',
     actions: d.enabled ? [button('Скачать профиль', { kind: 'secondary', iconName: 'download', href: '/api/v1/vpn/profile' }),
       writable ? button('Настроить', { kind: 'primary', iconName: 'pencil', onClick: edit }) : null] : [],
   });
   if (!d.enabled) {
     main.replaceChildren(head, h('div', { class: 'panel' }, empty({
-      iconName: 'shield-check', title: 'VPN-шлюз выключен',
-      text: 'Включается на сервере одной командой. Вместо vpn.example.org подставьте внешний адрес этого сервера.',
+      iconName: 'shield-check', title: 'Встроенный VPN выключен',
+      text: 'Если VPN в компании ещё нет, включите свой: одна команда на сервере. Вместо vpn.example.org подставьте внешний адрес этого сервера.',
       action: secretBox('sudo mfagatectl vpn on vpn.example.org', 'Скопировать команду'),
     })));
     return;

@@ -1,7 +1,8 @@
 // Обзор: первичная настройка, состояние системы, счётчики, входы за сутки, события, требующие внимания.
 import { get } from '../api.js';
-import { h, icon, pageHead, panel, button, statusBadge, statusIcon, table, cellMain, timeEl, empty, errorState, loadingRegion, num, plural, fmtAgo, fmtDate, fill } from '../ui.js';
-import { REQUEST_STATUS, CHANNEL, DIAG, AUDIT_EVENT } from '../labels.js';
+import { h, icon, pageHead, panel, button, statusBadge, statusIcon, table, cellMain, timeEl, empty, errorState, loadingRegion, num, plural, fill } from '../ui.js';
+import { inviteDialog } from './users.js';
+import { REQUEST_STATUS, CHANNEL, DIAG } from '../labels.js';
 
 export async function overview(ctx) {
   const { main, can, signal } = ctx;
@@ -9,30 +10,31 @@ export async function overview(ctx) {
   const body = h('div', { class: 'grid' }, h('div', { class: 'c-12 panel' }, loadingRegion(4)));
   main.append(body);
 
-  const opt = (perm, path) => (can(perm) ? get(path, null, signal).catch(() => null) : Promise.resolve(undefined));
-  const [d, ldap, policies] = await Promise.all([get('/dashboard', null, signal), opt('ldap:read', '/ldap'), opt('policies:read', '/policies')]);
-
+  const d = await get('/dashboard', null, signal);
+  const me = ctx.me;
   const steps = [
-    { title: 'Подключите каталог LDAP / AD', text: 'Чтобы сотрудники входили доменным паролем. Можно пропустить, если все учётные записи локальные.', href: '#/ldap', done: ldap === undefined ? null : (ldap?.total || 0) > 0, optional: true },
-    { title: 'Подключите VPN-шлюз', text: 'RADIUS-клиент: адрес шлюза и общий секрет. Ресурс для него создастся сам.', href: '#/radius', done: d.radius_clients > 0 },
-    { title: 'Настройте политику доступа', text: 'Без политик второй фактор нужен всем — это безопасное значение по умолчанию.', href: '#/policies', done: policies === undefined ? null : (policies?.total || 0) > 0, optional: true },
-    { title: 'Подключите сотрудников', text: 'Сотрудники сами настраивают второй фактор в личном кабинете из сети компании; телефон можно привязать и из карточки пользователя.', href: '#/users', done: d.devices + d.totp > 0 },
+    { title: 'Добавьте сотрудников', text: 'Подключите домен (Active Directory) — сотрудники войдут со своим обычным паролем. Домена нет — заведите их вручную.', done: d.directories + d.employees > 0,
+      actions: [['Подключить домен', '#/ldap', 'ldap:write'], ['Завести вручную', '#/users', 'users:write']] },
+    { title: 'Выберите, что защищать', text: 'VPN, сайт, сервер Linux или Windows. Панель подскажет, что нажать на каждой стороне.', done: d.resources > 0,
+      actions: [['Выбрать', '#/resources', 'resources:read']] },
+    { title: 'Попробуйте сами, затем пригласите остальных', text: 'Войдите на страницу для сотрудников под своим рабочим логином и подключите телефон. Получилось — разошлите готовое письмо.', done: d.employees_ready > 0,
+      actions: [['Страница для сотрудников', me.portal_url + '/'], ['Письмо сотрудникам', () => inviteDialog(me)]] },
   ];
   const doneCount = steps.filter((s) => s.done).length;
-  // необязательные шаги не держат чек-лист на экране вечно: без каталога или политик система полностью рабочая
-  const setupDone = !steps.some((s) => s.done === false && !s.optional);
-  const nextIdx = steps.findIndex((s) => s.done === false && !s.optional);
+  const setupDone = doneCount === steps.length;
+  const nextIdx = steps.findIndex((s) => !s.done);
 
   const progress = h('div', { class: 'progress' }, h('span', { class: 'bar', 'aria-hidden': 'true' }, h('i')), h('span', { text: `${doneCount} из ${steps.length}` }));
   progress.querySelector('i').style.setProperty('--p', String(doneCount / steps.length));
   const setup = panel({
-    title: 'Первичная настройка', actions: [progress],
+    title: 'С чего начать', actions: [progress],
     body: h('ol', { class: 'setup' }, steps.map((s, i) => h('li', { class: 'step' + (s.done ? ' is-done' : '') + (i === nextIdx ? ' is-next' : '') },
       h('span', { class: 'step-n', 'aria-hidden': 'true' }, s.done ? icon('check') : String(i + 1)),
       h('div', null,
-        h('p', { class: 's-title' }, s.title, h('span', { class: 'sr-only', text: s.done ? ' — выполнено' : s.done === null ? ' — нет доступа к разделу' : ' — не выполнено' })),
-        h('p', { class: 's-text', text: s.done === null ? 'Состояние неизвестно: у вашей роли нет доступа к этому разделу.' : s.text })),
-      s.done || s.done === null ? h('span') : button(i === nextIdx ? 'Перейти' : 'Открыть', { kind: i === nextIdx ? 'primary' : 'secondary', size: 'sm', href: s.href })))),
+        h('p', { class: 's-title' }, s.title, h('span', { class: 'sr-only', text: s.done ? ' — выполнено' : ' — не выполнено' })),
+        s.done ? null : h('p', { class: 's-text', text: s.text })),
+      s.done ? h('span') : h('div', { class: 'btn-row' }, s.actions.filter(([, , perm]) => !perm || can(perm)).map(([label, go, perm], n) => button(label, {
+        kind: i === nextIdx && !n ? 'primary' : 'secondary', size: 'sm', ...(typeof go === 'function' ? { onClick: go } : { href: go, ...(perm ? {} : { target: '_blank' }) }) })))))),
   });
 
   // что сделать сейчас: из данных обзора, диагностика добавляет пункты по мере загрузки
@@ -47,9 +49,9 @@ export async function overview(ctx) {
   const syncTodo = () => { todoEmpty.hidden = todo.children.length > 0; };
   syncTodo();
 
-  const diag = panel({ title: 'Состояние системы', body: loadingRegion(3), foot: h('a', { href: '#/diagnostics', text: 'Открыть диагностику' }) });
+  const diag = panel({ title: 'Состояние системы', body: loadingRegion(3), foot: h('a', { href: '#/diagnostics', text: 'Подробная проверка' }) });
   loadDiag(diag, signal, (bad) => {
-    bad.forEach((c) => todo.append(todoItem(c.status, `${c.name}: ${c.message}`, c.name.startsWith('Каталог') && can('ldap:read') ? '#/ldap' : '#/diagnostics', c.name.startsWith('Каталог') ? 'Открыть каталог' : 'Открыть диагностику')));
+    bad.forEach((c) => todo.append(todoItem(c.status, `${c.name}: ${c.message}`, c.name.startsWith('Каталог') && can('ldap:read') ? '#/ldap' : '#/diagnostics', c.name.startsWith('Каталог') ? 'Открыть каталог' : 'Подробнее')));
     syncTodo();
   });
 
@@ -58,7 +60,7 @@ export async function overview(ctx) {
   const ledger = h('section', { class: 'c-12 panel', 'aria-label': 'Ключевые показатели' }, h('div', { class: 'ledger' },
     cell(d.users, plural(d.users, ['пользователь', 'пользователя', 'пользователей']), 'всего в системе', can('users:read') ? '#/users' : null),
     cell(d.users_without_factor, 'без второго фактора', d.users_without_factor ? 'не смогут войти, пока не настроят его' : 'у всех есть второй фактор', can('users:read') && d.users_without_factor ? '#/users?factor=none' : null, d.users_without_factor > 0),
-    cell(d.devices + d.totp + d.messengers, 'активных факторов', `телефонов ${num(d.devices)}, TOTP ${num(d.totp)}, мессенджеров ${num(d.messengers)}`, can('devices:read') ? '#/devices' : null),
+    cell(d.devices + d.totp + d.messengers, 'способов подтверждения', `телефонов ${num(d.devices)}, кодов ${num(d.totp)}, мессенджеров ${num(d.messengers)}`, can('devices:read') ? '#/devices' : null),
     cell(d.locked_users, 'временно заблокированы', d.locked_users ? 'после серии неудачных входов' : 'блокировок нет', null, d.locked_users > 0)));
 
   // входы за 24 часа
@@ -90,19 +92,9 @@ export async function overview(ctx) {
     }) : empty({ iconName: 'history', title: 'Запросов пока нет', text: 'Здесь появятся входы через VPN, API и в эту панель.', compact: true }),
   });
 
-  const attention = panel({
-    title: 'Требует внимания',
-    body: d.attention?.length ? h('ul', { class: 'feed' }, d.attention.slice(0, 5).map((a) => h('li', null,
-      h('span', { 'data-s': a.severity === 'critical' ? 'error' : 'warning' }, statusIcon(a.severity === 'critical' ? 'error' : 'warning')),
-      h('div', null, h('p', { text: (AUDIT_EVENT[a.event] || a.event) + (a.result === 'fail' ? ' — неудачно' : '') + (a.target ? `: ${a.target}` : '') }),
-        h('p', { class: 'f-meta' }, h('span', { text: `${a.actor || 'система'}, ` }), h('time', { datetime: a.at, title: fmtDate(a.at), text: fmtAgo(a.at) })))))) :
-      empty({ iconName: 'shield-check', title: 'Всё спокойно', text: 'Предупреждений и критичных событий нет.', compact: true }),
-    foot: can('audit:read') ? h('a', { href: '#/audit?severity=warning', text: 'Открыть журнал' }) : null,
-  });
-
   // пока настройка не завершена, чек-лист — главный блок; после — его место занимает история
   fill(body, h('div', { class: 'c-8 stack' }, setupDone ? null : setup, actions), h('div', { class: 'c-4 stack' }, diag, day), ledger,
-    h('div', { class: 'c-8 stack' }, recent), h('div', { class: 'c-4 stack' }, attention));
+    h('div', { class: 'c-12 stack' }, recent));
 }
 
 async function loadDiag(p, signal, onBad) {

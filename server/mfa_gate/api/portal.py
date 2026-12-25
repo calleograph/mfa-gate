@@ -1,6 +1,6 @@
 """Портал сотрудника: вход доменной учётной записью, первичная настройка второго фактора, управление своими факторами.
 
-Вход: пароль → второй фактор (TOTP, push, резервный код). Без единого фактора — мастер настройки, но только при первой
+Вход: пароль → второй фактор (TOTP, push, запасной код). Без единого фактора — мастер настройки, но только при первой
 регистрации (или по разрешению администратора), из сетей MFA_GATE_PORTAL_ENROLL_NETWORKS и для групп
 MFA_GATE_PORTAL_ENROLL_GROUPS (docs/adr/0017). Добавлять и удалять факторы можно только в сессии, подтверждённой вторым фактором.
 """
@@ -181,7 +181,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
     if reason or user is None:
         audit(session, "portal.login", actor=body.login.strip().lower(), ip=ip, result="fail", severity="warning", reason=reason)
         await session.commit()
-        message = {"policy_deny": "Доступ запрещён политикой",
+        message = {"policy_deny": "Вход сюда не разрешён, обратитесь к администратору",
                    "password_change_required": "Сначала смените временный пароль в панели управления"}.get(reason, authflow.GENERIC_PRIMARY)
         raise HTTPException(401, {"code": "bad_credentials", "message": message})
     token = new_token()
@@ -215,7 +215,7 @@ async def logout(request: Request, response: Response, session: AsyncSession = D
 
 @router.post("/mfa")
 async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(get_session)):
-    """Код TOTP или резервный код."""
+    """Код TOTP или запасной код."""
     ip = client_ip(request)
     row, user = await _session(request, session)
     await check_login_rate(session, ip, user.login)
@@ -463,7 +463,7 @@ async def device_revoke(device_id: uuid.UUID, request: Request, session: AsyncSe
 
 @router.post("/backup-codes")
 async def backup_codes(request: Request, session: AsyncSession = Depends(get_session)):
-    """Новый набор резервных кодов; прежние неиспользованные перестают действовать. Коды показываются один раз."""
+    """Новый набор запасных кодов; прежние неиспользованные перестают действовать. Коды показываются один раз."""
     row, user = await _session(request, session, stages=("ready",))
     _need_strong(row, user)
     await session.execute(delete(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == "backup_code"))

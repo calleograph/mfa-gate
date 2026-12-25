@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,6 +60,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.google.zxing.client.android.Intents
 import io.github.calleograph.mfagate.data.Account
+import kotlinx.coroutines.flow.MutableStateFlow
 import io.github.calleograph.mfagate.ui.theme.Glass
 import io.github.calleograph.mfagate.ui.theme.MinTap
 import io.github.calleograph.mfagate.ui.theme.MonoSmall
@@ -113,7 +115,7 @@ fun ServersScreen(vm: AccountsViewModel, onEnroll: () -> Unit, onHistory: (Accou
         if (accounts.isEmpty()) {
             StateMessage(
                 "Серверов пока нет",
-                "Администратор или портал MFA Gate покажет QR-код привязки. После привязки сюда будут приходить запросы входа.",
+                "Откройте на компьютере страницу MFA Gate вашей компании и выберите «Телефон Android»: появится QR-код.",
                 Modifier.padding(pad), "Сканировать QR-код", onEnroll,
             )
         } else {
@@ -165,7 +167,13 @@ fun ServersScreen(vm: AccountsViewModel, onEnroll: () -> Unit, onHistory: (Accou
  * [onBack] null — кнопки «Назад» нет.
  */
 @Composable
-fun EnrollScreen(vm: EnrollViewModel, onBack: (() -> Unit)?, onFinish: () -> Unit, welcome: Boolean = false, onSkip: (() -> Unit)? = null) {
+fun EnrollScreen(vm: EnrollViewModel, onBack: (() -> Unit)?, onFinish: () -> Unit, link: MutableStateFlow<String?>, welcome: Boolean = false, onSkip: (() -> Unit)? = null) {
+    val pressed by link.collectAsStateWithLifecycle()
+    LaunchedEffect(pressed) {
+        val text = pressed ?: return@LaunchedEffect
+        link.value = null
+        vm.submit(text)
+    }
     val state by vm.state.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
     val scan = rememberQrScanner("Наведите камеру на QR-код привязки", onDenied = vm::cameraUnavailable, onResult = vm::submit)
@@ -180,7 +188,7 @@ fun EnrollScreen(vm: EnrollViewModel, onBack: (() -> Unit)?, onFinish: () -> Uni
                 verticalArrangement = Arrangement.spacedBy(Space.l),
             ) {
                 Notice(
-                    "Запросы входа для ${s.account.title} будут приходить в это приложение. Подтверждение всегда требует биометрии или PIN.",
+                    "Запросы входа для ${s.account.title} будут приходить в это приложение. Подтверждайте их отпечатком, лицом или PIN-кодом телефона.",
                     Tone.Ok, title = "Телефон привязан",
                 )
                 NotificationPermissionBanner(firstRun = true)
@@ -191,7 +199,7 @@ fun EnrollScreen(vm: EnrollViewModel, onBack: (() -> Unit)?, onFinish: () -> Uni
                 verticalArrangement = Arrangement.spacedBy(Space.l),
             ) {
                 if (welcome) WelcomeHeader()
-                else Text("Отсканируйте QR-код привязки, который показал администратор или портал MFA Gate.", style = MaterialTheme.typography.bodyLarge)
+                else Text("Наведите камеру на QR-код со страницы MFA Gate на компьютере.", style = MaterialTheme.typography.bodyLarge)
                 PrimaryButton("Сканировать QR-код", scan, Modifier.fillMaxWidth())
                 s.error?.let { msg ->
                     Notice(msg, Tone.Warning, action = if (s.camera) {
@@ -227,7 +235,7 @@ fun EnrollScreen(vm: EnrollViewModel, onBack: (() -> Unit)?, onFinish: () -> Uni
                     InfoRow("Учётная запись", s.link.label)
                 }
                 Text(
-                    "Привязывайте, только если вы сами запросили привязку и узнаёте адрес. Чужой сервер сможет присылать вам запросы входа.",
+                    "Нажимайте «Привязать», только если это адрес вашей компании и вы сами начали настройку.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -260,7 +268,7 @@ private fun WelcomeHeader() {
             modifier = Modifier.semantics { heading() },
         )
         Text(
-            "Подтверждайте входы в VPN и рабочие системы касанием и отпечатком. Отсканируйте QR-код привязки, который покажет администратор или портал MFA Gate.",
+            "Подтверждайте входы в VPN и рабочие системы касанием и отпечатком. Откройте на компьютере страницу MFA Gate вашей компании и наведите камеру на QR-код.",
             style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 420.dp).padding(bottom = Space.l),
         )

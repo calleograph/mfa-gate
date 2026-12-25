@@ -24,8 +24,8 @@ const cidrCheck = (v) => (CIDR_RE.test(v) ? null : `«${v}» — не IP-адр�
 const SSO = { oidc: 'OpenID Connect', saml: 'SAML 2.0' };
 export function resourcesPage(ctx) {
   return crudPage(ctx, {
-    area: 'resources', endpoint: '/resources', title: 'Ресурсы',
-    desc: 'Всё, куда сотрудники входят через MFA Gate: сайты, VPN, серверы. Правила входа для каждого задают политики.',
+    area: 'resources', endpoint: '/resources', title: 'Что защищаем',
+    desc: 'Всё, куда сотрудники входят через MFA Gate: сайты, VPN, серверы. Кому и как можно входить, задают правила входа.',
     createLabel: 'Добавить ресурс', createTitle: 'Новый ресурс', createdText: 'Ресурс создан',
     name: (r) => r.name,
     empty: { iconName: 'server', title: 'Ресурсов пока нет', text: 'Выберите сайт, VPN или сервер — панель подскажет, что настроить на его стороне.' },
@@ -59,7 +59,7 @@ export function resourcesPage(ctx) {
         if (res) { siteParams(res, res.secret); reload(); }
       } } : null,
     ].filter(Boolean) : []),
-    deleteText: (r) => r.sso ? 'Сотрудники больше не смогут войти на этот сайт через MFA Gate. Если другого входа на нём нет, сначала включите его.' : 'Связанные RADIUS-клиенты перестанут работать, а политики, привязанные к ресурсу, перестанут к нему применяться.',
+    deleteText: (r) => r.sso ? 'Сотрудники больше не смогут войти на этот сайт через MFA Gate. Если другого входа на нём нет, сначала включите его.' : 'Связанные VPN-шлюзы перестанут работать.',
   });
 }
 
@@ -67,7 +67,7 @@ export function resourcesPage(ctx) {
 // общие с каталогом ресурсов (views/catalog.js)
 export const radiusFields = ({ resources }, row) => [
   { name: 'name', label: 'Название', required: true, placeholder: 'Шлюз VPN в офисе', half: true },
-  { name: 'resource_id', type: 'select', label: 'Ресурс', half: true, options: resourceOptions(resources, 'Создать автоматически'), hint: 'Для политик по ресурсу. Не выбран — ресурс VPN с названием клиента создастся сам.' },
+  { name: 'resource_id', type: 'select', label: 'Ресурс', half: true, options: resourceOptions(resources, 'Создать автоматически'), hint: 'Для правил входа. Не выбран — ресурс VPN с названием клиента создастся сам.' },
   { name: 'address', label: 'Адрес шлюза', required: true, mono: true, half: true, placeholder: '192.0.2.10', hint: 'IP-адрес или сеть, например 198.51.100.0/28. Один адрес — один клиент.' },
   { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе.' },
   { name: 'first_factor', type: 'choices', label: 'Кто проверяет доменный пароль', default: 'mfa_gate', options: [
@@ -82,19 +82,19 @@ export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || 
 
 export function radiusPage(ctx) {
   const showSecret = (c, secret) => secretDialog({
-    title: `Секрет RADIUS-клиента «${c.name}»`,
+    title: `Секрет шлюза «${c.name}»`,
     intro: `Укажите этот общий секрет (shared secret) в настройках RADIUS на шлюзе ${c.address}. Запросы с другим секретом сервер отбрасывает.`,
     items: [{ label: 'Общий секрет', value: secret }],
   });
   return crudPage(ctx, {
-    area: 'radius', endpoint: '/radius-clients', title: 'RADIUS-клиенты',
+    area: 'radius', endpoint: '/radius-clients', title: 'VPN-шлюзы',
     desc: 'VPN-шлюзы и другие устройства, которые проверяют вход через RADIUS. Запросы принимаются только с адресов из этого списка.',
-    createLabel: 'Добавить клиент', createTitle: 'Новый RADIUS-клиент', createdText: 'RADIUS-клиент добавлен',
+    createLabel: 'Добавить шлюз', createTitle: 'Новый VPN-шлюз', createdText: 'Шлюз добавлен',
     name: (c) => c.name,
     extras: async (c) => ({ resources: await loadResources(c) }),
-    empty: { iconName: 'router', title: 'RADIUS-клиентов пока нет', text: 'Добавьте VPN-шлюз: укажите его название и адрес. Общий секрет будет показан один раз после создания.' },
+    empty: { iconName: 'router', title: 'Шлюзов пока нет', text: 'Добавьте VPN-шлюз: укажите его название и адрес. Общий секрет будет показан один раз после создания.' },
     columns: ({ resources }) => [
-      { label: 'Клиент', primary: true, render: (c) => cellMain(c.name, [c.first_factor === 'gateway' ? 'пароль проверяет шлюз' : null, c.nas_identifier ? `NAS-Identifier: ${c.nas_identifier}` : null].filter(Boolean).join(' · ') || null) },
+      { label: 'Шлюз', primary: true, render: (c) => cellMain(c.name, [c.first_factor === 'gateway' ? 'пароль проверяет шлюз' : null, c.nas_identifier ? `NAS-Identifier: ${c.nas_identifier}` : null].filter(Boolean).join(' · ') || null) },
       { label: 'Адрес', render: (c) => h('span', { class: 'td-mono', text: c.address }) },
       { label: 'Ресурс', render: (c) => resources.find((r) => r.id === c.resource_id)?.name || h('span', { class: 'faint', text: 'нет доступа' }) },
       { label: 'Статус', render: (c) => switchBadge(c.enabled) },
@@ -117,7 +117,7 @@ export function radiusPage(ctx) {
 }
 
 // ------------------------------------------------------------------ API-клиенты
-const AREA = { auth: 'Запросы доступа', users: 'Пользователи', groups: 'Группы', devices: 'Устройства', resources: 'Ресурсы', policies: 'Политики', radius: 'RADIUS-клиенты', ldap: 'Каталоги', apiclients: 'API-клиенты', requests: 'История входов', audit: 'Журнал', system: 'Состояние системы' };
+const AREA = { auth: 'Запросы доступа', users: 'Пользователи', groups: 'Группы', devices: 'Телефоны', resources: 'Ресурсы', policies: 'Правила входа', radius: 'VPN-шлюзы', ldap: 'Каталоги', apiclients: 'Ключи API', requests: 'История входов', audit: 'Действия администраторов', system: 'Состояние системы' };
 const scopeLabel = (s) => { const [a, m] = s.split(':'); return `${AREA[a] || a}: ${m === 'write' ? 'изменение' : 'чтение'}`; };
 
 export function apiClientsPage(ctx) {
@@ -127,7 +127,7 @@ export function apiClientsPage(ctx) {
     items: [{ label: 'Идентификатор ключа (key_id)', value: c.key_id }, { label: 'Секрет', value: secret }],
   });
   return crudPage(ctx, {
-    area: 'apiclients', endpoint: '/api-clients', title: 'API-клиенты',
+    area: 'apiclients', endpoint: '/api-clients', title: 'Ключи API',
     desc: 'Ключи для интеграций через REST API: проверка входа в приложениях, автоматизация, выгрузка журнала. Права ключа ограничены выбранными областями.',
     headActions: () => [button('Документация API', { kind: 'secondary', iconName: 'book-open', href: '/api/docs', target: '_blank' })],
     createLabel: 'Создать ключ', createTitle: 'Новый API-клиент', createdText: 'Ключ создан', formSize: 'lg',
@@ -177,7 +177,7 @@ export async function ldapPage(ctx) {
   const { main, can, signal } = ctx;
   const writable = can('ldap:write');
   const head = pageHead({
-    title: 'LDAP / AD',
+    title: 'Домен (AD)',
     desc: 'Каталоги, в которых MFA Gate проверяет доменный пароль, профиль и группы. Каталоги опрашиваются по возрастанию приоритета.',
     actions: [writable ? button('Подключить каталог', { kind: 'primary', iconName: 'plus', onClick: () => ldapForm(ctx, null, load) }) : null],
   });
@@ -198,7 +198,7 @@ export async function ldapPage(ctx) {
     if (!data.items.length) {
       fill(list, h('div', { class: 'panel' }, empty({
         iconName: 'network', title: 'Каталог не подключён',
-        text: 'Подключите Active Directory или OpenLDAP, чтобы сотрудники входили доменным паролем, а политики учитывали группы каталога. Без каталога работают только локальные пользователи.',
+        text: 'Подключите Active Directory или OpenLDAP, чтобы сотрудники входили доменным паролем, а правила входа учитывали группы домена. Без каталога работают только локальные пользователи.',
         action: writable ? button('Подключить каталог', { kind: 'primary', iconName: 'plus', onClick: () => ldapForm(ctx, null, load) }) : null,
       })));
       return;

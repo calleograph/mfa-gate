@@ -3,7 +3,7 @@
  "info": {
   "title": "MFA Gate API",
   "description": "REST API MFA Gate. Интеграции: Basic-аутентификация `key_id:secret` API-клиента, права — scopes. Панель управления использует те же методы с сессией администратора.",
-  "version": "0.7.1"
+  "version": "0.8.0"
  },
  "paths": {
   "/health/live": {
@@ -3130,7 +3130,7 @@
      "portal"
     ],
     "summary": "Mfa",
-    "description": "Код TOTP или резервный код.",
+    "description": "Код TOTP или запасной код.",
     "operationId": "mfa_api_v1_portal_mfa_post",
     "requestBody": {
      "content": {
@@ -3626,7 +3626,7 @@
      "portal"
     ],
     "summary": "Backup Codes",
-    "description": "Новый набор резервных кодов; прежние неиспользованные перестают действовать. Коды показываются один раз.",
+    "description": "Новый набор запасных кодов; прежние неиспользованные перестают действовать. Коды показываются один раз.",
     "operationId": "backup_codes_api_v1_portal_backup_codes_post",
     "responses": {
      "200": {

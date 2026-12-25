@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
 # MFA Gate — установка All-in-One на Ubuntu/Debian: все компоненты на одном сервере.
 #
-#   git clone https://github.com/calleograph/mfa-gate.git
-#   cd mfa-gate
-#   sudo ./install.sh
+#   curl -fsSL https://raw.githubusercontent.com/calleograph/mfa-gate/main/install.sh | sudo bash
 #
+# Так скачивается последний выпуск в /opt/mfa-gate; из готового каталога с исходниками — sudo ./install.sh.
 # Повторный запуск безопасен: существующие настройки, секреты и данные сохраняются.
 # Переопределения (необязательно): MFA_GATE_HTTP_PORT, MFA_GATE_RADIUS_PORT, MFA_GATE_PUBLIC_URL, COMPOSE_PROJECT_NAME.
 set -Eeuo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEPLOY="$ROOT/deploy"
-ENV_FILE="$DEPLOY/.env"
-CTL="$DEPLOY/mfagatectl"
-PRODUCT_VERSION="$(cat "$ROOT/VERSION")"
 LOG_DIR="/var/log/mfa-gate"
 LOG="$LOG_DIR/install-$(date +%Y%m%d-%H%M%S).log"
 STEPS=6
@@ -27,19 +21,61 @@ info() { printf '  · %s\n' "$*"; echo "-- $*" >> "$LOG"; }
 fail() {
   printf '\n\033[31mОШИБКА на этапе «%s»:\033[0m %s\n' "$STAGE" "$1" >&2
   [[ -n "${2:-}" ]] && printf '\033[1mКак исправить:\033[0m %s\n' "$2" >&2
-  printf 'Журнал установки: %s — приложите его, если обращаетесь за помощью.\n' "$LOG" >&2
+  printf '\nПоследние строки журнала:\n' >&2; tail -n 6 "$LOG" | sed 's/^/  /' >&2
+  printf 'Весь журнал: %s — приложите его, если обращаетесь за помощью.\n' "$LOG" >&2
   echo "FAIL stage=\"$STAGE\" reason=\"$1\"" >> "$LOG"
   exit 1
 }
 run() { "$@" >> "$LOG" 2>&1; }   # команда с выводом только в журнал
+apt_get() {   # на только что созданном сервере apt занят первым обновлением системы: ждём его, а не падаем
+  local from tries=0
+  while true; do
+    from="$(stat -c %s "$LOG")"
+    run env LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get -q "$@" < /dev/null && return 0
+    tail -c "+$((from + 1))" "$LOG" | grep -qE 'Could not get lock|Unable to (acquire|lock)' || return 1
+    (( tries++ )) || info "система устанавливает свои обновления — ждём, пока закончит (до 15 минут)"
+    (( tries < 90 )) || return 1
+    sleep 10
+  done
+}
 trap 'fail "команда завершилась ошибкой (строка $LINENO)" "посмотрите последние строки журнала"' ERR
 
 # ------------------------------------------------------------------------------------------------ права и журнал
 if [[ $EUID -ne 0 ]]; then
-  echo "Запустите установку с правами администратора: sudo ./install.sh" >&2
+  echo "Нужны права администратора: добавьте sudo (sudo bash или sudo ./install.sh)" >&2
   exit 1
 fi
 mkdir -p "$LOG_DIR" && chmod 700 "$LOG_DIR" && : > "$LOG" && chmod 600 "$LOG"
+
+# ------------------------------------------------------------------------------------------------ запуск одной командой
+self="${BASH_SOURCE[0]:-}"   # пусто, когда скрипт пришёл через curl | bash
+ROOT="$([[ -f "$self" ]] && cd "$(dirname "$self")" && pwd || true)"
+if [[ ! -x "$ROOT/deploy/mfagatectl" ]]; then
+  STAGE="загрузка MFA Gate"
+  installed="$(readlink -f /usr/local/bin/mfagatectl 2>/dev/null || true)"
+  if [[ -n "$installed" && -f "$(dirname "$installed")/.env" ]]; then
+    ROOT="$(dirname "$(dirname "$installed")")"
+    echo "MFA Gate уже установлен в $ROOT — проверяем его. Обновить до новой версии: sudo mfagatectl update"
+  else
+    ROOT=/opt/mfa-gate repo=https://github.com/calleograph/mfa-gate
+    command -v git >/dev/null && command -v curl >/dev/null || { info "устанавливаем git и curl"; apt_get update && apt_get install -y git curl ca-certificates; } \
+      || fail "не удалось установить git и curl" "проверьте доступ в Интернет и повторите"
+    tag="$(curl -fsSLI --max-time 30 -o /dev/null -w '%{url_effective}' "$repo/releases/latest" 2>> "$LOG" || true)"; tag="${tag##*/}"
+    [[ "$tag" == v[0-9]* ]] || fail "не удалось узнать последнюю версию на github.com" "проверьте доступ в Интернет и повторите"
+    info "скачиваем MFA Gate ${tag#v} в $ROOT"
+    if [[ -d "$ROOT/.git" ]]; then
+      run git -C "$ROOT" fetch origin "refs/tags/$tag:refs/tags/$tag" && run git -C "$ROOT" checkout "$tag" \
+        || fail "не удалось обновить файлы в $ROOT" "переименуйте этот каталог и повторите"
+    else
+      run git clone -c advice.detachedHead=false --depth 1 --branch "$tag" "$repo.git" "$ROOT" || fail "не удалось скачать MFA Gate в $ROOT" "проверьте доступ к github.com и что каталог $ROOT пуст"
+    fi
+  fi
+  exec "$ROOT/install.sh" < /dev/null
+fi
+DEPLOY="$ROOT/deploy"
+ENV_FILE="$DEPLOY/.env"
+CTL="$DEPLOY/mfagatectl"
+PRODUCT_VERSION="$(cat "$ROOT/VERSION")"
 # root будет запускать скрипты и читать конфигурацию из этого каталога: менять их должен только root
 # файлы работающей базы принадлежат пользователю контейнера: смена владельца остановила бы её
 db_dir="$( (grep -m1 '^MFA_GATE_DATA=' "$ENV_FILE" 2>/dev/null || true) | cut -d= -f2- | tr -d "\"'")"
@@ -48,9 +84,8 @@ if [[ "$(stat -c %u "$ROOT")" != 0 ]] || find "$ROOT" \( -path "$ROOT/.git" -o -
   find "$ROOT" -path "$db_dir" -prune -o -exec chown -h root:root {} +
   find "$ROOT" -path "$db_dir" -prune -o ! -type l -exec chmod go-w {} +
   echo "каталог $ROOT передан root (иначе обычный пользователь мог бы подменить скрипты, которые выполняются от root)."
-  echo "обновление исходников теперь: sudo git -C $ROOT pull"
 fi
-bold "MFA Gate $PRODUCT_VERSION — установка All-in-One"
+bold "Установка MFA Gate $PRODUCT_VERSION — обычно 2–5 минут"
 echo "журнал: $LOG"
 
 # ------------------------------------------------------------------------------------------------ 1. система
@@ -79,13 +114,12 @@ need=()
 for cmd in curl openssl ss realpath; do command -v "$cmd" >/dev/null || need+=("$cmd"); done
 if (( ${#need[@]} )); then
   info "установка: ${need[*]}"
-  run apt-get update -q
-  run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q curl openssl iproute2 coreutils
+  apt_get update && apt_get install -y curl openssl iproute2 coreutils || fail "не удалось установить ${need[*]}" "проверьте доступ в Интернет и повторите"
 fi
 if ! command -v docker >/dev/null; then
   info "Docker не найден — установка из репозитория дистрибутива"
-  run apt-get update -q
-  if ! run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q docker.io docker-compose-v2; then
+  apt_get update || true
+  if ! apt_get install -y docker.io docker-compose-v2; then
     info "пакеты дистрибутива недоступны — установка официальным скриптом get.docker.com"
     getdocker="$(mktemp)"
     curl -fsSL https://get.docker.com -o "$getdocker" >> "$LOG" 2>&1 || fail "не удалось скачать установщик Docker" "проверьте доступ к get.docker.com"
@@ -97,7 +131,7 @@ run systemctl enable --now docker || true
 docker info >/dev/null 2>&1 || fail "служба Docker не запущена" "systemctl status docker; journalctl -u docker"
 ok "Docker $(docker version --format '{{.Server.Version}}')"
 if ! docker compose version >/dev/null 2>&1; then
-  run apt-get install -y -q docker-compose-v2 || run apt-get install -y -q docker-compose-plugin \
+  apt_get install -y docker-compose-v2 || apt_get install -y docker-compose-plugin \
     || fail "нет docker compose v2" "установите пакет docker-compose-v2 или docker-compose-plugin"
 fi
 ok "$(docker compose version)"
@@ -116,10 +150,10 @@ else
   if [[ -z "${MFA_GATE_HTTP_PORT:-}" ]]; then
     while port_busy "$http_port" -ltn && (( http_port < 8100 )); do http_port=$((http_port + 1)); done
   fi
-  port_busy "$http_port" -ltn && fail "порт $http_port/tcp занят" "задайте свободный порт: sudo MFA_GATE_HTTP_PORT=8180 ./install.sh"
+  port_busy "$http_port" -ltn && fail "порт $http_port/tcp занят" "задайте свободный порт: sudo MFA_GATE_HTTP_PORT=8180 $ROOT/install.sh"
   radius_port="${MFA_GATE_RADIUS_PORT:-1812}"
   port_busy "$radius_port" -lun && fail "порт $radius_port/udp (RADIUS) занят другой программой" \
-    "освободите порт или задайте другой: sudo MFA_GATE_RADIUS_PORT=11812 ./install.sh (этот порт укажите на VPN-шлюзе)"
+    "освободите порт или задайте другой: sudo MFA_GATE_RADIUS_PORT=11812 $ROOT/install.sh (этот порт укажите на VPN-шлюзе)"
   cp "$DEPLOY/.env.example" "$ENV_FILE"
   chmod 600 "$ENV_FILE"
   set_env() { if grep -q "^$1=" "$ENV_FILE"; then sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"; else echo "$1=$2" >> "$ENV_FILE"; fi; }
@@ -178,27 +212,26 @@ if [[ ! -f "/etc/systemd/system/${COMPOSE_PROJECT_NAME:-mfa-gate}-backup.timer" 
 fi
 
 printf '\n'
-bold "Готово. MFA Gate $MFA_GATE_VERSION установлен."
-cat <<EOF
-
-  Панель администратора:  $MFA_GATE_PUBLIC_URL/admin/
-  Личный кабинет:         $MFA_GATE_PUBLIC_URL/   (сотрудники сами настраивают второй фактор)
-EOF
+bold "Готово. MFA Gate $MFA_GATE_VERSION работает."
+echo
 if [[ -n "$ADMIN_PASSWORD" ]]; then
   cat <<EOF
-  Логин:                  admin
-  Временный пароль:       $ADMIN_PASSWORD
-                          (показан один раз; при первом входе его нужно сменить, затем подключить второй фактор)
+  Откройте в браузере:  $MFA_GATE_PUBLIC_URL/admin/
+  Логин:                admin
+  Временный пароль:     $ADMIN_PASSWORD     (показан один раз)
+
+  Панель попросит сменить пароль и подключить телефон, а потом подскажет, что делать дальше.
 EOF
+else
+  echo "  Панель администратора: $MFA_GATE_PUBLIC_URL/admin/"
 fi
 cat <<EOF
-  RADIUS для VPN-шлюзов:  UDP-порт $MFA_GATE_RADIUS_PORT на адресе этого сервера
-  Данные и мастер-ключ:   $DEPLOY/data   (сохраните копию data/secrets/master.key отдельно!)
+  Страница для сотрудников: $MFA_GATE_PUBLIC_URL/
 
-  Работа идёт по HTTP — только для изолированной сети и первичной настройки.
-  HTTPS через reverse proxy: docs/install.md, раздел «HTTPS».
+  Важно:
+  1. Скопируйте в надёжное место ключ $DEPLOY/data/secrets/master.key
+     Без него резервные копии не восстановить.
+  2. Прежде чем звать сотрудников, включите HTTPS: https://github.com/calleograph/mfa-gate#https
 
-  Дальше: войдите в панель → подключите каталог LDAP/AD → ресурс → RADIUS-клиент →
-          сотрудники настраивают второй фактор в личном кабинете. Адреса для прокси — раздел «Адреса и публикация».
-  Управление: mfagatectl status | logs | update <версия> | backup | diagnose
+  Обновить: sudo mfagatectl update      Проверить: sudo mfagatectl diagnose
 EOF

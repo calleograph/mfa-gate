@@ -38,7 +38,7 @@ export async function installGuide(name, key, os = 'linux') {
 
 export const connectServer = (reload, os) => formDialog({
   title: 'Подключить сервер', submitLabel: 'Далее',
-  fields: [{ name: 'name', label: 'Название', required: true, placeholder: 'Файловый сервер', hint: 'Его увидит сотрудник в запросе на вход. По этому же названию сервер выбирают в политиках.' }],
+  fields: [{ name: 'name', label: 'Название', required: true, placeholder: 'Файловый сервер', hint: 'Его увидит сотрудник в запросе на вход. По этому же названию сервер выбирают в правилах входа.' }],
   async onSubmit(v) {
     const res = await post('/resources', { name: v.name, kind: 'server', description: '', enabled: true });
     const key = await post('/api-clients', { name: v.name, scopes: ['auth:write'], resource_id: res.id, allowed_cidrs: [], enabled: true });
@@ -85,7 +85,7 @@ export async function serversPage(ctx) {
   async function remove(r) {
     const ok = await confirmDialog({ title: `Удалить «${r.name}»?`, danger: true, confirmLabel: 'Удалить',
       text: 'Сначала выполните на самом сервере mfa-gate-login remove. Иначе он продолжит требовать второй фактор, а получить его будет негде — войти не сможет никто.',
-      action: async () => { if (r.client) await del(`/api-clients/${r.client.id}`); await del(`/resources/${r.id}`); } });
+      action: () => del(`/resources/${r.id}`) });
     if (ok) { toast('Сервер удалён'); reload(); }
   }
   await load();

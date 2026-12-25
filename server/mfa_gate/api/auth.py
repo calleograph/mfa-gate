@@ -35,7 +35,7 @@ class CodeIn(BaseModel):
 def _me(user: User, row: AdminSession) -> dict:
     return {"login": user.login, "display_name": user.display_name, "role": user.admin_role, "role_label": ROLE_LABELS.get(user.admin_role or ""),
             "permissions": sorted(ROLES.get(user.admin_role or "", set())), "csrf": row.csrf, "mfa_passed": row.mfa_passed,
-            "must_change_password": user.must_change_password, "source": user.source}
+            "must_change_password": user.must_change_password, "source": user.source, "portal_url": settings().public_url}
 
 
 PANEL_METHODS = ("push", "totp")   # мессенджер слабее телефона с ключом: в панель не пускает

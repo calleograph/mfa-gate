@@ -41,15 +41,17 @@
 | `/usr/local/bin/mfagatectl` | ссылка на `deploy/mfagatectl`, создаёт `install.sh` | — |
 | `/var/log/mfa-gate/install-<дата>-<время>.log` | журнал каждого запуска `install.sh` (без паролей) | каталог 700, файл 600 |
 
-`install.sh` передаёт каталог установки root (`chown -R root:root`, без права записи для группы и остальных): скрипты из него выполняются от root. Обновление исходников после этого — `sudo git -C <каталог> pull` или `sudo git -C <каталог> checkout vX.Y.Z`.
+`install.sh` передаёт каталог установки root (`chown -R root:root`, без права записи для группы и остальных): скрипты из него выполняются от root. Файлы нового выпуска загружает `mfagatectl update`.
 
 ## install.sh
 
 ```bash
-git clone https://github.com/calleograph/mfa-gate.git && cd mfa-gate && sudo ./install.sh
+curl -fsSL https://raw.githubusercontent.com/calleograph/mfa-gate/main/install.sh | sudo bash
 ```
 
-Только Ubuntu и Debian (x86_64, aarch64). Этапы:
+Без каталога проекта рядом скрипт ставит git, берёт тег последнего выпуска (`releases/latest`), клонирует его в `/opt/mfa-gate` и продолжает оттуда. Если MFA Gate уже установлен (ссылка `mfagatectl` и `.env` на месте), проверяет существующую установку. Из готового каталога — `sudo ./install.sh`.
+
+Только Ubuntu и Debian (x86_64, aarch64). Занятый apt (первое обновление новой системы) пережидается до 15 минут. Этапы:
 
 | Этап | Проверки и действия | Остановка, если |
 |---|---|---|
@@ -80,9 +82,9 @@ sudo MFA_GATE_HTTP_PORT=8180 MFA_GATE_RADIUS_PORT=11812 MFA_GATE_PUBLIC_URL=http
 | `start` | `docker compose up -d` (пересоздаёт контейнеры после изменения `.env` или `compose.override.yml`) и ожидание healthy (до 2 мин) |
 | `stop` | остановка всех сервисов без удаления |
 | `restart [сервис]` | перезапуск всех или одного сервиса (без перечитывания `.env`; для новых настроек — `start`) |
-| `update <X.Y.Z>` | копия базы `pre-<версия>` → смена `MFA_GATE_VERSION` → загрузка (или сборка из `server/`) образа → `up -d` с миграциями → ожидание healthy до 3 мин → при сбое `rollback`. Если образ недоступен, версия возвращается, система не меняется |
+| `update [X.Y.Z]` | без номера — последний выпуск; файлы выпуска из Git, копия базы `pre-<версия>` → смена `MFA_GATE_VERSION` → загрузка (или сборка из `server/`) образа → `up -d` с миграциями → ожидание healthy до 3 мин → при сбое `rollback`. Если образ недоступен, версия возвращается, система не меняется |
 | `rollback` | возврат к версии и копии из `backups/last-update` (последний `update`); база восстанавливается целиком |
-| `check-update` | последняя версия на GitHub (`MFA_GATE_REPO`, через `api.github.com`) |
+| `check-update` | последняя версия на GitHub (`MFA_GATE_REPO`, через `github.com/…/releases/latest`) |
 | `backup [метка]` | `pg_dump -Fc` в `backups/<время>-<метка>` (по умолчанию `manual`) с `SHA256SUMS` и `manifest` (версия, ревизия схемы, время, первые 16 символов SHA-256 мастер-ключа); печатает путь. Мастер-ключ в копию не входит |
 | `restore <каталог>` | проверка контрольной суммы и отпечатка мастер-ключа → остановка `api`/`radius`/`worker` → восстановление во временную базу → подмена рабочей (прежняя остаётся как `mfa_gate_prev`) → запуск и ожидание healthy |
 | `diagnose` | сводка (версии, контейнеры, проверки приложения, `/health/ready`, публичный адрес, диск, копии) и архив `backups/diag-<время>.tar.gz`: сводка, 300 строк журнала каждого сервиса, `.env` с замаскированными `*PASSWORD*`/`*SECRET*`/`*KEY*`. Если значение пароля базы или мастер-ключа встречается в архиве, архив не создаётся |
@@ -91,7 +93,7 @@ sudo MFA_GATE_HTTP_PORT=8180 MFA_GATE_RADIUS_PORT=11812 MFA_GATE_PUBLIC_URL=http
 | `emergency <логин>` | одноразовый аварийный код на 15 минут вместо второго фактора при входе администратора в панель; события `admin.emergency_code_issued` и `admin.emergency_access` уровня `critical` |
 | `radius-test <логин>` | Access-Request из контейнера `api` в `radius` (спрашивает секрет и пароль); печатает JSON `result`, `authenticator_ok`, `message`, `seconds`. Нужен RADIUS-клиент на подсеть `<проект>_backend` |
 | `uninstall` | `docker compose down`: контейнеры удалены, данные, копии и `.env` сохранены |
-| `uninstall --purge` | после ввода `DELETE`: контейнеры, тома, всё содержимое `MFA_GATE_DATA` и `MFA_GATE_BACKUPS`, `.env`. Ссылку `/usr/local/bin/mfagatectl`, образы и журналы установки не удаляет |
+| `uninstall --purge` | после ввода `DELETE`: контейнеры, тома, всё содержимое `MFA_GATE_DATA` и `MFA_GATE_BACKUPS`, `.env`, ссылка `mfagatectl`, образ. Docker, журналы установки и каталог с файлами программы остаются |
 
 Команды инструмента внутри образа (`python -m mfa_gate …`, выполняются через `docker compose exec api`): `create-admin`, `emergency-access`, `create-api-client <имя> --scopes …`, `radius-test`, `diagnose`, `gen-master-key`, `migrate`.
 

@@ -48,10 +48,10 @@ private val tabs = listOf(
 
 /**
  * Корень интерфейса: фон «Стекло», приветствие первого запуска или нижняя навигация с NavHost; экран блокировки поверх.
- * [openRequest] — (accountId, requestId) из уведомления.
+ * [openRequest] — (accountId, requestId) из уведомления, [enrollLink] — ссылка привязки, нажатая в браузере телефона.
  */
 @Composable
-fun AppRoot(app: App, openRequest: MutableStateFlow<Pair<String, String>?>) {
+fun AppRoot(app: App, openRequest: MutableStateFlow<Pair<String, String>?>, enrollLink: MutableStateFlow<String?>) {
     val locked by app.locked.collectAsStateWithLifecycle()
     var welcome by rememberSaveable { mutableStateOf(!app.vault.onboarded) }
     var skipToCodes by rememberSaveable { mutableStateOf(false) }
@@ -67,6 +67,11 @@ fun AppRoot(app: App, openRequest: MutableStateFlow<Pair<String, String>?>) {
         nav.navigate("request/${t.first}/${t.second}") { launchSingleTop = true }
     }
 
+    val link by enrollLink.collectAsStateWithLifecycle()
+    LaunchedEffect(link, locked, welcome) {
+        if (link != null && !locked && !welcome) nav.navigate("enroll") { launchSingleTop = true }
+    }
+
     Box(Modifier.fillMaxSize().glassBackground()) {
         if (welcome) {
             // Первый запуск: одна главная кнопка «Сканировать QR-код»; после привязки или «только коды» — обычная навигация.
@@ -76,11 +81,12 @@ fun AppRoot(app: App, openRequest: MutableStateFlow<Pair<String, String>?>) {
                     onBack = null,
                     onFinish = { welcome = false },
                     welcome = true,
+                    link = enrollLink,
                     onSkip = { app.vault.onboarded = true; skipToCodes = true; welcome = false },
                 )
             }
         } else {
-            MainShell(app, nav, route, locked, skipToCodes, onSkipped = { skipToCodes = false })
+            MainShell(app, nav, route, locked, skipToCodes, enrollLink, onSkipped = { skipToCodes = false })
         }
         if (locked) LockScreen(app)
     }
@@ -88,7 +94,7 @@ fun AppRoot(app: App, openRequest: MutableStateFlow<Pair<String, String>?>) {
 
 /** Обычная навигация: вкладки внизу и NavHost. */
 @Composable
-private fun MainShell(app: App, nav: NavHostController, route: String?, locked: Boolean, skipToCodes: Boolean, onSkipped: () -> Unit) {
+private fun MainShell(app: App, nav: NavHostController, route: String?, locked: Boolean, skipToCodes: Boolean, enrollLink: MutableStateFlow<String?>, onSkipped: () -> Unit) {
     LaunchedEffect(skipToCodes) {
         if (!skipToCodes) return@LaunchedEffect
         onSkipped()
@@ -147,7 +153,7 @@ private fun MainShell(app: App, nav: NavHostController, route: String?, locked: 
                 val a = e.arguments?.getString("account").orEmpty()
                 HistoryScreen(viewModel { HistoryViewModel(app, a) }, onBack = { nav.popBackStack() })
             }
-            composable("enroll") { EnrollScreen(viewModel { EnrollViewModel(app) }, onBack = { nav.popBackStack() }, onFinish = { nav.popBackStack() }) }
+            composable("enroll") { EnrollScreen(viewModel { EnrollViewModel(app) }, onBack = { nav.popBackStack() }, onFinish = { nav.popBackStack() }, link = enrollLink) }
             composable("settings") { SettingsScreen(app) }
         }
     }

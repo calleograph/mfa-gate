@@ -1,7 +1,7 @@
 {
   "name": "mfa-gate-vpn",
   "productName": "MFA Gate VPN",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "private": true,
   "description": "VPN компании со вторым фактором",
   "homepage": "https://github.com/calleograph/mfa-gate",
