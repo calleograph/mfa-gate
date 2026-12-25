@@ -8,6 +8,8 @@ on:
     paths: ["desktop/**", "server/web/assets/**", ".github/workflows/desktop.yml"]
   workflow_call:
 
+concurrency: { group: "desktop-${{ github.ref }}", cancel-in-progress: true }   # новая отправка отменяет прежнюю проверку
+
 permissions:
   contents: read
 

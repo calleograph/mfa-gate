@@ -3,8 +3,10 @@ name: Android VPN
 on:
   push:
     branches: [main, "wip/**"]
-    paths: ["android/**", "server/mfa_gate/vpn/**", "scripts/android_vpn_check.py", ".github/workflows/android-vpn.yml"]
+    paths: ["android/**", "server/mfa_gate/vpn/**", "server/tests/test_vpn.py", "scripts/android_vpn_check.py", ".github/workflows/android-vpn.yml"]
   workflow_dispatch:
+
+concurrency: { group: "android-vpn-${{ github.ref }}", cancel-in-progress: true }   # новая отправка отменяет прежнюю проверку
 
 permissions:
   contents: read
