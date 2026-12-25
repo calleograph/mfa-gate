@@ -34,6 +34,7 @@ It installs with one command on your server and works with your Active Directory
 | Feature | Details |
 | --- | --- |
 | **Employee portal** | domain sign-in, enrollment wizard, backup codes, own phones and apps, sign-in history, sessions |
+| **Single sign-on** | OpenID Connect and SAML 2.0 for internal sites: one password and one approval for all, a separate policy for each |
 | **Server sign-in** | a second factor for SSH (Debian, Ubuntu) and Windows Remote Desktop; the panel gives a ready install command, the server itself checks the password |
 | **Telegram and MAX** | approve with a button in a message from your organization's own bot; policies decide who may use it |
 | **Phone approval** | Android app; the decision is signed with a hardware-backed key after fingerprint or PIN, and the server accepts only signed answers from a linked phone |
@@ -58,7 +59,7 @@ cd mfa-gate
 sudo ./install.sh
 ```
 
-The installer prints the admin panel address and a one-time password. Keep a copy of `deploy/data/secrets/master.key` away from the server: backups cannot be restored without it. Update from the project directory with `sudo git pull && sudo mfagatectl update 0.6.0` — a database backup is taken first and a failed update rolls back automatically.
+The installer prints the admin panel address and a one-time password. Keep a copy of `deploy/data/secrets/master.key` away from the server: backups cannot be restored without it. Update from the project directory with `sudo git pull && sudo mfagatectl update 0.7.0` — a database backup is taken first and a failed update rolls back automatically.
 
 ## Android app
 

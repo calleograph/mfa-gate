@@ -6,10 +6,9 @@ export async function crudPage(ctx, cfg) {
   const { main, can, signal } = ctx;
   const writable = can(cfg.area + ':write');
   const results = h('section', { class: 'panel', 'aria-live': 'polite' }, loadingRegion(4));
-  const head = pageHead({
-    title: cfg.title, desc: cfg.desc,
-    actions: [...(cfg.headActions?.(ctx) || []), writable ? button(cfg.createLabel, { kind: 'primary', iconName: 'plus', onClick: () => openForm() }) : null],
-  });
+  const create = () => (cfg.onCreate ? cfg.onCreate({ ctx, reload: load, openForm }) : openForm());
+  const createButton = () => (writable ? button(cfg.createLabel, { kind: 'primary', iconName: 'plus', onClick: create }) : null);
+  const head = pageHead({ title: cfg.title, desc: cfg.desc, actions: [...(cfg.headActions?.(ctx) || []), createButton()] });
   main.append(head);
   if (cfg.intro) main.append(cfg.intro);
   main.append(results);
@@ -29,7 +28,7 @@ export async function crudPage(ctx, cfg) {
     h1.querySelector('.count')?.remove();
     h1.append(h('span', { class: 'count', text: num(data.total) }));
     if (!data.items.length) {
-      fill(results, empty({ ...cfg.empty, action: writable ? button(cfg.createLabel, { kind: 'primary', iconName: 'plus', onClick: () => openForm() }) : null }));
+      fill(results, empty({ ...cfg.empty, action: createButton() }));
       return;
     }
     const cols = cfg.columns(extras, data);

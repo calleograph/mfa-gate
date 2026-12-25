@@ -19,10 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session
-from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Policy, TotpFactor, User
+from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Policy, SsoApp, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, messenger, vpn
+from ..services import authflow, messenger, sso, vpn
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS, evaluate
 from .auth import CodeIn, LoginIn, check_lock, session_push, session_push_result
@@ -132,7 +132,7 @@ async def _session(request: Request, session: AsyncSession, *, stages: tuple[str
 
 
 async def _confirmed(session: AsyncSession, row: AdminSession, user: User, ip: str, method: str) -> dict:
-    row.mfa_passed = True
+    row.mfa_passed, row.method, row.confirmed_at = True, "totp" if method == "totp_setup" else method, datetime.now(UTC)
     row.expires_at = datetime.now(UTC) + timedelta(minutes=settings().admin_session_minutes)
     user.last_login_at, user.failed_attempts, user.locked_until = datetime.now(UTC), 0, None
     audit(session, "portal.login", actor=user.login, ip=ip, method=method)
@@ -253,6 +253,100 @@ async def mfa_push_status(request_id: uuid.UUID, request: Request, wait: int = Q
         method = await session.scalar(select(AuthRequest.method).where(AuthRequest.id == request_id))
         return {"status": "approved", "me": await _confirmed(session, row, user, client_ip(request), method)}
     return {"status": status}
+
+
+# --------------------------------------------------------------------------------------------- единый вход на сайты
+SSO_ERRORS = {"bad_request": "Сайт прислал запрос, который не удалось разобрать.", "expired": "Время на вход вышло. Откройте сайт заново.",
+              "unknown_app": "Этот сайт не подключён к MFA Gate или отключён администратором.",
+              "no_email": "Сайт узнаёт сотрудников по почте, а у вашей учётной записи она не указана. Обратитесь к администратору."}
+
+
+def _sso_fail(code: str) -> HTTPException:
+    return HTTPException(400, {"code": f"sso_{code}", "message": SSO_ERRORS[code]})
+
+
+class SsoIn(BaseModel):
+    request: str | None = Field(None, max_length=30_000, description="Запрос сайта из адреса страницы")
+    app_id: uuid.UUID | None = Field(None, description="Ресурс: вход из кабинета, без запроса сайта (только SAML)")
+
+
+async def _sso_app(session: AsyncSession, resource_id: str | uuid.UUID | None) -> SsoApp:
+    app = await session.scalar(select(SsoApp).where(SsoApp.resource_id == resource_id))
+    if app is None or not app.resource.enabled:
+        raise _sso_fail("unknown_app")
+    return app
+
+
+@router.get("/sso")
+async def sso_info(request: str = Query(max_length=30_000), session: AsyncSession = Depends(get_session)):
+    """Название сайта для экрана входа. Без входа: запрос зашифрован сервером, перебрать сайты нельзя."""
+    try:
+        app = await _sso_app(session, sso.unseal(request)["app"])
+    except sso.SsoError as exc:
+        raise _sso_fail(str(exc)) from None
+    return {"name": app.resource.name}
+
+
+@router.get("/apps")
+async def my_apps(request: Request, session: AsyncSession = Depends(get_session)):
+    """Сайты, которые сотруднику разрешены и открываются из кабинета."""
+    _, user = await _session(request, session, stages=("ready",))
+    policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
+    groups = await authflow._groups(session, user)
+    apps = sorted((await session.scalars(select(SsoApp))).all(), key=lambda a: a.resource.name.lower())
+    return {"items": [{"id": str(a.resource_id), "name": a.resource.name, "description": a.resource.description, "url": a.launch_url or None}
+                      for a in apps if a.resource.enabled and (a.launch_url or a.protocol == "saml")
+                      and evaluate(policies, a.resource_id, groups).action != "deny"]}
+
+
+@router.post("/sso")
+async def sso_enter(body: SsoIn, request: Request, session: AsyncSession = Depends(get_session)):
+    """Решение о входе на сайт: политика сайта, при необходимости повторное подтверждение, затем ответ для браузера."""
+    row, user = await _session(request, session, stages=("ready",))
+    ip = client_ip(request)
+    try:
+        data = sso.unseal(body.request) if body.request else {"app": body.app_id}
+        app = await _sso_app(session, data["app"])
+        if app.protocol == "oidc" and not body.request:
+            raise sso.SsoError("bad_request")
+        target = data.get("to") or app.redirect_uris[0]
+        if target not in app.redirect_uris:   # адрес убрали из настроек, пока сотрудник входил
+            raise sso.SsoError("bad_request")
+        policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
+        decision = evaluate(policies, app.resource_id, await authflow._groups(session, user))
+        req = AuthRequest(login=user.login, user_id=user.id, channel="sso", client_name=app.resource.name, source_ip=ip, resource_id=app.resource_id,
+                          resource_name=app.resource.name, method=row.method, policy_id=decision.policy.id if decision.policy else None,
+                          decided_at=datetime.now(UTC))
+        if decision.action == "deny":
+            req.status, req.reason = "rejected", "policy_deny"
+            session.add(req)
+            audit(session, "sso.login", actor=user.login, target=app.resource.name, ip=ip, result="fail", severity="warning", reason="policy_deny")
+            await session.commit()
+            raise HTTPException(403, {"code": "policy_deny", "message": f"Вход на «{app.resource.name}» вам не разрешён. Обратитесь к администратору."})
+        # сессию подтвердили способом, который этому сайту не подходит (или давно, а сайт просит заново), — подтверждаем ещё раз
+        fresh = row.confirmed_at is not None and ("max_age" not in data or row.confirmed_at.timestamp() >= data["at"] - data["max_age"])
+        if not fresh or (decision.action == "mfa" and row.method not in decision.methods):
+            ways = await authflow.user_methods(session, user, decision.methods)
+            if not ways:
+                raise HTTPException(403, {"code": "no_factor", "message": f"Для «{app.resource.name}» нужен другой способ входа. "
+                                          "Подключите его в личном кабинете или обратитесь к администратору."})
+            return {"step_up": ways, "name": app.resource.name}
+        if app.protocol == "saml":
+            xml = sso.saml_response(await sso.signer(session), app, user, await sso.user_groups(session, user), target, data.get("request_id"))
+            out = {"post": {"url": target, "fields": {"SAMLResponse": xml} | ({"RelayState": data["state"]} if data.get("state") else {})}}
+        else:
+            code = new_token()
+            session.add(OneTimeToken(user_id=user.id, purpose="sso_code", token_hash=sha256_hex(code), created_by=user.login,
+                                     expires_at=datetime.now(UTC) + timedelta(seconds=sso.CODE_SECONDS),
+                                     data=data | {"auth_time": int(row.confirmed_at.timestamp())}))
+            out = {"redirect": sso.with_query(target, code=code, state=data.get("state"), iss=sso.issuer())}
+    except sso.SsoError as exc:
+        raise _sso_fail(str(exc)) from None
+    req.status, app.last_used_at = "approved", datetime.now(UTC)
+    session.add(req)
+    audit(session, "sso.login", actor=user.login, target=app.resource.name, ip=ip, method=row.method)
+    await session.commit()
+    return out | {"name": app.resource.name}
 
 
 # ------------------------------------------------------------------------------------------------ свои факторы
