@@ -267,7 +267,7 @@ def test_push_timeout_rejects_and_late_approve_fails(ctx):
     item = ctx.pending(phone)[0]
     t.join()
     assert box["result"][0].code == rp.ACCESS_REJECT
-    assert ctx.decide(phone, item, "approve").status_code in (409, 410)
+    assert ctx.decide(phone, item, "approve").status_code == 410   # приложение пишет «время истекло», а не «решение принято раньше»
 
 
 def test_concurrent_users(ctx):

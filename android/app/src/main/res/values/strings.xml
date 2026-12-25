@@ -17,5 +17,7 @@
     <string name="vpn_disconnect">Отключиться</string>
     <string name="vpn_bad_password">Неверный логин или пароль</string>
     <string name="vpn_need_login">Откройте приложение и войдите: нужен второй фактор</string>
+    <string name="vpn_closed">Сервер закрыл доступ. Обратитесь к администратору.</string>
+    <string name="vpn_no_answer">Сервер не отвечает. Проверьте интернет и попробуйте ещё раз.</string>
     <string name="vpn_failed">Не удалось подключиться: %1$s</string>
 </resources>

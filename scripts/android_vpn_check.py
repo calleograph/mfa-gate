@@ -1,16 +1,19 @@
-"""Встроенный VPN приложения на эмуляторе Android: настоящий сервер MFA Gate, вход через интерфейс, оба вторых фактора.
+"""Приложение на эмуляторе Android с настоящим сервером MFA Gate, всё через интерфейс: привязка телефона, подтверждение и отказ с PIN,
+коды, затем встроенный VPN с обоими вторыми факторами.
 
 Запуск: .github/workflows/android-vpn.yml. Нужны: стенд `scripts/e2e.sh --stand` с `mfagatectl vpn on 10.0.2.2` (так эмулятор видит компьютер),
 переменные из его test.env, установленный отладочный APK foss. Снимки экранов складываются в каталог из первого аргумента.
 """
 from __future__ import annotations
 
+import base64
 import re
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "server"), str(ROOT / "server/tests")]
@@ -44,7 +47,7 @@ def find(pattern: str, timeout: float = 30, cls: str = "") -> dict:
     while time.monotonic() < deadline:
         seen = nodes()
         for n in seen:
-            if re.search(pattern, f"{n['text']}|{n['content-desc']}") and n["class"].endswith(cls):
+            if any(re.search(pattern, n[k]) for k in ("text", "content-desc")) and n["class"].endswith(cls):
                 return n
         time.sleep(0.5)
     shot("сбой")
@@ -59,8 +62,19 @@ def tap(n: dict) -> None:
 def type_into(index: int, text: str) -> None:
     find("", cls="EditText")
     tap([n for n in nodes() if n["class"].endswith("EditText")][index])
-    adb("shell", f"input text '{text}'")
-    adb("shell", "input keyevent 111")   # закрыть клавиатуру
+    for i in range(0, len(text), 50):   # одной командой конец длинной ссылки теряется
+        adb("shell", f"input text '{text[i:i + 50]}'")
+    for _ in range(40):   # длинная ссылка печатается ещё несколько секунд после команды
+        shown = [n for n in nodes() if n["class"].endswith("EditText")][index]["text"]
+        if text in shown or shown.count("•") == len(text):
+            break
+    else:
+        raise AssertionError(f"в поле {index} не допечатался текст")
+    for _ in range(5):   # клавиатура закрывает кнопки; «Назад» без неё увёл бы с экрана
+        time.sleep(0.5)
+        if "mInputShown=true" not in adb("shell", "dumpsys input_method"):
+            break
+        adb("shell", "input keyevent 4")
 
 
 def shot(name: str) -> None:
@@ -80,7 +94,86 @@ def login(user: str) -> None:
     tap(find("^Подключиться"))
 
 
+def night(on: bool) -> None:
+    adb("shell", f"cmd uimode night {'yes' if on else 'no'}")
+    time.sleep(2)
+
+
+def confirm_pin() -> None:
+    """Системное окно Android: подпись решения разрешает PIN телефона."""
+    find("", 20, cls="EditText")   # подписи у поля нет, а на снимке окно чёрное: система его защищает
+    adb("shell", f"input text {PIN}")
+    adb("shell", "input keyevent 66")
+
+
+PIN = "2580"
 ctx = t.Ctx()
+
+# --- телефон: привязка по ссылке, подтверждение, отказ
+adb("shell", f"locksettings set-pin {PIN}", check=False)   # ключ подписи создаётся только при блокировке экрана
+adb("shell", "svc power stayon true")
+adb("shell", f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
+person = ctx.user("ivanov", display_name="Иванов Пётр")
+link = urlparse(ctx.ok(ctx.api.post(f"/api/v1/users/{person['id']}/enrollment"))["uri"])
+query = {k: x[0] for k, x in parse_qs(link.query).items() if k in ("v", "url", "token")}
+query["url"] = base64.urlsafe_b64encode(f"http://10.0.2.2:{urlparse(t.URL).port}".encode()).decode().rstrip("=")
+adb("shell", f"am start -W -n {APP}/.MainActivity")
+find("Сканировать QR-код")
+shot("app-1-начало")
+tap(find("Вставить ссылку вручную"))
+type_into(0, link._replace(query=urlencode(query)).geturl())
+tap(find("^Продолжить"))
+find("Проверьте сервер")
+tap(find("Понимаю риск"))
+shot("app-2-привязка")
+tap(find("^Привязать$"))
+find("Телефон привязан")
+shot("app-3-привязан")
+tap(find("^Готово"))
+find("Нет запросов")
+shot("app-4-ожидание")
+
+portal = t.Portal()
+assert portal.login(person["login"])["stage"] == "mfa"
+for button, outcome, status in (("Отклонить", "Вход отклонён", "denied"), ("Подтвердить", "Вход подтверждён", "approved")):
+    asked = ctx.ok(portal.post("/mfa/push"))["request_id"]
+    tap(find("Личный кабинет"))
+    find("Это вы входите")
+    shot("app-5-запрос")
+    if status == "approved":
+        night(True)
+        shot("app-5-запрос-тёмная")
+        night(False)
+    tap(find(f"^{button}$"))
+    confirm_pin()
+    find(outcome)
+    shot(f"app-6-{status}")
+    got = ctx.ok(portal.get(f"/mfa/push/{asked}", wait=5))["status"]
+    assert got == status, f"сервер ответил {got}, ждали {status}"
+    tap(find("^Готово"))
+print("телефон: привязка, отказ и подтверждение с PIN")
+
+tap(find("^Коды$"))
+tap(find("^Добавить код$"))
+type_into(0, "Portal")
+type_into(1, "ivanov")
+type_into(2, "JBSWY3DPEHPK3PXP")
+adb("shell", "input swipe 500 1800 500 300")
+tap(find("^Сохранить"))
+shown = find(r"^\d{3} \d{3}$")["text"].replace(" ", "")
+assert shown in {totp.code_at("JBSWY3DPEHPK3PXP", time.time() - back) for back in (0, 30)}, "код совпадает с сервером"
+time.sleep(3)   # всплывающее «Добавлено»
+shot("app-7-коды")
+for name in ("Серверы", "Настройки"):
+    tap(find(f"^{name}$"))
+    time.sleep(1)
+    shot(f"app-8-{name}")
+night(True)
+shot("app-9-тёмная")
+night(False)
+adb("shell", f"am force-stop {APP}")
+
+# --- VPN
 net = v.net.__wrapped__(ctx)
 next(net)   # сеть 198.51.100.0/24 и «сервер компании» за шлюзом
 user, secret = v.totp_user(ctx, "android")
@@ -90,8 +183,6 @@ escaped = profile.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"
 prefs = f"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map><string name=\"profile\">{escaped}</string></map>"
 adb("shell", f"run-as {APP} mkdir -p shared_prefs")
 adb("shell", f"run-as {APP} sh -c 'cat > shared_prefs/vpn.xml'", stdin=prefs)
-adb("shell", f"run-as {APP} sh -c 'cat > shared_prefs/mfagate.xml'", stdin="<map><boolean name=\"onboarded\" value=\"true\" /></map>")
-adb("shell", f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
 
 assert not reaches(), "без VPN закрытая сеть недоступна"
 adb("shell", f"am start -W -n {APP}/.MainActivity")

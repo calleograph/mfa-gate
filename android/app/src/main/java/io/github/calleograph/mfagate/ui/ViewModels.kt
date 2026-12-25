@@ -140,7 +140,7 @@ class RequestViewModel(private val app: App, private val accountId: String, priv
         val auth = app.vault.auth(a) ?: run { _state.value = State.Failed("Секрет устройства недоступен. Привяжите сервер заново."); return@launch }
         _state.value = State.Loading
         _state.value = try {
-            State.Ready(a, app.api.request(auth, requestId))
+            State.Ready(a, app.api.request(auth, requestId)).also { Notifier.cancel(app, requestId) }   // запрос уже на экране
         } catch (e: ApiException) {
             app.onApiError(a, e)
             State.Failed(e.userMessage)

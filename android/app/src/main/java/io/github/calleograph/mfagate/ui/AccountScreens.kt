@@ -31,6 +31,9 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import io.github.calleograph.mfagate.R
+import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -249,7 +252,7 @@ private fun WelcomeHeader() {
     Column(Modifier.fillMaxWidth().padding(top = Space.xxl), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.m)) {
         Surface(Modifier.size(72.dp).clearAndSetSemantics { }, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary) {
             Box(contentAlignment = Alignment.Center) {
-                Text("MFA", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimary)
+                Icon(painterResource(R.drawable.ic_notification), null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onPrimary)
             }
         }
         Text(

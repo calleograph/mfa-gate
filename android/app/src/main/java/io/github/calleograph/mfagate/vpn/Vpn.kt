@@ -20,7 +20,8 @@ data class Challenge(val cookie: String, val methods: List<String>) {
 
 sealed interface VpnState {
     data class Off(val error: String? = null) : VpnState
-    data class Connecting(val text: String) : VpnState
+    /** [waiting] — человек подтверждает вход на телефоне или в мессенджере. */
+    data class Connecting(val text: String, val waiting: Boolean = false) : VpnState
     data class NeedFactor(val challenge: Challenge) : VpnState
     data class On(val address: String, val since: Long) : VpnState
 }
@@ -59,7 +60,7 @@ object Vpn {
     fun answer(ctx: Context, value: String) {
         val need = state.value as? VpnState.NeedFactor ?: return
         cookie = need.challenge.cookie; answer = value
-        start(ctx, if (value.all(Char::isDigit)) "Проверяем код" else asking(ctx))
+        if (value.all(Char::isDigit)) start(ctx, "Проверяем код") else start(ctx, asking(ctx), waiting = true)
     }
 
     /** Что показать, пока человек подтверждает вход выбранным способом. */
@@ -73,8 +74,8 @@ object Vpn {
 
     internal fun forget() { password = ""; cookie = ""; answer = "" }
 
-    private fun start(ctx: Context, text: String) {
-        state.value = VpnState.Connecting(text)
+    private fun start(ctx: Context, text: String, waiting: Boolean = false) {
+        state.value = VpnState.Connecting(text, waiting)
         ContextCompat.startForegroundService(ctx, Intent(ctx, GateVpnService::class.java))
     }
 }

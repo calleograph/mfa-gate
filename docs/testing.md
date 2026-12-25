@@ -1,6 +1,6 @@
 # Тестирование и результаты
 
-Последний прогон сервера: 2026-12-25, версия 0.7.0. Нагрузка RADIUS: 2026-11-19.
+Последний прогон сервера: 2026-12-25, версия 0.7.1. Нагрузка RADIUS: 2026-11-19.
 
 ## Как запускать
 
@@ -12,7 +12,7 @@
 | Сквозные против любой установки | `MFA_GATE_TEST_URL=http://IP:8080 MFA_GATE_TEST_RADIUS=IP:1812 MFA_GATE_TEST_KEY=<key_id:secret> MFA_GATE_TEST_CLIENT_CIDR=<адрес теста>/32 pytest tests/test_stack.py` | ключ API со всеми правами (`create-api-client … --scopes all`) |
 | Нагрузка RADIUS | `cd server && .venv/bin/python ../scripts/radius_load.py --url … --radius … --key …` | работающая установка |
 | Android | `cd android && ./gradlew :app:testFossDebugUnitTest :app:testGmsDebugUnitTest :app:assembleFossRelease :app:assembleGmsRelease` | JDK 21, Android SDK |
-| VPN приложения | `.github/workflows/android-vpn.yml` (`scripts/android_vpn_check.py`) | эмулятор Android с KVM, стенд `scripts/e2e.sh --stand` |
+| Приложение на эмуляторе: привязка, подтверждение и отказ с PIN, коды, VPN | `.github/workflows/android-vpn.yml` (`scripts/android_vpn_check.py`) | эмулятор Android с KVM, стенд `scripts/e2e.sh --stand` |
 | Программа VPN | `cd desktop/service && go test ./...`; установка — `.github/workflows/desktop.yml` | Go, машины Windows, Linux, macOS |
 | Вход на серверы | `cd agents/helper && go test ./...`; вход по SSH — `agents/linux/check.py`, Windows — `agents/windows/check.ps1` (`.github/workflows/agents.yml`) | Go, Docker, отдельная машина с sshd, Windows |
 | Частные данные | `python3 scripts/check_private_data.py` | — |
@@ -102,5 +102,5 @@
 |---|---|---|
 | Другие VPN-шлюзы (сервер OpenVPN, NPS, ASA, FortiGate, шлюзы с собственной проверкой пароля) | нет шлюза; RADIUS проверен собственным клиентом по сети, режимы «только логин» / «логин и код» — имитацией пакетов | стенд со шлюзом; сценарии — wiki «Подключение VPN» |
 | Active Directory с несколькими контроллерами, проверка сертификата своего УЦ на настоящем AD | в тестовом домене один контроллер | второй контроллер, корневой сертификат УЦ |
-| Android на устройстве: Keystore + BiometricPrompt, камера, фон, Doze, завершение процесса, постоянное соединение foss | нет устройства, эмулятора и KVM; подпись и протокол проверены имитацией телефона | телефон; сценарий ручной приёмки — `docs/android.md` |
+| Android на устройстве: Keystore + BiometricPrompt, камера, фон, Doze, завершение процесса, постоянное соединение foss | нет устройства; на эмуляторе Android 15 проверены Keystore и PIN, запросы при открытом приложении, VPN | телефон; сценарий ручной приёмки — `docs/android.md` |
 | Доставка FCM / HMS / UnifiedPush | нет учётных данных | проект Firebase организации |
