@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MFA Gate VPN</title>
+  <link rel="stylesheet" href="assets/css/app.css">
+  <link rel="stylesheet" href="window.css">
+</head>
+<body>
+  <header class="top">
+    <span class="brand"><span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 20V10a6 6 0 0 1 12 0v10M3.5 20h17M12 12.5V16"/><circle class="m-k" cx="12" cy="11" r="2"/></svg></span>MFA Gate VPN</span>
+    <button type="button" class="theme-toggle" id="theme"><svg class="ic i-sun" aria-hidden="true"><use href="assets/icons/sprite.svg#sun"/></svg><svg class="ic i-moon" aria-hidden="true"><use href="assets/icons/sprite.svg#moon"/></svg></button>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <p class="sr-only" id="live" role="status"></p>
+  <script src="window.js" type="module"></script>
+</body>
+</html>

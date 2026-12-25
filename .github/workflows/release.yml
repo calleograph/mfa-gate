@@ -32,9 +32,14 @@ jobs:
     name: Проверки CI
     uses: ./.github/workflows/ci.yml
 
+  desktop:
+    name: Программа VPN
+    needs: verify
+    uses: ./.github/workflows/desktop.yml
+
   image:
     name: Образ сервера
-    needs: [verify, checks]
+    needs: [verify, checks, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -145,7 +150,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [verify, image, apk]
+    needs: [verify, image, apk, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -155,12 +160,18 @@ jobs:
         with:
           name: apk
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
       - name: Опубликовать
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          cd dist && sha256sum *.apk > SHA256SUMS && cd ..
+          cd dist && for f in "mfa-gate-vpn-$VERSION"-{windows.exe,linux-amd64.deb,macos-arm64.pkg,macos-x64.pkg}; do test -s "$f"; done
+          sha256sum *.apk *.exe *.deb *.pkg > SHA256SUMS && cd ..
           # описание выпуска — раздел версии из CHANGELOG.md
           awk -v v="## [$VERSION]" 'index($0, v) == 1 {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
           [[ -s notes.md ]] || echo "Выпуск $VERSION" > notes.md
@@ -170,4 +181,4 @@ jobs:
             prerelease="--prerelease"
             printf '\n> **APK в этом выпуске — тестовые:** подписаны одноразовым ключом сборки. Для испытаний; следующую версию поверх них установить не получится — потребуется переустановка приложения и повторная привязка.\n' >> notes.md
           fi
-          gh release create "$GITHUB_REF_NAME" dist/*.apk dist/SHA256SUMS --title "MFA Gate $VERSION" --notes-file notes.md --verify-tag $prerelease
+          gh release create "$GITHUB_REF_NAME" dist/*.{apk,exe,deb,pkg} dist/SHA256SUMS --title "MFA Gate $VERSION" --notes-file notes.md --verify-tag $prerelease

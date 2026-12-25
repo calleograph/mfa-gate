@@ -19,6 +19,7 @@ fun sign(name: String, env: String): String? = System.getenv(env) ?: signing.get
 android {
     namespace = "io.github.calleograph.mfagate"
     compileSdk = 37
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "io.github.calleograph.mfagate"
@@ -27,7 +28,12 @@ android {
         // смещение нужно только проверке «обновление поверх»: предыдущая сборка той же версии с меньшим versionCode
         versionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2] + ((findProperty("versionCodeOffset") as String?)?.toInt() ?: 0)
         versionName = appVersion
+        // ядро VPN: телефоны (arm) и эмулятор (x86_64)
+        externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static"; targets += "mfagate_vpn" } }
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
+
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.31.6" } }
 
     flavorDimensions += "push"
     productFlavors {

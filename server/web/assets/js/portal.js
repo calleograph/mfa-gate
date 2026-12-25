@@ -262,6 +262,19 @@ function appBlock(d) {
     h('p', { class: 'faint', text: 'iPhone: подключите любое приложение-аутентификатор с кодами — Яндекс Ключ, Google Authenticator или Microsoft Authenticator.' }));
 }
 
+// Программа VPN: первой — кнопка для системы, с которой открыт кабинет
+function vpnBlock(d) {
+  const ua = navigator.userAgent;
+  const mine = /Android|iPhone|iPad/.test(ua) ? '' : ua.includes('Windows') ? 'windows' : ua.includes('Mac OS') ? 'macos-arm64' : ua.includes('Linux') ? 'linux' : '';
+  const system = { windows: 'monitor', 'macos-arm64': 'apple', 'macos-x64': 'laptop', linux: 'terminal' };
+  const apps = d ? [...d.desktop].sort((x, y) => (y.os === mine) - (x.os === mine)) : [];
+  return h('div', { class: 'panel-body' }, h('ol', { class: 'steps vpn-steps' },
+    h('li', null, h('strong', { text: 'Установите программу MFA Gate VPN' }), h('div', { class: 'btn-row' }, apps.map((a) => button(a.title, { kind: a.os === mine ? 'primary' : 'secondary', size: 'sm', iconName: system[a.os], href: a.url, ariaLabel: `Скачать программу: ${a.title}` })))),
+    h('li', null, h('strong', { text: 'Скачайте профиль и перетащите его в окно программы' }), h('div', { class: 'btn-row' }, button('Скачать профиль', { kind: mine ? 'secondary' : 'primary', size: 'sm', iconName: 'download', href: '/api/v1/portal/vpn/profile' }))),
+    h('li', null, h('strong', { text: 'Нажмите «Подключиться»' }), h('p', { class: 'muted', text: 'Логин и пароль — как на рабочем компьютере. Затем подтвердите вход на телефоне или введите код.' }))),
+    h('p', { class: 'faint', text: 'При первом запуске система спросит, доверяете ли вы программе: в Windows нажмите «Подробнее» → «Выполнить в любом случае», в macOS — «Настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть».' }));
+}
+
 // короткие ссылки для шага «установите приложение»
 const appLinks = (d) => (d ? h('span', null, h('a', { href: d.android[0].url, text: 'для телефонов с Google' }), ' или ', h('a', { href: d.android[1].url, text: 'без Google (Huawei и др.)' }))
   : h('span', { text: 'файл выдаёт администратор' }));
@@ -338,6 +351,9 @@ function render(content) {
       button(codesLeft ? 'Создать новые' : 'Создать коды', { kind: codesLeft ? 'secondary' : 'primary', iconName: 'list-checks', onClick: () => newBackupCodes(refresh, codesLeft) })),
   });
 
+  const vpnBody = h('div');
+  const vpnPanel = me.vpn ? panel({ title: 'Подключение к VPN', body: vpnBody }) : null;
+  if (vpnPanel) appInfo.then((d) => fill(vpnBody, vpnBlock(d)));
   const appBody = h('div', { class: 'panel-body' }, loadingRegion(2));
   const appPanel = panel({ title: 'Приложение для телефона', body: appBody });
   const historyBody = h('div', null, loadingRegion(4));
@@ -355,7 +371,7 @@ function render(content) {
       cell(total, plural(total, ['способ входа', 'способа входа', 'способов входа']), total > 1 ? 'есть запасной способ' : total ? 'добавьте запасной способ' : 'вход в VPN невозможен', total < 2),
       cell(f.devices.length, plural(f.devices.length, ['телефон', 'телефона', 'телефонов']), f.devices.length ? 'подтверждение одним касанием' : 'push не подключён'),
       cell(codesLeft, 'резервных кодов', codesLeft ? 'на случай потери телефона' : 'не созданы', !codesLeft))),
-    h('div', { class: 'c-8 stack' }, factorsPanel, panel({ title: 'История входов', body: historyBody })),
+    h('div', { class: 'c-8 stack' }, factorsPanel, vpnPanel, panel({ title: 'История входов', body: historyBody })),
     h('div', { class: 'c-4 stack' }, backupPanel, appPanel, panel({ title: 'Сеансы личного кабинета', body: sessionsBody }), help)));
   appInfo.then((d) => (d ? fill(appBody, appBlock(d)) : appPanel.remove()));
 

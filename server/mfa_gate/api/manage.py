@@ -9,7 +9,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Select, delete, func, or_, select
@@ -17,12 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session, sessionmaker
-from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, LdapDirectory, OneTimeToken, Policy, RadiusClient, Resource,
+from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, OneTimeToken, Policy, RadiusClient, Resource,
                       TotpFactor, User)
 from ..radius.packet import parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
-from ..services import authflow
+from ..services import authflow, events, vpn
 from ..services.audit import audit
 from ..services.policy import norm_name
 from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
@@ -868,6 +868,45 @@ async def export_audit(event: str = "", actor: str = "", severity: str = "", res
         yield buf.getvalue()   # пустой журнал — только заголовок
     return StreamingResponse(rows(), media_type="text/csv",
                              headers={"Content-Disposition": "attachment; filename=mfa-gate-audit.csv"})
+
+
+# ----------------------------------------------------------------------------------------------- VPN-шлюз
+async def vpn_profile_response(session: AsyncSession) -> Response:
+    """Один профиль для панели и личного кабинета."""
+    if not vpn.enabled():
+        raise HTTPException(404, {"code": "vpn_disabled", "message": "VPN-шлюз выключен"})
+    material = await vpn.keys(session)
+    return Response(vpn.profile(material["ca"], material["tls_crypt"]), media_type="application/x-openvpn-profile",
+                    headers={"Content-Disposition": 'attachment; filename="mfa-gate-vpn.ovpn"', "Cache-Control": "no-store"})
+
+
+async def _vpn_out(session: AsyncSession) -> dict:
+    cfg, beat = settings(), await session.get(Heartbeat, "vpn")
+    online = beat is not None and datetime.now(UTC) - beat.seen_at < timedelta(seconds=60)
+    return {"enabled": vpn.enabled(), "host": cfg.vpn_host, "port": cfg.vpn_port, "proto": cfg.vpn_proto,
+            "config": (await vpn.load(session)).model_dump(), "running": online, "clients": beat.info.get("clients", []) if online else []}
+
+
+@router.get("/vpn", tags=["vpn"])
+async def get_vpn(_: Principal = Depends(need("resources:read")), session: AsyncSession = Depends(get_session)):
+    """Настройки встроенного VPN-шлюза и подключённые сейчас сотрудники."""
+    return await _vpn_out(session)
+
+
+@router.put("/vpn", tags=["vpn"])
+async def put_vpn(body: vpn.VpnConfig, p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
+    """Новые настройки применяются сразу: шлюз перезапускается, клиенты переподключаются сами."""
+    await vpn.save(session, body)
+    audit(session, "vpn.updated", actor=p.name, ip=p.ip, severity="warning", **body.model_dump())
+    await events.notify(session, "vpn")
+    await session.commit()
+    return await _vpn_out(session)
+
+
+@router.get("/vpn/profile", tags=["vpn"])
+async def vpn_profile(_: Principal = Depends(need("resources:read")), session: AsyncSession = Depends(get_session)):
+    """Профиль .ovpn, общий для всех сотрудников."""
+    return await vpn_profile_response(session)
 
 
 # ------------------------------------------------------------------------------------------------- состояние

@@ -13,6 +13,9 @@ skip scripts/private-data.allow
 skip LICENSE
 skip */OFL.txt
 skip */LICENSE-*.txt
+# Файлы зависимостей: адреса пакетов публичных реестров
+skip desktop/package-lock.json
+skip desktop/service/go.sum
 
 # Стандарты и спецификации
 domain apache.org
@@ -79,3 +82,7 @@ ip 1.1.1.1
 
 # бейджи README
 domain shields.io
+
+# Программа VPN: библиотеки Go и формат настроек macOS
+domain golang.org
+domain apple.com

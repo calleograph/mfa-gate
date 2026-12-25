@@ -5,4 +5,15 @@
     <string name="channel_requests_desc">Уведомления о попытках входа, которые нужно подтвердить или отклонить</string>
     <string name="notif_title">Запрос на вход</string>
     <string name="notif_open">Открыть запрос</string>
+    <string name="channel_vpn">VPN</string>
+    <string name="vpn_title">VPN компании</string>
+    <string name="vpn_connecting">Подключаемся…</string>
+    <string name="vpn_connected">Подключено</string>
+    <string name="vpn_reconnecting">Связь прервалась, подключаемся снова</string>
+    <string name="vpn_network">Настраиваем сеть</string>
+    <string name="vpn_check_phone">Подтвердите вход в приложении MFA Gate</string>
+    <string name="vpn_disconnect">Отключиться</string>
+    <string name="vpn_bad_password">Неверный логин или пароль</string>
+    <string name="vpn_need_login">Откройте приложение и войдите: нужен второй фактор</string>
+    <string name="vpn_failed">Не удалось подключиться: %1$s</string>
 </resources>

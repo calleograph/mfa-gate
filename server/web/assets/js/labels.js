@@ -8,8 +8,8 @@ export const REQUEST_STATUS = {
   expired: ['warning', 'Истекло время'],
   consumed: ['ok', 'Подтверждён'],
 };
-export const CHANNEL = { radius: 'RADIUS', api: 'API', admin: 'Панель', portal: 'Личный кабинет' };
-export const METHOD = { push: 'Push', totp: 'TOTP-код', policy: 'Политика', emergency: 'Аварийный код', backup_code: 'Резервный код' };
+export const CHANNEL = { radius: 'RADIUS', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет' };
+export const METHOD = { push: 'Push', totp: 'TOTP-код', choice: 'Выбирает сотрудник', policy: 'Политика', emergency: 'Аварийный код', backup_code: 'Резервный код' };
 // Совпадает с authflow.REASONS на сервере: нужен для фильтра (в ответе списка есть reason_text)
 export const REASONS = {
   local_password: 'Неверный пароль (локальная запись)',
@@ -77,10 +77,11 @@ export const AUDIT_EVENT = {
   'radius_client.created': 'Добавлен RADIUS-клиент', 'radius_client.updated': 'Изменён RADIUS-клиент', 'radius_client.deleted': 'Удалён RADIUS-клиент',
   'api_client.created': 'Создан API-клиент', 'api_client.updated': 'Изменён API-клиент', 'api_client.rotated': 'Сменён секрет API-клиента', 'api_client.deleted': 'Удалён API-клиент',
   'policy.created': 'Создана политика', 'policy.updated': 'Изменена политика', 'policy.deleted': 'Удалена политика',
+  'vpn.updated': 'Изменены настройки VPN', 'vpn.connected': 'Подключение к VPN', 'vpn.disconnected': 'Отключение от VPN',
   'ldap.created': 'Добавлен каталог', 'ldap.updated': 'Изменён каталог', 'ldap.deleted': 'Удалён каталог', 'ldap.diagnosed': 'Диагностика каталога',
 };
 export const AUDIT_GROUPS = [
   ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
-  ['policy.', 'Политики'], ['ldap.', 'Каталоги'],
+  ['policy.', 'Политики'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
 ];

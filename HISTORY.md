@@ -164,3 +164,19 @@
 - Основные файлы: `server/mfa_gate/services/{authflow,policy,ldap,audit,events}.py`, `server/mfa_gate/api/{auth,device,manage,portal}.py`, `install.sh`, `deploy/mfagatectl`, `server/requirements-lock.txt`, `server/tests/*`.
 - Результат: ruff, юнит 73, LDAP 17, Docker-стенд 17/17 (сквозные 40); замеры — `docs/testing.md`.
 - Незавершено: `install.sh` целиком не прогонялся, проверен только изменённый блок в контейнере; у доменного сотрудника до первого входа счётчика ошибок нет; таблица `settings` осталась до следующей миграции.
+
+## 2026-12-25 — выпуск 0.4.1
+- Сделано: тег v0.4.1, образ и APK на постоянном ключе опубликованы, вики обновлена.
+- Основные файлы: `CHANGELOG.md`, `VERSION`.
+- Результат: CI и выпуск зелёные. Тестовый сервер остался на 0.4.0.
+
+## 2026-12-25 — 0.5.0: VPN-шлюз и программа MFA Gate VPN
+- Сделано:
+  - VPN-шлюз на OpenVPN в составе сервера: вход через `authflow`, выбор второго фактора, разрешённые сети, список подключённых, `mfagatectl vpn`; решение — ADR 0018 (заменяет 0013);
+  - программа для Windows, Linux и macOS (окно Electron, служба на Go), установщики собираются и устанавливаются в CI; программы прикладываются к выпуску;
+  - вкладка VPN в приложении Android на ядре OpenVPN 3; проверка на эмуляторе в CI;
+  - кабинет предлагает программу и профиль; круглый переключатель темы, разные значки разделов;
+  - вики: «Встроенный VPN-шлюз», «Программа MFA Gate VPN» со снимками экрана.
+- Основные файлы: `server/mfa_gate/vpn/`, `server/mfa_gate/services/vpn.py`, `desktop/**`, `android/app/src/main/{cpp,java/**/vpn}`, `deploy/{compose.yml,mfagatectl}`, `.github/workflows/{desktop,android-vpn,release}.yml`, `docs/adr/0018-vpn-gateway.md`, `wiki/**`.
+- Результат: ruff, юнит 73, Docker-стенд 19/19 (сквозные 40, VPN 4); Windows — настоящее подключение в CI; Linux — вручную к шлюзу MFA Gate.
+- Незавершено: macOS к настоящему шлюзу не подключали, пакет Intel только собран; реальные телефоны не проверены; коммерческой подписи программ нет.

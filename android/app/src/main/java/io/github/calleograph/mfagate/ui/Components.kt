@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import io.github.calleograph.mfagate.BuildConfig
 import io.github.calleograph.mfagate.ui.theme.Glass
 import io.github.calleograph.mfagate.ui.theme.MinTap
 import io.github.calleograph.mfagate.ui.theme.MonoSmall
@@ -242,6 +243,7 @@ private var secureScreens = 0
 
 @Composable
 fun SecureWindow() {
+    if (BuildConfig.DEBUG) return   // снимки экранов для инструкций и проверок; отладочные сборки не распространяются
     val activity = LocalContext.current.findActivity()
     DisposableEffect(activity) {
         if (secureScreens++ == 0) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

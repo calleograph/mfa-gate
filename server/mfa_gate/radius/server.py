@@ -4,7 +4,7 @@
 - Message-Authenticator обязателен по умолчанию (защита от BlastRADIUS); неверный — пакет отбрасывается: так проявляется неверный секрет.
 - Повтор пакета (тот же адрес, Identifier и Request Authenticator) не создаёт новую транзакцию: ждёт ту же обработку и получает тот же ответ.
 - Push: запрос держится открытым до решения или push_timeout; таймаут шлюза должен быть больше.
-- Пароль вида «пароль,123456» — пароль и код TOTP одной строкой: для клиентов, которые не умеют показывать запрос кода.
+- Пароль и код одним полем («пароль,123456» или ответ static-challenge OpenVPN) — для шлюзов без запроса кода: authflow.split_password.
 - Status-Server (RFC 5997) — проверка доступности сервера шлюзом; без Message-Authenticator отбрасывается.
 - first_factor=gateway (docs/adr/0016): пароль проверил сам шлюз; пустой User-Password — push или Access-Challenge, 6–8 цифр — OTP.
 """
@@ -32,7 +32,6 @@ from . import packet as rp
 
 log = logging.getLogger("mfa_gate.radius")
 OTP_RE = re.compile(r"\d{6,8}")
-PASSWORD_OTP_RE = re.compile(r"(.+),(\d{6})", re.DOTALL)
 DEDUP_TTL = 90.0          # дольше, чем push_timeout + повторы шлюза
 CLIENTS_RELOAD = 15.0
 
@@ -213,8 +212,8 @@ class RadiusProtocol(asyncio.DatagramProtocol):
 
         # в режиме шлюза поле пароля — пусто (нужен push или Access-Challenge) либо OTP; остальное не пароль для нас и игнорируется
         otp = password.strip() if gateway and OTP_RE.fullmatch(password.strip()) else None
-        if not gateway and (combined := PASSWORD_OTP_RE.fullmatch(password)):
-            password, otp = combined.groups()
+        if not gateway:
+            password, otp = authflow.split_password(password)
         async with smaker() as session:
             outcome = await authflow.begin(session, login=login, password=None if gateway else password, otp=otp, resource=client.resource,
                                            channel="radius", client_name=client.row.name, source_ip=source_ip, nas_ip=nas_ip)
@@ -230,17 +229,9 @@ class RadiusProtocol(asyncio.DatagramProtocol):
                          [(rp.STATE, outcome.request_id.bytes), (rp.SESSION_TIMEOUT, cfg.otp_challenge_timeout.to_bytes(4, "big"))])
 
         # pending: ждём решения на телефоне
-        async with smaker() as session:
-            req = await session.get(authflow.AuthRequest, outcome.request_id)
-            left = (req.expires_at - datetime.now(UTC)).total_seconds() if req and req.expires_at else 0
-        req = await authflow.wait_decision(smaker, outcome.request_id, time.monotonic() + max(left, 0))
+        req = await authflow.wait_push(smaker, outcome.request_id)
         if req is not None and req.status == "approved":
             return await accept(req.id)
-        if req is not None and req.status == "pending":
-            async with smaker() as session:
-                await authflow.expire(session, req.id)
-                await session.commit()
-            return reply(rp.ACCESS_REJECT, authflow.REASONS["push_expired"])
         return reply(rp.ACCESS_REJECT, authflow.REASONS.get(req.reason or "", "Вход отклонён") if req else "Вход отклонён")
 
 

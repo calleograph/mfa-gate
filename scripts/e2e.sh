@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Изолированный стенд в Docker: установка через mfagatectl → сквозные тесты → жизненный цикл → уборка.
 # Порты случайные на 127.0.0.1, имя compose-проекта уникальное: рядом работающие проекты не затрагиваются.
-# Использование: scripts/e2e.sh [--keep]   (--keep — не удалять стенд после прогона)
+# Использование: scripts/e2e.sh [--keep | --stand]   (--keep — не удалять стенд после прогона; --stand — только поднять стенд и записать test.env)
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-KEEP=0; [[ "${1:-}" == "--keep" ]] && KEEP=1
+KEEP=0; [[ "${1:-}" == "--keep" || "${1:-}" == "--stand" ]] && KEEP=1
 WORK="${MFA_GATE_E2E_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/mfa-gate-e2e.XXXXXX")}"
 NAME="mfa-gate-e2e-$(openssl rand -hex 3)"
 RESULTS="$WORK/results.txt"
@@ -54,6 +54,13 @@ echo "$ADMIN_PW" | dc exec -T api python -m mfa_gate create-admin e2e-root --tem
 if "$CTL" admin-init 2>&1 | grep -q "пропущено"; then ok "admin-init не трогает существующего администратора"; else bad "admin-init при наличии администратора"; fi
 SUBNET="$(docker network inspect "${NAME}_backend" -f '{{(index .IPAM.Config 0).Gateway}}')/32"
 
+if [[ "${1:-}" == "--stand" ]]; then
+  printf '%s\n' "MFA_GATE_TEST_URL=http://127.0.0.1:$HTTP_PORT" "MFA_GATE_TEST_RADIUS=127.0.0.1:$RADIUS_PORT" "MFA_GATE_TEST_KEY=$KEY" \
+    "MFA_GATE_TEST_ADMIN=e2e-root:$ADMIN_PW" "MFA_GATE_TEST_CLIENT_CIDR=$SUBNET" "MFA_GATE_TEST_PUSH_TIMEOUT=10" \
+    "MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid" "MFA_GATE_TEST_VPN_PROJECT=$NAME" > "$WORK/test.env"
+  exit 0
+fi
+
 step "сквозные тесты (RADIUS → push → подтверждение)"
 if MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" \
    MFA_GATE_TEST_ADMIN="e2e-root:$ADMIN_PW" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 \
@@ -65,6 +72,15 @@ else
 fi
 summary="$(grep -E '[0-9]+ (passed|failed)' "$WORK/pytest.txt" | tail -n1)"
 [[ "$summary" == *passed* && "$summary" != *failed* ]] && ok "сквозные тесты: $summary" || bad "сквозные тесты: $summary"
+
+step "VPN-шлюз на настоящем клиенте OpenVPN"
+if run "$CTL" vpn on 127.0.0.1 "$(free_port DGRAM)" && MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" \
+   MFA_GATE_TEST_ADMIN="e2e-root:$ADMIN_PW" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 \
+   MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid MFA_GATE_TEST_VPN_PROJECT="$NAME" \
+   run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_vpn.py"; then
+  ok "VPN: $(tail -n1 "$WORK/last.log")"
+else bad "VPN"; fi
+run "$CTL" vpn off && [[ -z "$(dc --profile vpn ps -q vpn)" ]] && ok "vpn off убирает шлюз" || bad "vpn off"
 
 step "сохранность данных при пересоздании контейнеров"
 users_before="$(dc exec -T postgres psql -U mfagate -d mfagate -tAc 'SELECT count(*) FROM users')"

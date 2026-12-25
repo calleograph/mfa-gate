@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import re
 import secrets
 import time
 import uuid
@@ -60,6 +62,23 @@ class Outcome:
     reason: str | None = None
     request_id: uuid.UUID | None = None
     message: str = ""
+    methods: tuple[str, ...] = ()   # для status="choice": из чего выбирает сотрудник
+
+
+PASSWORD_OTP_RE = re.compile(r"(.+),(\d{6})", re.DOTALL)
+
+
+def split_password(password: str) -> tuple[str, str | None]:
+    """Пароль и код, пришедшие одним полем: «пароль,123456» или SCRV1:<base64 пароль>:<base64 код> — так отвечают клиенты OpenVPN,
+    у которых в профиле включён static-challenge (отдельное поле для кода). Пустой код — подтверждение на телефоне."""
+    if password.startswith("SCRV1:") and password.count(":") == 2:
+        try:
+            secret, code = (base64.b64decode(part, validate=True).decode() for part in password.split(":")[1:])
+        except ValueError:   # не base64 или не UTF-8 — это обычный пароль
+            return password, None
+        return secret, code.strip() or None
+    combined = PASSWORD_OTP_RE.fullmatch(password)
+    return (combined.group(1), combined.group(2)) if combined else (password, None)
 
 
 def _now() -> datetime:
@@ -288,8 +307,9 @@ async def start_push(session: AsyncSession, user: User, req: AuthRequest, device
 
 async def begin(session: AsyncSession, *, login: str, password: str | None, resource: Resource | None, channel: str,
                 client_name: str = "", source_ip: str | None = None, nas_ip: str | None = None, otp: str | None = None,
-                api_client_id: uuid.UUID | None = None) -> Outcome:
-    """Новая попытка входа. password=None — первый фактор уже проверен шлюзом (режим «только второй фактор» REST API)."""
+                api_client_id: uuid.UUID | None = None, choose: bool = False) -> Outcome:
+    """Новая попытка входа. password=None — первый фактор уже проверен шлюзом (режим «только второй фактор» REST API).
+    choose — клиент умеет спросить: если доступно несколько способов, выбирает сотрудник (answer_challenge), а не сервер."""
     # id задаётся сразу: ответ (в том числе отказ) ссылается на транзакцию до записи в БД
     req = AuthRequest(id=uuid.uuid4(), login=login.strip().lower(), channel=channel, client_name=client_name, source_ip=source_ip, nas_ip=nas_ip,
                       resource_id=resource.id if resource else None, resource_name=resource.name if resource else "", status="pending",
@@ -334,6 +354,13 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
         return reject("invalid_otp")
 
     devices = (await session.scalars(select(Device).where(Device.user_id == user.id, Device.status == "active"))).all()
+    has_totp = await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
+    if choose and "push" in decision.methods and devices and "totp" in decision.methods and has_totp:
+        req.method, req.expires_at = "choice", _now() + timedelta(seconds=settings().otp_challenge_timeout)
+        session.add(req)
+        await session.flush()
+        return Outcome("choice", None, req.id, "Выберите способ подтверждения", ("push", "totp"))
+
     if "push" in decision.methods and devices:
         # повтор той же попытки (шлюз заново отправил Access-Request) присоединяется к открытой транзакции без нового push.
         # Только при известном адресе пользователя и полном совпадении канала, клиента и NAS: иначе чужая попытка с тем же
@@ -353,7 +380,6 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
     else:
         flooded = False
 
-    has_totp = await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
     if "totp" in decision.methods and has_totp:
         req.method, req.challenge = "totp", b64url(secrets.token_bytes(16))
         req.expires_at = _now() + timedelta(seconds=settings().otp_challenge_timeout)
@@ -397,9 +423,9 @@ async def _login_ok(session: AsyncSession, user: User) -> None:
 
 
 async def answer_challenge(session: AsyncSession, request_id: uuid.UUID, otp: str) -> Outcome:
-    """Ответ на Access-Challenge: код TOTP по ранее созданной транзакции."""
+    """Ответ на запрос второго фактора по ранее созданной транзакции: код TOTP, а если предлагался выбор — ещё и "push"."""
     req = await session.get(AuthRequest, request_id, with_for_update=True)
-    if req is None or req.status != "pending" or req.method != "totp":
+    if req is None or req.status != "pending" or req.method not in ("totp", "choice"):
         return Outcome("reject", "invalid_otp", request_id, REASONS["invalid_otp"])
     if req.expires_at and req.expires_at <= _now():
         _finish(session, req, "expired", "push_expired")
@@ -409,6 +435,14 @@ async def answer_challenge(session: AsyncSession, request_id: uuid.UUID, otp: st
     if user is not None and (reason := await lock_user(session, user)):
         _finish(session, req, "rejected", reason)
         return Outcome("reject", reason, req.id, public_message(reason))
+    if user is not None and req.method == "choice" and otp.strip().lower() in ("push", "1"):
+        devices = (await session.scalars(select(Device).where(Device.user_id == user.id, Device.status == "active"))).all()
+        if not devices or await push_flooded(session, user):
+            reason = "push_limited" if devices else "no_factor"
+            _finish(session, req, "rejected", reason)
+            return Outcome("reject", reason, req.id, public_message(reason))
+        await start_push(session, user, req, devices)
+        return Outcome("pending", None, req.id, "Подтвердите вход в приложении MFA Gate")
     if user is not None and await verify_totp(session, user, otp):
         _finish(session, req, "approved", None, "totp")
         await _login_ok(session, user)
@@ -473,3 +507,17 @@ async def wait_decision(sessionmaker, request_id: uuid.UUID, deadline: float) ->
         if left <= 0:
             return req
         await events.hub.wait(f"req:{request_id}", min(left, 2.0))
+
+
+async def wait_push(sessionmaker, request_id: uuid.UUID) -> AuthRequest | None:
+    """Ждём ответа на push до срока запроса; без ответа запрос закрывается."""
+    async with sessionmaker() as session:
+        req = await session.get(AuthRequest, request_id)
+        left = (req.expires_at - _now()).total_seconds() if req and req.expires_at else 0
+    req = await wait_decision(sessionmaker, request_id, time.monotonic() + max(left, 0))
+    if req is not None and req.status == "pending":
+        async with sessionmaker() as session:
+            await expire(session, request_id)
+            await session.commit()
+            req = await session.get(AuthRequest, request_id)
+    return req

@@ -804,7 +804,10 @@ def test_static_is_revalidated_after_update():
     first = httpx.get(f"{URL}/assets/js/app.js")
     assert first.headers["cache-control"] == "no-cache"
     assert httpx.get(f"{URL}/assets/js/app.js", headers={"If-None-Match": first.headers["etag"]}).status_code == 304
-    assert httpx.get(f"{URL}/api/v1/portal/app").headers["cache-control"] == "no-store"
+    links = httpx.get(f"{URL}/api/v1/portal/app")
+    assert links.headers["cache-control"] == "no-store"
+    assert {a["os"]: a["url"].rsplit("-", 1)[1] for a in links.json()["desktop"]} == {"windows": "windows.exe", "macos-arm64": "arm64.pkg",
+                                                                                     "macos-x64": "x64.pkg", "linux": "amd64.deb"}
 
 
 def _parallel(n: int, fn) -> list:

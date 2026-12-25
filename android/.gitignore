@@ -7,3 +7,4 @@ signing.properties
 *.keystore
 google-services.json
 out/
+.cxx/

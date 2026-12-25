@@ -321,6 +321,21 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
 .icon-btn[aria-expanded="true"] { background: var(--surface); border-color: var(--line-strong); color: var(--accent-ink); }
 
 /* сегментный переключатель (тема, источник, период) — стеклянная дорожка, выбранный — плотное стекло с акцентом */
+.theme-toggle {
+  display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; border: 1px solid var(--glass-line); border-radius: var(--r-pill);
+  background: var(--glass); color: var(--text); cursor: pointer;
+  transition: background-color var(--t) var(--ease), border-color var(--t) var(--ease), transform var(--t-slow) var(--spring);
+}
+.theme-toggle:hover { background: var(--glass-strong); border-color: color-mix(in srgb, var(--accent) 45%, var(--glass-line)); }
+.theme-toggle:active { transform: scale(.92); }
+.theme-toggle svg { grid-area: 1 / 1; width: 22px; height: 22px; transition: transform .55s var(--spring), opacity .25s var(--ease); }
+.theme-toggle .i-moon { opacity: 0; transform: rotate(-70deg) scale(.4); }
+:root[data-theme="dark"] .theme-toggle .i-sun { opacity: 0; transform: rotate(90deg) scale(.4); }
+:root[data-theme="dark"] .theme-toggle .i-moon { opacity: 1; transform: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme-toggle .i-sun { opacity: 0; transform: rotate(90deg) scale(.4); }
+  :root:not([data-theme="light"]) .theme-toggle .i-moon { opacity: 1; transform: none; }
+}
 .seg { display: inline-flex; padding: var(--s1); gap: var(--s1); background: var(--glass); border: 1px solid var(--glass-line); border-radius: var(--r2); }
 .seg button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-width: 40px; height: 40px; padding: 0 var(--s3);
@@ -617,6 +632,12 @@ dialog.modal::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur
 .app-slot:empty { display: none; }
 .app-card h2 { font-size: var(--f18); margin-bottom: var(--s2); }
 .app-block { display: grid; gap: var(--s4); font-size: var(--f14); }
+.steps { counter-reset: step; display: grid; gap: var(--s5); }
+.steps > li { counter-increment: step; position: relative; padding-left: 44px; min-height: 32px; display: grid; gap: var(--s2); align-content: center; }
+.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent-ink); font: 700 var(--f14)/1 var(--display); }
+.steps + .faint { margin-top: var(--s5); font-size: var(--f14); }
+.btn-row { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.btn-row .btn { min-height: 44px; }
 .app-list { display: grid; gap: var(--s4); }
 .app-item { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--s4); align-items: center; }
 .app-item .qr { width: 112px; height: 112px; padding: var(--s2); box-shadow: none; }

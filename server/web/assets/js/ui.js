@@ -578,11 +578,18 @@ function setTheme(t) {
   else document.documentElement.setAttribute('data-theme', t);
   try { if (t === 'auto') localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY, t); } catch { /* приватный режим — тема до перезагрузки */ }
 }
-export const themeSwitch = () => segmented([
-  { value: 'auto', icon: 'monitor', ariaLabel: 'Тема как в системе', title: 'Как в системе' },
-  { value: 'light', icon: 'sun', ariaLabel: 'Светлая тема', title: 'Светлая' },
-  { value: 'dark', icon: 'moon', ariaLabel: 'Тёмная тема', title: 'Тёмная' },
-], getTheme(), setTheme, 'Тема оформления');
+const isDark = () => { const t = getTheme(); return t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches); };
+// Круглая кнопка солнце/луна. До первого нажатия тема следует за системой.
+export function themeSwitch() {
+  const btn = h('button', { type: 'button', class: 'theme-toggle' }, icon('sun', 'i-sun'), icon('moon', 'i-moon'));
+  const label = () => { const t = isDark() ? 'Включить светлую тему' : 'Включить тёмную тему'; btn.setAttribute('aria-label', t); btn.title = t; };
+  btn.addEventListener('click', () => {
+    const flip = () => { setTheme(isDark() ? 'light' : 'dark'); label(); };
+    if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(flip); else flip();
+  });
+  label();
+  return btn;
+}
 
 // ------------------------------------------------------------------ ожидание push (вход в панель и в портал)
 // start() открывает запрос, poll(id, signal) ждёт решения; onError(err) возвращает true, если ошибку обработал вызывающий.

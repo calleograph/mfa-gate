@@ -33,6 +33,9 @@ x-app: &app
     # только для экрана «Адреса и публикация»: какие адреса хоста опубликованы
     MFA_GATE_PUBLISHED_HTTP: ${MFA_GATE_HTTP_BIND}:${MFA_GATE_HTTP_PORT}
     MFA_GATE_PUBLISHED_RADIUS: ${MFA_GATE_RADIUS_BIND}:${MFA_GATE_RADIUS_PORT}
+    MFA_GATE_VPN_HOST: ${MFA_GATE_VPN_HOST:-}
+    MFA_GATE_VPN_PORT: ${MFA_GATE_VPN_PORT:-1194}
+    MFA_GATE_VPN_PROTO: ${MFA_GATE_VPN_PROTO:-udp}
     MFA_GATE_SERVER_NAME: ${MFA_GATE_SERVER_NAME:-MFA Gate}
     MFA_GATE_VERSION: ${MFA_GATE_VERSION}
     MFA_GATE_PUSH_TIMEOUT: ${MFA_GATE_PUSH_TIMEOUT:-45}
@@ -124,9 +127,31 @@ services:
       retries: 4
       start_period: 20s
 
+  vpn:   # встроенный VPN-шлюз (docs/adr/0018): включается командой mfagatectl vpn on
+    <<: *app
+    command: ["vpn"]
+    profiles: [vpn]
+    user: "0:0"   # интерфейс tun и правила nftables требуют root внутри контейнера; из прав оставлено одно
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    sysctls: {net.ipv4.ip_forward: "1"}
+    networks: [access, backend]
+    ports:
+      - "${MFA_GATE_VPN_BIND:-0.0.0.0}:${MFA_GATE_VPN_PORT:-1194}:${MFA_GATE_VPN_PORT:-1194}/${MFA_GATE_VPN_PROTO:-udp}"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/vpn.alive') < 60 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+
 secrets:
   master_key:
     file: ${MFA_GATE_DATA:?}/secrets/master.key
 
 networks:
   backend: {}
+  # выход клиентов VPN. Имя раньше «backend» по алфавиту: Docker берёт из такой сети маршрут по умолчанию; vpn проверяет это при запуске
+  access: {}
