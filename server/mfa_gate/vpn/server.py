@@ -2,7 +2,7 @@
 
 OpenVPN шифрует и раздаёт адреса, а решение о входе принимает этот процесс через management-интерфейс — тем же authflow, что и RADIUS:
 - логин и пароль → push: клиент ждёт в состоянии «подключение» (client-pending-auth), пока сотрудник не ответит на телефоне;
-- логин и пароль → код: отказ с динамическим запросом CRV1, клиент открывает отдельное окно для кода и подключается повторно;
+- логин и пароль → код (или выбор «код либо телефон», если доступны оба): отказ с динамическим запросом CRV1, клиент открывает окно для ответа и подключается повторно;
 - смена ключей раз в час и переподключение после обрыва — по токену OpenVPN (auth-gen-token) без пароля и кода, но с проверкой, что
   сотрудник не отключён и политика его не запрещает.
 Правила nftables пускают клиентов только в сети из настроек; сеть с базой данных закрыта всегда.
@@ -111,9 +111,11 @@ async def own_subnets() -> list[str]:
     return [r["dst"] for r in routes if r.get("scope") == "link" and r["dev"] != "tun0"]
 
 
-def challenge(request_id: uuid.UUID, login: str, text: str) -> str:
-    """Динамический запрос OpenVPN: R — нужен ответ, E — показывать вводимое (код не секрет дольше 30 секунд)."""
-    return f"CRV1:R,E:{request_id.hex}:{base64.b64encode(login.encode()).decode()}:{text}"
+def challenge(request_id: uuid.UUID, login: str, methods: tuple[str, ...]) -> str:
+    """Динамический запрос OpenVPN: R — нужен ответ, E — показывать вводимое (код не секрет дольше 30 секунд).
+    Способы дописаны к транзакции: клиент MFA Gate рисует по ним кнопки, другие клиенты возвращают строку как есть и видят текст."""
+    text = "Введите код из приложения или 1 — запрос на телефон" if "push" in methods else "Введите код из приложения-аутентификатора"
+    return f"CRV1:R,E:{request_id.hex}.{','.join(methods)}:{base64.b64encode(login.encode()).decode()}:{text}"
 
 
 def _quote(value: str) -> str:
@@ -214,25 +216,24 @@ class Gateway:
             await session.commit()
             if password.startswith("CRV1::"):   # ответ на запрос кода: CRV1::<транзакция>::<код>
                 try:
-                    request_id, code = uuid.UUID(hex=password.split("::")[1]), password.split("::", 2)[2].strip()
+                    request_id, code = uuid.UUID(hex=password.split("::")[1].partition(".")[0]), password.split("::", 2)[2].strip()
                 except (ValueError, IndexError):
                     return "Неизвестная транзакция"
                 req = await session.get(authflow.AuthRequest, request_id)
                 if req is None or req.login != login.lower() or req.resource_id != resource.id:
                     return "Неизвестная транзакция"
                 outcome = await authflow.answer_challenge(session, request_id, code)
-                await session.commit()
-                return None if outcome.status == "accept" else outcome.message
-            password, otp = authflow.split_password(password)
-            outcome = await authflow.begin(session, login=login, password=password, otp=otp, resource=resource, channel="vpn",
-                                           client_name=" ".join(filter(None, (env.get("IV_GUI_VER"), env.get("IV_PLAT"))))[:255], source_ip=ip)
+            else:
+                password, otp = authflow.split_password(password)
+                outcome = await authflow.begin(session, login=login, password=password, otp=otp, resource=resource, channel="vpn", choose=True,
+                                               client_name=" ".join(filter(None, (env.get("IV_GUI_VER"), env.get("IV_PLAT"))))[:255], source_ip=ip)
             await session.commit()
         if outcome.status == "accept":
             return None
         if outcome.status == "reject":
             return outcome.message
-        if outcome.status == "challenge":
-            return challenge(outcome.request_id, login, "Введите код из приложения-аутентификатора")
+        if outcome.status in ("challenge", "choice"):
+            return challenge(outcome.request_id, login, outcome.methods or ("totp",))
         self.send(f"client-pending-auth {cid} {kid} INFO {settings().push_timeout + 20}")
         try:
             req = await authflow.wait_push(smaker, outcome.request_id)

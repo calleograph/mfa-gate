@@ -1,0 +1,93 @@
+name: Desktop
+# Программа VPN для Windows, Linux и macOS (desktop/): проверка службы, сборка и установка на чистой машине каждой системы.
+on:
+  push:
+    branches: [main, "wip/**"]
+    paths: ["desktop/**", "server/web/assets/**", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["desktop/**", "server/web/assets/**", ".github/workflows/desktop.yml"]
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults: { run: { shell: bash, working-directory: desktop } }
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows, runner: windows-2025 }
+          - { os: linux, runner: ubuntu-24.04 }
+          - { os: macos, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: desktop/service/go.mod, cache-dependency-path: desktop/service/go.sum }
+      - name: Служба — проверки
+        working-directory: desktop/service
+        run: go vet ./... && go test ./...
+      - name: Версия и оформление
+        run: |
+          npm version --no-git-tag-version --allow-same-version "$(tr -d '[:space:]' < ../VERSION)"
+          npm ci && node prepare.mjs && node node_modules/electron/install.js
+
+      - name: Windows — сборка
+        if: matrix.os == 'windows'
+        run: |
+          mkdir -p bin
+          (cd service && go build -trimpath -ldflags "-s -w -X main.version=$(cat ../../VERSION)" -o ../bin/mfa-gate-vpn-service.exe .)
+          curl -fsSL -o bin/openvpn.msi https://build.openvpn.net/downloads/releases/OpenVPN-2.7.10-I001-amd64.msi
+          echo "77b20c83628280422ca04d8979ff61e5871592283231b258eec63afd1e8f3bc3 *bin/openvpn.msi" | sha256sum -c
+          npx electron-builder --win --publish never
+      - name: Windows — установка, служба, удаление
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: ./windows/check.ps1
+
+      - name: Linux — сборка
+        if: matrix.os == 'linux'
+        run: |
+          mkdir -p bin
+          (cd service && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(cat ../../VERSION)" -o ../bin/mfa-gate-vpn-service .)
+          npx electron-builder --linux --publish never
+      - name: Linux — установка, служба, удаление
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ./release/*.deb
+          sleep 2; systemctl is-active mfa-gate-vpn; test -S /run/mfa-gate-vpn/service
+          python3 check-service.py
+          sudo apt-get remove -y -q mfa-gate-vpn; ! systemctl is-active mfa-gate-vpn
+
+      - name: macOS — сборка
+        if: matrix.os == 'macos'
+        run: |
+          for a in arm64 x64; do
+            macos/build-openvpn.sh $a bin/$a &
+            (cd service && CGO_ENABLED=0 GOOS=darwin GOARCH=${a/x64/amd64} go build -trimpath -ldflags "-s -w -X main.version=$(cat ../../VERSION)" -o ../bin/$a/mfa-gate-vpn-service .)
+          done
+          wait
+          for a in arm64 x64; do codesign -s - -f bin/$a/openvpn bin/$a/mfa-gate-vpn-service; done
+          npx electron-builder --mac --publish never
+      - name: macOS — установка и служба
+        if: matrix.os == 'macos'
+        run: |
+          sudo installer -pkg release/*-arm64.pkg -target /
+          sleep 3; sudo launchctl print system/org.mfagate.vpn | grep -E "state|pid"
+          /Library/PrivilegedHelperTools/org.mfagate.vpn/openvpn --version | head -1
+          python3 check-service.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.deb
+            desktop/release/*.pkg
+          if-no-files-found: error

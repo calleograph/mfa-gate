@@ -1,0 +1,10 @@
+#!/bin/bash
+# Служба копируется в каталог root: программу в /Applications может изменить администратор без пароля, а служба работает от root.
+set -e
+SRC="/Applications/MFA Gate VPN.app/Contents/Resources"; DST=/Library/PrivilegedHelperTools/org.mfagate.vpn; PLIST=/Library/LaunchDaemons/org.mfagate.vpn.plist
+launchctl bootout system/org.mfagate.vpn 2>/dev/null || true
+mkdir -p "$DST"
+install -o root -g wheel -m 755 "$SRC/mfa-gate-vpn-service" "$SRC/openvpn" "$DST/"
+install -o root -g wheel -m 644 "$SRC/org.mfagate.vpn.plist" "$PLIST"
+for _ in 1 2 3 4 5; do launchctl bootstrap system "$PLIST" && exit 0; sleep 1; done
+exit 1

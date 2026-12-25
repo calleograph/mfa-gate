@@ -1,0 +1,33 @@
+/* Компоновка окна программы; цвета, поля и кнопки — из общей темы (assets/css/app.css). */
+body { min-height: 100vh; display: flex; flex-direction: column; }
+.top { display: flex; align-items: center; justify-content: space-between; padding: var(--s4) var(--s5) var(--s2); }
+main { flex: 1; display: flex; flex-direction: column; gap: var(--s5); width: 100%; max-width: 440px; margin: 0 auto; padding: var(--s3) var(--s5) var(--s5); outline: none; }
+.card { padding: var(--s5); display: grid; gap: var(--s4); }
+form { display: grid; gap: var(--s4); }
+.btn { width: 100%; }
+.state { display: grid; justify-items: center; text-align: center; gap: var(--s2); padding: var(--s4) 0 0; }
+.state h1 { font-size: var(--f24); }
+.state p { color: var(--muted); }
+.orb { display: grid; place-items: center; width: 112px; height: 112px; margin-bottom: var(--s3); border-radius: 50%; color: var(--muted); background: var(--glass-strong); border: 1px solid var(--glass-line); box-shadow: var(--shadow-glass); }
+.orb .ic { width: 48px; height: 48px; stroke-width: 1.5; }
+.orb[data-s="connected"] { color: var(--on-accent); background: var(--grad); border-color: transparent; }
+.orb[data-s="busy"] { color: var(--accent-ink); position: relative; }
+.orb[data-s="busy"]::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 3px solid var(--accent); border-color: var(--accent) transparent transparent; animation: spin 1.1s linear infinite; }
+.facts-row { display: flex; justify-content: space-between; gap: var(--s4); font-size: var(--f14); }
+.facts-row + .facts-row { padding-top: var(--s3); border-top: 1px solid var(--line); }
+.facts-row dt { color: var(--muted); }
+.facts-row dd { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.code { font: 600 28px/1 var(--mono); letter-spacing: .28em; text-align: center; height: 64px; padding-left: calc(var(--s4) + .28em); }
+.pick { display: flex; align-items: center; gap: var(--s3); width: 100%; min-height: 72px; padding: var(--s3) var(--s4); text-align: left; border: 1px solid var(--line-strong); border-radius: var(--r2); background: var(--surface); transition: border-color var(--t) var(--ease), background-color var(--t) var(--ease); }
+.pick:hover { border-color: var(--accent); background: var(--accent-soft); }
+.pick .ic { width: 28px; height: 28px; color: var(--accent-ink); }
+.pick strong, .pick span { display: block; }
+.pick span span { font-size: var(--f14); color: var(--muted); }
+.alert { display: flex; gap: var(--s3); padding: var(--s3) var(--s4); border-radius: var(--r2); background: var(--error-bg); color: var(--error); font-size: var(--f14); overflow-wrap: anywhere; }
+.row { display: flex; align-items: center; gap: var(--s2); }
+.row .select { flex: 1; min-width: 0; }
+.drop { border: 2px dashed var(--line-strong); }
+body.over .drop, body.over .card { border-color: var(--accent); background: var(--accent-soft); }
+.foot { display: flex; align-items: center; justify-content: space-between; margin-top: auto; font-size: var(--f12); color: var(--faint); }
+.foot .btn { width: auto; }
+.log { max-height: 320px; overflow: auto; font: 400 var(--f12)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

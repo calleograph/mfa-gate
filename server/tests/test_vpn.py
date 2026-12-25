@@ -26,7 +26,7 @@ assert CIDR
 
 
 def docker(*args: str, check: bool = True, stdin: str | None = None) -> str:
-    done = subprocess.run(["docker", *args], capture_output=True, text=True, input=stdin, check=False)   # noqa: S603, S607
+    done = subprocess.run(["docker", *args], capture_output=True, text=True, input=stdin, check=False)
     assert not check or done.returncode == 0, f"docker {args[0]}: {done.stderr}"
     return done.stdout.strip()
 
@@ -193,6 +193,22 @@ def test_push(ctx, net):  # noqa: F811
     ctx.ok(ctx.decide(phone, item, "approve"))
     client.connected()
     assert client.reaches(TARGET)
+
+
+def test_choice_between_phone_and_code(ctx, net):  # noqa: F811
+    login, secret = totp_user(ctx, "vpn-both")
+    phone = ctx.enroll("vpn-both")
+    client = net()
+    client.credentials(login, PASSWORD)
+    challenge = client.failure()
+    assert challenge.split(":")[2].endswith(".push,totp") and ctx.pending(phone, wait=0) == [], "без выбора на телефон ничего не уходит"
+    answer(client, login, challenge, "push")
+    ctx.ok(ctx.decide(phone, ctx.pending(phone)[0], "approve"))
+    client.connected()
+    other = net()
+    other.credentials(login, PASSWORD)
+    answer(other, login, other.failure(), totp.code_at(secret))
+    other.connected()
 
 
 def test_policy_and_settings_validation(ctx, net):  # noqa: F811

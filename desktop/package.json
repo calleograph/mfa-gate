@@ -1,0 +1,19 @@
+{
+  "name": "mfa-gate-vpn",
+  "productName": "MFA Gate VPN",
+  "version": "0.4.1",
+  "private": true,
+  "description": "VPN компании со вторым фактором",
+  "author": "MFA Gate <noreply@example.org>",
+  "license": "Apache-2.0",
+  "main": "app/main.js",
+  "desktopName": "mfa-gate-vpn.desktop",
+  "scripts": {
+    "prepare-ui": "node prepare.mjs",
+    "start": "node prepare.mjs && electron ."
+  },
+  "devDependencies": {
+    "electron": "44.13.0",
+    "electron-builder": "26.18.0"
+  }
+}
