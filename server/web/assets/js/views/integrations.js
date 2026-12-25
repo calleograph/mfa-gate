@@ -232,7 +232,7 @@ export async function ldapPage(ctx) {
       title: h('span', null, d.name),
       actions: [
         h('div', { class: 'chips' }, health[d.id], chip(d.kind === 'ad' ? 'Active Directory' : 'OpenLDAP'), chip(`приоритет ${d.priority}`)),
-        writable ? button('Диагностика', { size: 'sm', iconName: 'stethoscope', onClick: () => diagnose(d) }) : null,
+        writable ? button('Проверить', { size: 'sm', iconName: 'stethoscope', onClick: () => diagnose(d) }) : null,
         writable ? actionMenu([
           { label: 'Изменить', icon: 'pencil', onSelect: () => ldapForm(ctx, d, load) },
           '-',
@@ -267,7 +267,7 @@ export async function ldapPage(ctx) {
     const close = button('Закрыть', { kind: 'ghost' });
     const frm = h('form', { id: 'diag-form', novalidate: true, class: 'stack' }, f.el, out);
     run.setAttribute('form', 'diag-form');
-    const m = modal({ title: `Диагностика «${d.name}»`, subtitle: 'Пошаговая проверка: DNS → TCP → TLS → bind → поиск → пароль → группы. Останавливается на первой ошибке.', size: 'lg', body: frm, actions: [close, run] });
+    const m = modal({ title: `Проверка «${d.name}»`, subtitle: 'Пошаговая проверка: связь, шифрование, учётная запись, поиск, пароль, группы. Останавливается на первой ошибке.', size: 'lg', body: frm, actions: [close, run] });
     close.addEventListener('click', () => m.close());
     frm.addEventListener('submit', (e) => {
       e.preventDefault();

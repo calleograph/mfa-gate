@@ -33,7 +33,7 @@ export async function overview(ctx) {
       h('div', null,
         h('p', { class: 's-title' }, s.title, h('span', { class: 'sr-only', text: s.done ? ' — выполнено' : ' — не выполнено' })),
         s.done ? null : h('p', { class: 's-text', text: s.text })),
-      s.done ? h('span') : h('div', { class: 'btn-row' }, s.actions.filter(([, , perm]) => !perm || can(perm)).map(([label, go, perm], n) => button(label, {
+      s.done ? null : h('div', { class: 'btn-row' }, s.actions.filter(([, , perm]) => !perm || can(perm)).map(([label, go, perm], n) => button(label, {
         kind: i === nextIdx && !n ? 'primary' : 'secondary', size: 'sm', ...(typeof go === 'function' ? { onClick: go } : { href: go, ...(perm ? {} : { target: '_blank' }) }) })))))),
   });
 
@@ -93,8 +93,10 @@ export async function overview(ctx) {
   });
 
   // пока настройка не завершена, чек-лист — главный блок; после — его место занимает история
-  fill(body, h('div', { class: 'c-8 stack' }, setupDone ? null : setup, actions), h('div', { class: 'c-4 stack' }, diag, day), ledger,
-    h('div', { class: 'c-12 stack' }, recent));
+  // до первых входов показывать нечего: пустые счётчики и таблица только отвлекают от трёх шагов
+  const used = setupDone || d.recent?.length > 0;
+  fill(body, h('div', { class: 'c-8 stack' }, setupDone ? null : setup, actions), h('div', { class: 'c-4 stack' }, diag, used ? day : null),
+    used ? [ledger, h('div', { class: 'c-12 stack' }, recent)] : null);
 }
 
 async function loadDiag(p, signal, onBad) {

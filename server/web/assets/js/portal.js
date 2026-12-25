@@ -332,7 +332,7 @@ function phoneGuide(waiting, onErr = () => false) {
         : [qrImage(a.qr_svg, 'QR-код для скачивания приложения'), h('p', { class: 'muted', text: 'Наведите камеру телефона на код и откройте ссылку.' })],
       h('p', { class: 'muted', text: 'Откройте скачанный файл. Если телефон спросит, можно ли устанавливать приложения из этого источника, — разрешите.' }),
       button('Приложение установлено', { kind: 'primary', onClick: link }),
-      button(flavor ? 'Обычный телефон с Google' : 'Huawei или телефон без Google', { kind: 'ghost', onClick: () => install(1 - flavor) }));
+      app.android.length > 1 ? button(flavor ? 'Обычный телефон с Google' : 'Huawei или телефон без Google', { kind: 'ghost', onClick: () => install(1 - flavor) }) : null);
   }
   async function link() {
     fill(box, h('p', { class: 'muted', role: 'status', text: 'Готовим…' }));

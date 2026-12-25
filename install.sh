@@ -33,8 +33,8 @@ apt_get() {   # на только что созданном сервере apt �
     from="$(stat -c %s "$LOG")"
     run env LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get -q "$@" < /dev/null && return 0
     tail -c "+$((from + 1))" "$LOG" | grep -qE 'Could not get lock|Unable to (acquire|lock)' || return 1
-    (( tries++ )) || info "система устанавливает свои обновления — ждём, пока закончит (до 15 минут)"
-    (( tries < 90 )) || return 1
+    [[ -n "${APT_NOTICE:-}" ]] || { APT_NOTICE=1; info "система устанавливает свои обновления — ждём, пока закончит (до 15 минут)"; }
+    (( ++tries < 90 )) || return 1
     sleep 10
   done
 }

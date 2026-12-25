@@ -5,7 +5,7 @@ import { h, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, fo
 export function renderLogin(root, { onDone, message, themeSwitch }) {
   let stop = () => {};
   const foldA = h('div', { class: 'fold is-current', text: 'Пароль' });
-  const foldB = h('div', { class: 'fold', text: 'Второй фактор' });
+  const foldB = h('div', { class: 'fold', text: 'Подтверждение' });
   const stage = h('div');
   const card = h('div', { class: 'auth-card' },
     h('div', { class: 'brand' }, brandMark(), 'MFA Gate'),
@@ -156,14 +156,14 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
   // -------------------------------------------------------------- первичная настройка TOTP
   async function setupStep() {
     setStep(2);
-    fill(stage, ...head('Подключите второй фактор', 'Вход в панель всегда требует второй фактор. Настройте приложение-аутентификатор — это займёт минуту.'),
+    fill(stage, ...head('Подключите телефон', 'Вход в панель всегда подтверждают кодом с телефона. Настройка займёт минуту.'),
       h('div', { class: 'push-wait', role: 'status' }, h('p', { class: 'pw-text', text: 'Готовим секрет…' })));
     let data;
     try { data = await post('/auth/totp-setup'); } catch (err) {
       if (err.code === 'already_enrolled') return codeStep([]);   // фактор был, сейчас активного нет — вход только по аварийному коду
       if (err.code === 'password_change_required') return passwordChangeStep();
       if (err.status === 401) return sessionLost(err);
-      fill(stage, ...head('Подключите второй фактор'), notice('error', err.message), button('Начать заново', { kind: 'primary', onClick: () => passwordStep() }));
+      fill(stage, ...head('Подключите телефон'), notice('error', err.message), button('Начать заново', { kind: 'primary', onClick: () => passwordStep() }));
       return;
     }
     const grouped = data.secret.replace(/(.{4})/g, '$1 ').trim();
@@ -172,7 +172,7 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
     const submit = button('Подтвердить и войти', { kind: 'primary', type: 'submit' });
     const frm = h('form', { class: 'auth-panel', novalidate: true },
       qrImage(data.qr_svg, 'QR-код для приложения-аутентификатора'),
-      h('div', { class: 'field' }, h('span', { class: 'label', text: 'Или введите секрет вручную' }), secretBox(grouped, 'Скопировать секрет')),
+      h('div', { class: 'field' }, h('span', { class: 'label', text: 'Камера не читает код? Введите этот ключ вручную' }), secretBox(grouped, 'Скопировать ключ')),
       h('div', { class: 'field' }, h('label', { for: 'lg-setup', text: 'Код из приложения' }), code),
       errBox, submit);
     frm.addEventListener('submit', (e) => {
@@ -189,7 +189,7 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
         }
       });
     });
-    fill(stage, ...head('Подключите второй фактор', 'Вход в панель всегда требует второй фактор. Отсканируйте QR-код в приложении-аутентификаторе и введите код, который оно покажет.'), frm);
+    fill(stage, ...head('Подключите телефон', 'Установите на телефон приложение с кодами: «Яндекс Ключ», Google Authenticator или Microsoft Authenticator. Нажмите в нём «Добавить», наведите камеру на QR-код и введите шесть цифр.'), frm);
     code.focus();
   }
 

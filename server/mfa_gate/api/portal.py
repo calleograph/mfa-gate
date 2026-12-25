@@ -164,7 +164,9 @@ def _app_links(version: str) -> dict:
 @router.get("/app")
 async def app_download():
     """Android-приложение той же версии, что и сервер: ссылки на APK и QR-коды для скачивания с экрана компьютера. Без входа."""
-    return _app_links(settings().version)
+    links = _app_links(settings().version)
+    # без FCM сборка для Google не покажет запрос при закрытом приложении; foss держит соединение сама и работает на любом телефоне
+    return links if settings().push_fcm_credentials_file else {**links, "android": links["android"][1:]}
 
 
 @router.post("/login")

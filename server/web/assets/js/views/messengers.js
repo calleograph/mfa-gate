@@ -58,7 +58,7 @@ export async function messengersPage(ctx) {
     h('div', { class: 'grid stretch' },
       ...d.items.map((m) => h('div', { class: 'c-6' }, card(m))),
       h('div', { class: 'c-12' }, panel({ title: 'Что важно знать', body: h('ul', { class: 'panel-body notes' },
-        h('li', null, icon('user-round'), h('span', { text: 'Сотрудник подключает мессенджер сам: личный кабинет → «Способы входа» → «Telegram» или «MAX».' })),
+        h('li', null, icon('user-round'), h('span', { text: 'Сотрудник подключает мессенджер сам: личный кабинет → «Добавить ещё» → «Telegram» или «MAX».' })),
         h('li', null, icon('shield'), h('span', null, 'Кому какой способ разрешён, решают ', h('a', { href: '#/policies', text: 'правила входа' }), '. В уже созданных правилах мессенджеры выключены.')),
         h('li', null, icon('lock'), h('span', { text: 'В панель управления мессенджер не пускает: администратору нужен телефон с MFA Gate или код. Мессенджер защищён слабее — его могут увести вместе с номером.' })),
         h('li', null, icon('wifi-off'), h('span', { text: 'Нет прямого доступа к мессенджеру с сервера? Укажите прокси: MFA_GATE_MESSENGER_PROXY в deploy/.env.' })))}))));

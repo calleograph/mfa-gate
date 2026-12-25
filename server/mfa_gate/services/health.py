@@ -83,19 +83,19 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
 
     providers = build_providers()
     no_push = await session.scalar(select(func.count()).select_from(Device).where(Device.status == "active", Device.push_provider == "none"))
-    out.append(_check("Доставка push", "ok" if providers else "warning",
+    out.append(_check("Доставка push", "ok",
                       (f"провайдеры: {', '.join(providers)}" if providers
-                       else "провайдеры не настроены — запрос виден при открытом приложении или в foss с мгновенными уведомлениями")
+                       else "без Google: приложение само держит связь с сервером")
                       + (f"; устройств без push-канала: {no_push}" if no_push else ""),
-                      "" if providers else "Задайте MFA_GATE_PUSH_FCM_CREDENTIALS_FILE (см. docs/push.md)"))
+                      "" if providers else "Чтобы уведомления шли через Google, задайте MFA_GATE_PUSH_FCM_CREDENTIALS_FILE (docs/push.md)"))
 
     if not cfg.public_url.startswith("https://"):
-        out.append(_check("Адрес портала", "warning", f"{cfg.public_url} — не HTTPS",
-                          "По HTTP — только изолированная сеть. Для эксплуатации настройте HTTPS через reverse proxy"))
+        out.append(_check("Адрес портала", "warning", f"{cfg.public_url} — без HTTPS пароли можно перехватить в сети",
+                          "Включите HTTPS, прежде чем приглашать сотрудников: вики, «HTTPS через reverse proxy»"))
     else:
         out.append(_check("Адрес портала", "ok", cfg.public_url))
     if not cfg.device_url.startswith("https://"):
-        out.append(_check("Адрес для телефонов", "warning", f"{cfg.device_url} — не HTTPS",
+        out.append(_check("Адрес для телефонов", "warning", f"{cfg.device_url} — без HTTPS",
                           "Телефоны привязываются только после явного подтверждения риска. Опубликуйте /api/device/ наружу "
                           "по HTTPS и задайте MFA_GATE_DEVICE_URL (раздел «Адреса»)"))
     elif cfg.device_url == cfg.public_url.rstrip("/"):
@@ -110,8 +110,7 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
                           "До этого адреса сотрудников в журнале неверны, а первичная настройка через этот прокси закрыта"))
 
     clients = await session.scalar(select(func.count()).select_from(RadiusClient).where(RadiusClient.enabled))
-    out.append(_check("RADIUS-клиенты", "ok" if clients else "warning", f"активных: {clients}",
-                      "" if clients else "Добавьте VPN-шлюз в разделе «VPN-шлюзы»"))
+    out.append(_check("VPN-шлюзы", "ok", f"подключено: {clients}"))
 
     for directory in (await session.scalars(select(LdapDirectory).where(LdapDirectory.enabled))).all():
         results = await asyncio.gather(*(_tcp(h, directory.port) for h in directory.hosts))
@@ -119,7 +118,7 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         status = "ok" if not down else ("error" if len(down) == len(directory.hosts) else "warning")
         out.append(_check(f"Каталог «{directory.name}»", status,
                           "все контроллеры доступны по TCP" if not down else "недоступны: " + ", ".join(down),
-                          "" if not down else "Подробная проверка: раздел LDAP → «Проверка системы»"))
+                          "" if not down else "Подробная проверка: «Настройки → Домен (AD)» → «Проверить»"))
         if directory.encryption == "none" or not directory.verify_tls:
             out.append(_check(f"Каталог «{directory.name}»: шифрование", "warning", "пароли идут без проверенного TLS",
                               "Включите LDAPS и проверку сертификата"))
