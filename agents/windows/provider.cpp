@@ -235,6 +235,20 @@ static void clientAddress(Str &out)
     WTSFreeMemory(a);
 }
 
+// Экран заблокирован: имя владельца сеанса уже известно, набирать его заново незачем.
+static void sessionUser(Str &login, Str &domain)
+{
+    const struct { WTS_INFO_CLASS what; Str &to; } items[] = {{WTSUserName, login}, {WTSDomainName, domain}};
+    for (auto &i : items) {
+        wchar_t *text = nullptr;
+        DWORD n = 0;
+        if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, i.what, &text, &n) && text) {
+            i.to.set(text);
+            WTSFreeMemory(text);
+        }
+    }
+}
+
 static HRESULT copy(const wchar_t *s, PWSTR *out) { return SHStrDupW(s, out); }
 
 // KERB_INTERACTIVE_UNLOCK_LOGON одним куском памяти, указатели — смещения от начала: так её ждёт winlogon.
@@ -436,7 +450,7 @@ public:
         if (f >= F_COUNT)
             return E_INVALIDARG;
         *state = visible(f) ? (f == F_IMAGE ? CPFS_DISPLAY_IN_BOTH : CPFS_DISPLAY_IN_SELECTED_TILE) : CPFS_HIDDEN;
-        *focus = (int)f == (asking ? F_CODE : F_LOGIN) ? CPFIS_FOCUSED : CPFIS_NONE;
+        *focus = (int)f == (asking ? F_CODE : value[F_LOGIN].empty() ? F_LOGIN : F_PASSWORD) ? CPFIS_FOCUSED : CPFIS_NONE;
         return S_OK;
     }
     IFACEMETHODIMP GetStringValue(DWORD f, PWSTR *out) override
@@ -619,6 +633,8 @@ public:
             tile = new (std::nothrow) Credential(this, us);
             if (!tile)
                 return E_OUTOFMEMORY;
+            if (us == CPUS_UNLOCK_WORKSTATION && login.empty())
+                sessionUser(login, domain);
             tile->remote(login.s, domain.s, password.s);
             password.wipe();
         }

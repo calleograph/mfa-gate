@@ -39,10 +39,10 @@ export async function overview(ctx) {
   const todo = h('ul', { class: 'feed' });
   const todoItem = (s, text, href, label) => h('li', null, h('span', { 'data-s': s }, s === 'risk' ? icon('shield-alert') : statusIcon(s)),
     h('div', { class: 'todo' }, h('p', { text }), href ? button(label, { kind: 'secondary', size: 'sm', href }) : null));
-  if (d.last24h?.denied) todo.append(todoItem('error', `${num(d.last24h.denied)} ${plural(d.last24h.denied, ['запрос отклонён', 'запроса отклонено', 'запросов отклонено'])} на телефоне за сутки. Если пользователь не входил сам, его пароль, вероятно, известен постороннему.`, can('requests:read') ? '#/history?status=denied' : null, 'Показать запросы'));
+  if (d.last24h?.denied) todo.append(todoItem('error', `${num(d.last24h.denied)} ${plural(d.last24h.denied, ['запрос отклонён', 'запроса отклонено', 'запросов отклонено'])} сотрудником за сутки. Если пользователь не входил сам, его пароль, вероятно, известен постороннему.`, can('requests:read') ? '#/history?status=denied' : null, 'Показать запросы'));
   if (d.users_without_factor) todo.append(todoItem('warning', `${num(d.users_without_factor)} ${plural(d.users_without_factor, ['пользователь', 'пользователя', 'пользователей'])} без второго фактора — не смогут войти.`, can('users:read') ? '#/users?factor=none' : null, 'Показать пользователей'));
   if (d.locked_users) todo.append(todoItem('warning', `${num(d.locked_users)} ${plural(d.locked_users, ['учётная запись временно заблокирована', 'учётные записи временно заблокированы', 'учётных записей временно заблокировано'])} после неудачных входов.`, can('requests:read') ? '#/problems' : null, 'Разобрать проблемы входа'));
-  const todoEmpty = h('div', { class: 'panel-body' }, h('p', { class: 'muted', text: 'Срочных действий нет: отклонённых push, пользователей без фактора и блокировок нет.' }));
+  const todoEmpty = h('div', { class: 'panel-body' }, h('p', { class: 'muted', text: 'Срочных действий нет: отклонённых запросов, пользователей без фактора и блокировок нет.' }));
   const actions = panel({ title: 'Что требует действий', body: h('div', null, todo, todoEmpty) });
   const syncTodo = () => { todoEmpty.hidden = todo.children.length > 0; };
   syncTodo();
@@ -57,13 +57,13 @@ export async function overview(ctx) {
   const cell = (v, k, d2, href, warn) => h(href ? 'a' : 'div', { class: 'cell', href }, h('span', { class: 'v', text: num(v) }), h('span', { class: 'k', text: k }), d2 ? h('span', { class: 'd' + (warn ? ' warn' : ''), text: d2 }) : null);
   const ledger = h('section', { class: 'c-12 panel', 'aria-label': 'Ключевые показатели' }, h('div', { class: 'ledger' },
     cell(d.users, plural(d.users, ['пользователь', 'пользователя', 'пользователей']), 'всего в системе', can('users:read') ? '#/users' : null),
-    cell(d.users_without_factor, 'без второго фактора', d.users_without_factor ? 'не смогут войти, пока не привяжут телефон или TOTP' : 'у всех есть второй фактор', can('users:read') && d.users_without_factor ? '#/users?factor=none' : null, d.users_without_factor > 0),
-    cell(d.devices + d.totp, 'активных факторов', `телефонов ${num(d.devices)}, TOTP ${num(d.totp)}`, can('devices:read') ? '#/devices' : null),
+    cell(d.users_without_factor, 'без второго фактора', d.users_without_factor ? 'не смогут войти, пока не настроят его' : 'у всех есть второй фактор', can('users:read') && d.users_without_factor ? '#/users?factor=none' : null, d.users_without_factor > 0),
+    cell(d.devices + d.totp + d.messengers, 'активных факторов', `телефонов ${num(d.devices)}, TOTP ${num(d.totp)}, мессенджеров ${num(d.messengers)}`, can('devices:read') ? '#/devices' : null),
     cell(d.locked_users, 'временно заблокированы', d.locked_users ? 'после серии неудачных входов' : 'блокировок нет', null, d.locked_users > 0)));
 
   // входы за 24 часа
   const total24 = Object.values(d.last24h || {}).reduce((a, b) => a + b, 0);
-  const groups = [['ok', 'Успешно', ['approved', 'allowed', 'consumed']], ['error', 'Отказ', ['rejected']], ['error', 'Отклонено на телефоне', ['denied']], ['warning', 'Истекло', ['expired']], ['pending', 'Ожидают', ['pending']]]
+  const groups = [['ok', 'Успешно', ['approved', 'allowed', 'consumed']], ['error', 'Отказ', ['rejected']], ['error', 'Отклонено сотрудником', ['denied']], ['warning', 'Истекло', ['expired']], ['pending', 'Ожидают', ['pending']]]
     .map(([s, label, keys]) => ({ s, label, keys, n: keys.reduce((a, k) => a + (d.last24h?.[k] || 0), 0) }));
   const bar = h('div', { class: 'spread-bar', role: 'img', 'aria-label': groups.map((g) => `${g.label}: ${g.n}`).join(', ') },
     groups.filter((g) => g.n).map((g) => { const i = h('i', { 'data-s': g.s }); i.style.setProperty('--w', String(g.n)); return i; }));

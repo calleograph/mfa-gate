@@ -475,6 +475,7 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
 .cell-main .t2 { font-size: var(--f12); color: var(--faint); }
 .cell-main .t2.mono, .td-mono { font-family: var(--mono); }
 .td-mono { font-size: var(--f14); }
+@media (min-width: 768px) { .cell-main.who { width: max-content; max-width: 152px; overflow-wrap: anywhere; } }
 /* с боковой панелью 256 px таблице до 1280 не хватает места на второстепенные колонки */
 @media (max-width: 1279px) { .table .opt { display: none; } }
 @media (max-width: 1439px) { .table .opt2 { display: none; } }
@@ -486,7 +487,7 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
   .table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2) var(--s4); padding: var(--s4); border-bottom: 1px solid var(--line); }
   .table tbody tr:last-child { border-bottom: 0; }
   .table td { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--s3); grid-column: 1 / -1; padding: 0 !important; border: 0; }
-  .table td > .badge { justify-self: start; }
+  .table td > .badge, .table td > .chip { justify-self: start; }
   .table td::before { content: attr(data-label); color: var(--faint); font-size: var(--f12); line-height: 1.75; }
   .table td.primary { grid-column: 1; grid-row: 1; display: block; }
   .table td.primary::before { display: none; }

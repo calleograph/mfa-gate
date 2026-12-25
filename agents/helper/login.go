@@ -131,7 +131,15 @@ func choiceText(methods []string) string {
 	return "Подтвердите вход: " + strings.Join(parts, ", ") + ", либо введите код из приложения: "
 }
 
-const waiting = "Запрос отправлен. Подтвердите вход на телефоне…"
+// waiting — где искать запрос; способ неизвестен, если он у сотрудника один.
+func waiting(method string) string {
+	where := map[string]string{"telegram": "в Telegram", "max": "в MAX"}[method]
+	if where == "" {
+		where = "на телефоне"
+	}
+	return "Запрос отправлен. Подтвердите вход " + where + "…"
+}
+
 const attempts = 3 // сколько раз можно ошибиться в коде, не вводя пароль заново
 
 func login(c *client, t *caller, user, source, password string) error {
@@ -149,7 +157,7 @@ func login(c *client, t *caller, user, source, password string) error {
 	for try := 1; ; try++ {
 		a, err := c.call("POST", "access-requests", body)
 		if err == nil && a.Status == "pending" {
-			t.say("INFO", waiting)
+			t.say("INFO", waiting(""))
 		}
 		for err == nil && a.Status != "accepted" && a.Status != "rejected" {
 			switch a.Status {
@@ -172,7 +180,7 @@ func login(c *client, t *caller, user, source, password string) error {
 				}
 				a, err = c.call("POST", "access-requests/"+a.ID+"/otp", map[string]string{"code": value})
 				if err == nil && a.Status == "pending" {
-					t.say("INFO", waiting)
+					t.say("INFO", waiting(value))
 				}
 			case "pending":
 				a, err = c.call("GET", "access-requests/"+a.ID+"?wait=25", nil)

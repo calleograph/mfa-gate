@@ -985,7 +985,7 @@ async def dashboard(_: Principal = Depends(need("system:read")), session: AsyncS
     count = lambda model, *where: session.scalar(select(func.count()).select_from(model).where(*where))   # noqa: E731
     return {
         "users": await count(User), "devices": await count(Device, Device.status == "active"),
-        "totp": await count(TotpFactor, TotpFactor.status == "active"), "resources": await count(Resource),
+        "totp": await count(TotpFactor, TotpFactor.status == "active"), "messengers": await count(MessengerLink), "resources": await count(Resource),
         "radius_clients": await count(RadiusClient, RadiusClient.enabled), "locked_users": await count(User, User.locked_until > datetime.now(UTC)),
         "users_without_factor": await session.scalar(select(func.count()).select_from(User).where(User.status == "active", *NO_FACTOR)),
         "last24h": by_status,

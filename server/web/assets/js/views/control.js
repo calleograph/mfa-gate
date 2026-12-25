@@ -227,7 +227,7 @@ export async function auditPage(ctx) {
     columns: [
       { label: 'Событие', primary: true, render: (a) => cellMain(AUDIT_EVENT[a.event] || a.event, a.event, { mono: true }) },
       { label: 'Важность', render: (a) => { const [s, t] = SEVERITY[a.severity] || ['neutral', a.severity]; return statusBadge(s, t); } },
-      { label: 'Кто', render: (a) => h('div', { class: 'cell-main' }, h('span', { class: 't1', text: a.actor || 'система' }), a.ip ? h('span', { class: 't2 mono', text: a.ip }) : null) },
+      { label: 'Кто', render: (a) => h('div', { class: 'cell-main who' }, h('span', { class: 't1', text: a.actor || 'система' }), a.ip ? h('span', { class: 't2 mono', text: a.ip }) : null) },
       { label: 'Объект', render: (a) => (a.target ? h('span', { class: 'break', text: a.target }) : null) },
       { label: 'Итог', opt: true, render: (a) => (a.result === 'ok' ? statusBadge('ok', 'Успешно', 'plain') : statusBadge('error', 'Ошибка', 'plain')) },
       { label: 'Подробности', opt: true, render: (a) => details(a.details) },

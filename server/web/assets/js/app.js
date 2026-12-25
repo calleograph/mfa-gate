@@ -164,6 +164,7 @@ async function render() {
   const raw = '/' + (path.split('/')[1] || '');
   const section = NAV_ALIAS[raw] || raw;
   navLinks.forEach((a) => (a.dataset.path === section ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  navLinks.find((a) => a.dataset.path === section)?.scrollIntoView({ block: 'nearest' });   // меню длиннее экрана — текущий раздел виден
   if (shell.classList.contains('nav-open')) { shell.classList.remove('nav-open'); menuBtn.setAttribute('aria-expanded', 'false'); }
   clear(mainEl);
   const m = match(path);

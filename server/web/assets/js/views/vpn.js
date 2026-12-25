@@ -1,6 +1,6 @@
 // Встроенный VPN-шлюз: состояние, профиль для сотрудников, сети и подключённые сейчас.
 import { get, put } from '../api.js';
-import { h, pageHead, panel, table, button, notice, empty, cellMain, timeEl, loadingRegion, formDialog, toast, statusBadge } from '../ui.js';
+import { h, pageHead, panel, table, button, notice, empty, cellMain, timeEl, loadingRegion, formDialog, toast, statusBadge, secretBox } from '../ui.js';
 
 const ANY = '0.0.0.0/0';
 const FIELDS = [
@@ -33,7 +33,8 @@ export async function vpnPage(ctx) {
   if (!d.enabled) {
     main.replaceChildren(head, h('div', { class: 'panel' }, empty({
       iconName: 'shield-check', title: 'VPN-шлюз выключен',
-      text: 'Включается на сервере одной командой, где вместо vpn.example.org — внешний адрес этого сервера: sudo mfagatectl vpn on vpn.example.org',
+      text: 'Включается на сервере одной командой. Вместо vpn.example.org подставьте внешний адрес этого сервера.',
+      action: secretBox('sudo mfagatectl vpn on vpn.example.org', 'Скопировать команду'),
     })));
     return;
   }

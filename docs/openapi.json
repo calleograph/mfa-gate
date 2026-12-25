@@ -3,7 +3,7 @@
  "info": {
   "title": "MFA Gate API",
   "description": "REST API MFA Gate. Интеграции: Basic-аутентификация `key_id:secret` API-клиента, права — scopes. Панель управления использует те же методы с сессией администратора.",
-  "version": "0.5.0"
+  "version": "0.6.0"
  },
  "paths": {
   "/health/live": {
@@ -463,7 +463,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/CodeIn"
+        "$ref": "#/components/schemas/AnswerIn"
        }
       }
      }
@@ -1037,6 +1037,52 @@
        "type": "string",
        "format": "uuid",
        "title": "Factor Id"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/users/{user_id}/messengers/{link_id}": {
+   "delete": {
+    "tags": [
+     "devices"
+    ],
+    "summary": "Messenger Unlink",
+    "operationId": "messenger_unlink_api_v1_users__user_id__messengers__link_id__delete",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "link_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Link Id"
       }
      }
     ],
@@ -2470,6 +2516,119 @@
     }
    }
   },
+  "/api/v1/messengers": {
+   "get": {
+    "tags": [
+     "messengers"
+    ],
+    "summary": "List Messengers",
+    "description": "Боты организации для подтверждения входа. Токены не возвращаются.",
+    "operationId": "list_messengers_api_v1_messengers_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/messengers/{kind}": {
+   "put": {
+    "tags": [
+     "messengers"
+    ],
+    "summary": "Set Messenger",
+    "description": "Подключает бота: токен проверяется обращением к мессенджеру.",
+    "operationId": "set_messenger_api_v1_messengers__kind__put",
+    "parameters": [
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "telegram",
+        "max"
+       ],
+       "type": "string",
+       "title": "Kind"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MessengerIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "messengers"
+    ],
+    "summary": "Delete Messenger",
+    "description": "Выключает способ. Привязки сотрудников остаются: после повторного подключения того же бота они снова действуют.",
+    "operationId": "delete_messenger_api_v1_messengers__kind__delete",
+    "parameters": [
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "telegram",
+        "max"
+       ],
+       "type": "string",
+       "title": "Kind"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/dashboard": {
    "get": {
     "tags": [
@@ -2970,12 +3129,39 @@
     ],
     "summary": "Mfa Push",
     "operationId": "mfa_push_api_v1_portal_mfa_push_post",
+    "parameters": [
+     {
+      "name": "method",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "enum": [
+        "push",
+        "telegram",
+        "max"
+       ],
+       "type": "string",
+       "default": "push",
+       "title": "Method"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
       "content": {
        "application/json": {
         "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
        }
       }
      }
@@ -3121,6 +3307,92 @@
        "type": "string",
        "format": "uuid",
        "title": "Factor Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/messengers/{kind}/link": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Messenger Link",
+    "description": "Ссылка на бота организации: открыв её в мессенджере и нажав «Старт», сотрудник подключает его как второй фактор.",
+    "operationId": "messenger_link_api_v1_portal_messengers__kind__link_post",
+    "parameters": [
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "telegram",
+        "max"
+       ],
+       "type": "string",
+       "title": "Kind"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/messengers/{link_id}": {
+   "delete": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Messenger Delete",
+    "operationId": "messenger_delete_api_v1_portal_messengers__link_id__delete",
+    "parameters": [
+     {
+      "name": "link_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Link Id"
       }
      }
     ],
@@ -3394,6 +3666,12 @@
        }
       ],
       "title": "Client Name"
+     },
+     "choose": {
+      "type": "boolean",
+      "title": "Choose",
+      "description": "Приложение умеет спросить: при нескольких способах вернётся status=choice и methods",
+      "default": false
      }
     },
     "type": "object",
@@ -3401,6 +3679,22 @@
      "login"
     ],
     "title": "AccessRequestIn"
+   },
+   "AnswerIn": {
+    "properties": {
+     "code": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 3,
+      "title": "Code",
+      "description": "Код, а при status=choice — ещё и выбранный способ: push, telegram или max"
+     }
+    },
+    "type": "object",
+    "required": [
+     "code"
+    ],
+    "title": "AnswerIn"
    },
    "ApiClientIn": {
     "properties": {
@@ -3800,6 +4094,23 @@
     ],
     "title": "LoginIn"
    },
+   "MessengerIn": {
+    "properties": {
+     "token": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 10,
+      "pattern": "^[A-Za-z0-9_:.-]+$",
+      "title": "Token",
+      "description": "Токен бота"
+     }
+    },
+    "type": "object",
+    "required": [
+     "token"
+    ],
+    "title": "MessengerIn"
+   },
    "PasswordIn": {
     "properties": {
      "current_password": {
@@ -3882,6 +4193,8 @@
        "type": "string",
        "enum": [
         "push",
+        "telegram",
+        "max",
         "totp"
        ]
       },
@@ -3889,6 +4202,8 @@
       "title": "Methods",
       "default": [
        "push",
+       "telegram",
+       "max",
        "totp"
       ]
      },
@@ -4018,6 +4333,7 @@
       "type": "string",
       "enum": [
        "vpn",
+       "server",
        "app",
        "other"
       ],
