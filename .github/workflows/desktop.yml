@@ -75,7 +75,7 @@ jobs:
           done
           wait
           for a in arm64 x64; do codesign -s - -f bin/$a/openvpn bin/$a/mfa-gate-vpn-service; done
-          npx electron-builder --mac --publish never
+          for a in arm64 x64; do npx electron-builder --mac pkg --$a --publish never; done   # вместе они делят один временный файл
       - name: macOS — установка и служба
         if: matrix.os == 'macos'
         run: |
