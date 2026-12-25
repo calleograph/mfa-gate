@@ -205,6 +205,6 @@ def test_policy_and_settings_validation(ctx, net):  # noqa: F811
     client = net()
     client.credentials(login, PASSWORD)
     assert "CRV1" not in client.failure()
-    for bad in ({"networks": ["10.0.0.0/8\"\npush x"]}, {"dns": ["dns.example.org"]}, {"domain": "a b"}, {"pool": "203.0.113.0/24"}, {"session_hours": 0},
+    for bad in ({"networks": ["10.0.0.0/8\"\npush x"]}, {"dns": ["dns.example.org"]}, {"domain": "a b"}, {"pool": "100.64.0.0/22"}, {"session_hours": 0},
                 {"pool": "10.92.0.0/24", "networks": ["10.92.0.0/25"]}):
         assert ctx.api.put("/api/v1/vpn", json=bad).status_code == 422, bad
