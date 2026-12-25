@@ -632,6 +632,12 @@ dialog.modal::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur
 .app-slot:empty { display: none; }
 .app-card h2 { font-size: var(--f18); margin-bottom: var(--s2); }
 .app-block { display: grid; gap: var(--s4); font-size: var(--f14); }
+.steps { counter-reset: step; display: grid; gap: var(--s5); }
+.steps > li { counter-increment: step; position: relative; padding-left: 44px; min-height: 32px; display: grid; gap: var(--s2); align-content: center; }
+.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent-ink); font: 700 var(--f14)/1 var(--display); }
+.steps + .faint { margin-top: var(--s5); font-size: var(--f14); }
+.btn-row { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.btn-row .btn { min-height: 44px; }
 .app-list { display: grid; gap: var(--s4); }
 .app-item { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--s4); align-items: center; }
 .app-item .qr { width: 112px; height: 112px; padding: var(--s2); box-shadow: none; }

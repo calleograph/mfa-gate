@@ -140,6 +140,9 @@ APP_RELEASES = "https://github.com/calleograph/mfa-gate/releases"
 APP_FLAVORS = (("gms", "Android с сервисами Google", "Большинство телефонов: уведомление о входе приходит, даже когда приложение закрыто."),
                ("foss", "Android без сервисов Google", "Huawei и телефоны без Google: приложение само держит соединение с сервером."))
 
+DESKTOP_APPS = (("windows", "Windows 10 и 11", "windows.exe"), ("macos-arm64", "macOS: M1 и новее", "macos-arm64.pkg"),
+                ("macos-x64", "macOS: Intel", "macos-x64.pkg"), ("linux", "Ubuntu и Debian", "linux-amd64.deb"))
+
 
 @lru_cache(maxsize=2)
 def _app_links(version: str) -> dict:
@@ -148,7 +151,8 @@ def _app_links(version: str) -> dict:
              for flavor, title, text in APP_FLAVORS]
     for item in items:
         item["qr_svg"] = totp.qr_svg(item["url"])
-    return {"version": version, "android": items, "releases": f"{APP_RELEASES}/tag/v{version}"}
+    desktop = [{"os": os, "title": title, "url": f"{base}/mfa-gate-vpn-{version}-{file}"} for os, title, file in DESKTOP_APPS]
+    return {"version": version, "android": items, "desktop": desktop, "releases": f"{APP_RELEASES}/tag/v{version}"}
 
 
 @router.get("/app")

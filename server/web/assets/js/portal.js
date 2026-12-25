@@ -262,13 +262,18 @@ function appBlock(d) {
     h('p', { class: 'faint', text: 'iPhone: подключите любое приложение-аутентификатор с кодами — Яндекс Ключ, Google Authenticator или Microsoft Authenticator.' }));
 }
 
-// Профиль и готовые приложения OpenVPN: своего клиента нет, профиль подходит всем
-const vpnBlock = () => h('div', { class: 'panel-body stack-s' },
-  h('ol', { class: 'steps' },
-    h('li', null, 'Установите ', h('a', { href: 'https://openvpn.net/client/', target: '_blank', rel: 'noopener noreferrer', text: 'OpenVPN Connect' }), ' — Windows, macOS, Android, iPhone. Для Linux — пакет openvpn.'),
-    h('li', { text: 'Скачайте профиль и откройте его в приложении.' }),
-    h('li', { text: 'Введите логин и пароль, как на рабочем компьютере, затем подтвердите вход на телефоне или введите код.' })),
-  button('Скачать профиль', { kind: 'primary', iconName: 'download', href: '/api/v1/portal/vpn/profile' }));
+// Программа VPN: первой — кнопка для системы, с которой открыт кабинет
+function vpnBlock(d) {
+  const ua = navigator.userAgent;
+  const mine = /Android|iPhone|iPad/.test(ua) ? '' : ua.includes('Windows') ? 'windows' : ua.includes('Mac OS') ? 'macos-arm64' : ua.includes('Linux') ? 'linux' : '';
+  const system = { windows: 'monitor', 'macos-arm64': 'apple', 'macos-x64': 'laptop', linux: 'terminal' };
+  const apps = d ? [...d.desktop].sort((x, y) => (y.os === mine) - (x.os === mine)) : [];
+  return h('div', { class: 'panel-body' }, h('ol', { class: 'steps vpn-steps' },
+    h('li', null, h('strong', { text: 'Установите программу MFA Gate VPN' }), h('div', { class: 'btn-row' }, apps.map((a) => button(a.title, { kind: a.os === mine ? 'primary' : 'secondary', size: 'sm', iconName: system[a.os], href: a.url, ariaLabel: `Скачать программу: ${a.title}` })))),
+    h('li', null, h('strong', { text: 'Скачайте профиль и перетащите его в окно программы' }), h('div', { class: 'btn-row' }, button('Скачать профиль', { kind: mine ? 'secondary' : 'primary', size: 'sm', iconName: 'download', href: '/api/v1/portal/vpn/profile' }))),
+    h('li', null, h('strong', { text: 'Нажмите «Подключиться»' }), h('p', { class: 'muted', text: 'Логин и пароль — как на рабочем компьютере. Затем подтвердите вход на телефоне или введите код.' }))),
+    h('p', { class: 'faint', text: 'При первом запуске система спросит, доверяете ли вы программе: в Windows нажмите «Подробнее» → «Выполнить в любом случае», в macOS — «Настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть».' }));
+}
 
 // короткие ссылки для шага «установите приложение»
 const appLinks = (d) => (d ? h('span', null, h('a', { href: d.android[0].url, text: 'для телефонов с Google' }), ' или ', h('a', { href: d.android[1].url, text: 'без Google (Huawei и др.)' }))
@@ -346,7 +351,9 @@ function render(content) {
       button(codesLeft ? 'Создать новые' : 'Создать коды', { kind: codesLeft ? 'secondary' : 'primary', iconName: 'list-checks', onClick: () => newBackupCodes(refresh, codesLeft) })),
   });
 
-  const vpnPanel = me.vpn ? panel({ title: 'Подключение к VPN', body: vpnBlock() }) : null;
+  const vpnBody = h('div');
+  const vpnPanel = me.vpn ? panel({ title: 'Подключение к VPN', body: vpnBody }) : null;
+  if (vpnPanel) appInfo.then((d) => fill(vpnBody, vpnBlock(d)));
   const appBody = h('div', { class: 'panel-body' }, loadingRegion(2));
   const appPanel = panel({ title: 'Приложение для телефона', body: appBody });
   const historyBody = h('div', null, loadingRegion(4));

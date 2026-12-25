@@ -4,6 +4,7 @@
   "version": "0.4.1",
   "private": true,
   "description": "VPN компании со вторым фактором",
+  "homepage": "https://github.com/calleograph/mfa-gate",
   "author": "MFA Gate <noreply@example.org>",
   "license": "Apache-2.0",
   "main": "app/main.js",
