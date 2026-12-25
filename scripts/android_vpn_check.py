@@ -8,7 +8,6 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
-import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -117,16 +116,10 @@ find("Не подключено")
 assert not reaches(), "после отключения сеть закрыта"
 login(user)
 find("Подтвердите, что это вы")
-
-
-def approve() -> None:
-    ctx.ok(ctx.decide(phone, ctx.pending(phone)[0], "approve"))
-
-
-threading.Timer(3, approve).start()
 tap(find("Запрос в приложении"))
-find("Подтвердите вход")
+item = ctx.pending(phone)[0]
 shot("5-телефон")
+ctx.ok(ctx.decide(phone, item, "approve"))
 find("Подключено")
 assert reaches()
 print("телефон: подключено, сеть доступна")
