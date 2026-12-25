@@ -21,12 +21,12 @@ from ..db import get_session
 from ..models import AdminSession, AuthRequest, Device, OneTimeToken, Policy, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow
+from ..services import authflow, vpn
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, evaluate
 from .auth import CodeIn, LoginIn, check_lock, session_push, session_push_result
 from .deps import PORTAL_COOKIE, client_ip, cookie_secure, in_networks, login_limiter, network_ip, portal_session
-from .manage import issue_enrollment
+from .manage import issue_enrollment, vpn_profile_response
 
 router = APIRouter(prefix="/api/v1/portal", tags=["portal"])
 TITLE = "Личный кабинет MFA Gate"
@@ -102,6 +102,7 @@ async def _state(session: AsyncSession, row: AdminSession, user: User, ip: str) 
            "expires_at": row.expires_at.isoformat()}
     if stage in ("ready", "enroll"):
         out["factors"] = factors
+    out["vpn"] = vpn.enabled() and row.mfa_passed
     return out
 
 
@@ -333,6 +334,12 @@ async def backup_codes(request: Request, session: AsyncSession = Depends(get_ses
     audit(session, "portal.backup_codes_issued", actor=user.login, ip=client_ip(request))
     await session.commit()
     return {"codes": codes}
+
+
+@router.get("/vpn/profile")
+async def vpn_profile(request: Request, session: AsyncSession = Depends(get_session)):
+    await _session(request, session, stages=("ready",))
+    return await vpn_profile_response(session)
 
 
 # ------------------------------------------------------------------------------------------ история и сеансы

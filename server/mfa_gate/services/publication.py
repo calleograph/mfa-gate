@@ -42,6 +42,11 @@ def build(cfg: Settings, radius_clients: list[tuple[str, str, str]], directories
         {"id": "accounting", "name": "RADIUS Accounting", "purpose": "Учёт VPN-сессий", "address": "UDP 1813", "protocol": "RADIUS (RFC 2866)",
          "direction": "входящее", "access": "VPN-шлюзы", "proxy": "нет", "upstream": "", "planned": True},
     ]
+    if cfg.vpn_host:
+        items.append({"id": "vpn", "name": "VPN-шлюз", "purpose": "Подключение сотрудников к сети компании",
+                      "address": f"{cfg.vpn_host}:{cfg.vpn_port}", "protocol": f"OpenVPN, {cfg.vpn_proto.upper()} {cfg.vpn_port}", "direction": "входящее из интернета",
+                      "access": "сотрудники из любой сети", "proxy": f"нет: пробросьте {cfg.vpn_proto.upper()} {cfg.vpn_port} на этот сервер без изменения порта",
+                      "upstream": f"{cfg.vpn_port}/{cfg.vpn_proto}"})
     for name, hosts, port, enc in directories:
         items.append({"id": "ldap", "name": f"Каталог «{name}»", "purpose": "Проверка доменных учётных записей и групп",
                       "address": ", ".join(f"{h}:{port}" for h in hosts), "protocol": {"ldaps": "LDAPS", "starttls": "LDAP + STARTTLS"}.get(enc, "LDAP без шифрования"),

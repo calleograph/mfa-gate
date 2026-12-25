@@ -1,4 +1,6 @@
 """Кодек RADIUS: тестовые векторы RFC 2865 §7.1 и проверка Message-Authenticator."""
+import base64
+
 import pytest
 
 from mfa_gate.radius import packet as rp
@@ -71,10 +73,13 @@ def test_response_returns_proxy_state_in_order():
 
 
 def test_password_with_code_in_one_field():
-    from mfa_gate.radius.server import PASSWORD_OTP_RE
-    assert PASSWORD_OTP_RE.fullmatch("p,a,ss,123456").groups() == ("p,a,ss", "123456")
-    for plain in ("password123456", "password,12345", "password,1234567", ",123456", "123456"):
-        assert PASSWORD_OTP_RE.fullmatch(plain) is None
+    from mfa_gate.services.authflow import split_password
+    assert split_password("p,a,ss,123456") == ("p,a,ss", "123456")
+    for plain in ("password123456", "password,12345", "password,1234567", ",123456", "123456", "SCRV1:не base64:x", "SCRV1:a:b:c", "SCRV1"):
+        assert split_password(plain) == (plain, None)
+    b64 = lambda t: base64.b64encode(t.encode()).decode()   # noqa: E731
+    assert split_password(f"SCRV1:{b64('пароль:1,2')}:{b64(' 123456 ')}") == ("пароль:1,2", "123456")
+    assert split_password(f"SCRV1:{b64('secret')}:") == ("secret", None), "пустой код — подтверждение на телефоне"
 
 
 def test_group_attributes_for_gateway():

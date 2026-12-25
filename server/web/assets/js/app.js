@@ -6,6 +6,7 @@ import { overview } from './views/overview.js';
 import { usersList, userCard } from './views/users.js';
 import { groupsPage, devicesPage } from './views/access.js';
 import { resourcesPage, radiusPage, apiClientsPage, ldapPage } from './views/integrations.js';
+import { vpnPage } from './views/vpn.js';
 import { publicationPage } from './views/publication.js';
 import { policiesPage, historyPage, problemsPage, auditPage, diagnosticsPage } from './views/control.js';
 
@@ -16,23 +17,24 @@ export const can = (perm) => state.perms.has('*') || state.perms.has(perm);
 const NAV = [
   { items: [{ path: '/', label: 'Обзор', icon: 'layout-dashboard', perm: 'system:read' }] },
   { group: 'Доступ', items: [
-    { path: '/users', label: 'Пользователи', icon: 'users', perm: 'users:read' },
-    { path: '/groups', label: 'Группы', icon: 'users-round', perm: 'groups:read' },
+    { path: '/users', label: 'Пользователи', icon: 'user-round', perm: 'users:read' },
+    { path: '/groups', label: 'Группы', icon: 'users', perm: 'groups:read' },
     { path: '/devices', label: 'Устройства', icon: 'smartphone', perm: 'devices:read' },
     { path: '/policies', label: 'Политики', icon: 'shield', perm: 'policies:read' },
   ] },
   { group: 'Интеграции', items: [
-    { path: '/resources', label: 'Ресурсы', icon: 'server', perm: 'resources:read' },
+    { path: '/resources', label: 'Ресурсы', icon: 'app-window', perm: 'resources:read' },
+    { path: '/vpn', label: 'VPN-шлюз', icon: 'globe-lock', perm: 'resources:read' },
     { path: '/radius', label: 'RADIUS-клиенты', icon: 'router', perm: 'radius:read' },
-    { path: '/api-clients', label: 'API-клиенты', icon: 'key-round', perm: 'apiclients:read' },
-    { path: '/ldap', label: 'LDAP / AD', icon: 'network', perm: 'ldap:read' },
+    { path: '/api-clients', label: 'API-клиенты', icon: 'braces', perm: 'apiclients:read' },
+    { path: '/ldap', label: 'LDAP / AD', icon: 'folder-tree', perm: 'ldap:read' },
   ] },
   { group: 'Контроль', items: [
     { path: '/history', label: 'История входов', icon: 'history', perm: 'requests:read' },
     { path: '/audit', label: 'Журнал', icon: 'scroll-text', perm: 'audit:read' },
   ] },
   { group: 'Система', items: [
-    { path: '/publication', label: 'Адреса и публикация', icon: 'external-link', perm: 'system:read' },
+    { path: '/publication', label: 'Адреса и публикация', icon: 'waypoints', perm: 'system:read' },
     { path: '/diagnostics', label: 'Диагностика', icon: 'stethoscope', perm: 'system:read' },
   ] },
 ];
@@ -46,6 +48,7 @@ const ROUTES = [
   ['/groups', groupsPage, 'groups:read'],
   ['/devices', devicesPage, 'devices:read'],
   ['/resources', resourcesPage, 'resources:read'],
+  ['/vpn', vpnPage, 'resources:read'],
   ['/radius', radiusPage, 'radius:read'],
   ['/api-clients', apiClientsPage, 'apiclients:read'],
   ['/ldap', ldapPage, 'ldap:read'],

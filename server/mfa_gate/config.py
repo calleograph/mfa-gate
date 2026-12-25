@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -39,6 +40,11 @@ class Settings(BaseSettings):
     lockout_threshold: int = 8
     lockout_minutes: int = 15
     push_limit: int = 5           # неподтверждённых push на пользователя за 10 минут, дальше — код или отказ; 0 — без ограничения
+
+    # встроенный VPN-шлюз (docs/adr/0018); пустой адрес — выключен
+    vpn_host: str = ""            # внешний адрес, к которому подключаются клиенты; попадает в профиль
+    vpn_port: int = 1194
+    vpn_proto: Literal["udp", "tcp"] = "udp"
 
     push_fcm_credentials_file: str = ""   # service account JSON для FCM HTTP v1; пусто — FCM выключен
     push_hms_app_id: str = ""

@@ -321,6 +321,21 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
 .icon-btn[aria-expanded="true"] { background: var(--surface); border-color: var(--line-strong); color: var(--accent-ink); }
 
 /* сегментный переключатель (тема, источник, период) — стеклянная дорожка, выбранный — плотное стекло с акцентом */
+.theme-toggle {
+  display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; border: 1px solid var(--glass-line); border-radius: var(--r-pill);
+  background: var(--glass); color: var(--text); cursor: pointer;
+  transition: background-color var(--t) var(--ease), border-color var(--t) var(--ease), transform var(--t-slow) var(--spring);
+}
+.theme-toggle:hover { background: var(--glass-strong); border-color: color-mix(in srgb, var(--accent) 45%, var(--glass-line)); }
+.theme-toggle:active { transform: scale(.92); }
+.theme-toggle svg { grid-area: 1 / 1; width: 22px; height: 22px; transition: transform .55s var(--spring), opacity .25s var(--ease); }
+.theme-toggle .i-moon { opacity: 0; transform: rotate(-70deg) scale(.4); }
+:root[data-theme="dark"] .theme-toggle .i-sun { opacity: 0; transform: rotate(90deg) scale(.4); }
+:root[data-theme="dark"] .theme-toggle .i-moon { opacity: 1; transform: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme-toggle .i-sun { opacity: 0; transform: rotate(90deg) scale(.4); }
+  :root:not([data-theme="light"]) .theme-toggle .i-moon { opacity: 1; transform: none; }
+}
 .seg { display: inline-flex; padding: var(--s1); gap: var(--s1); background: var(--glass); border: 1px solid var(--glass-line); border-radius: var(--r2); }
 .seg button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-width: 40px; height: 40px; padding: 0 var(--s3);

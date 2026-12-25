@@ -262,6 +262,14 @@ function appBlock(d) {
     h('p', { class: 'faint', text: 'iPhone: подключите любое приложение-аутентификатор с кодами — Яндекс Ключ, Google Authenticator или Microsoft Authenticator.' }));
 }
 
+// Профиль и готовые приложения OpenVPN: своего клиента нет, профиль подходит всем
+const vpnBlock = () => h('div', { class: 'panel-body stack-s' },
+  h('ol', { class: 'steps' },
+    h('li', null, 'Установите ', h('a', { href: 'https://openvpn.net/client/', target: '_blank', rel: 'noopener noreferrer', text: 'OpenVPN Connect' }), ' — Windows, macOS, Android, iPhone. Для Linux — пакет openvpn.'),
+    h('li', { text: 'Скачайте профиль и откройте его в приложении.' }),
+    h('li', { text: 'Введите логин и пароль, как на рабочем компьютере, затем подтвердите вход на телефоне или введите код.' })),
+  button('Скачать профиль', { kind: 'primary', iconName: 'download', href: '/api/v1/portal/vpn/profile' }));
+
 // короткие ссылки для шага «установите приложение»
 const appLinks = (d) => (d ? h('span', null, h('a', { href: d.android[0].url, text: 'для телефонов с Google' }), ' или ', h('a', { href: d.android[1].url, text: 'без Google (Huawei и др.)' }))
   : h('span', { text: 'файл выдаёт администратор' }));
@@ -338,6 +346,7 @@ function render(content) {
       button(codesLeft ? 'Создать новые' : 'Создать коды', { kind: codesLeft ? 'secondary' : 'primary', iconName: 'list-checks', onClick: () => newBackupCodes(refresh, codesLeft) })),
   });
 
+  const vpnPanel = me.vpn ? panel({ title: 'Подключение к VPN', body: vpnBlock() }) : null;
   const appBody = h('div', { class: 'panel-body' }, loadingRegion(2));
   const appPanel = panel({ title: 'Приложение для телефона', body: appBody });
   const historyBody = h('div', null, loadingRegion(4));
@@ -356,7 +365,7 @@ function render(content) {
       cell(f.devices.length, plural(f.devices.length, ['телефон', 'телефона', 'телефонов']), f.devices.length ? 'подтверждение одним касанием' : 'push не подключён'),
       cell(codesLeft, 'резервных кодов', codesLeft ? 'на случай потери телефона' : 'не созданы', !codesLeft))),
     h('div', { class: 'c-8 stack' }, factorsPanel, panel({ title: 'История входов', body: historyBody })),
-    h('div', { class: 'c-4 stack' }, backupPanel, appPanel, panel({ title: 'Сеансы личного кабинета', body: sessionsBody }), help)));
+    h('div', { class: 'c-4 stack' }, vpnPanel, backupPanel, appPanel, panel({ title: 'Сеансы личного кабинета', body: sessionsBody }), help)));
   appInfo.then((d) => (d ? fill(appBody, appBlock(d)) : appPanel.remove()));
 
   get('/portal/history').then((r) => fill(historyBody, r.items.length ? table({

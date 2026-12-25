@@ -56,9 +56,12 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
     except Exception:  # noqa: BLE001
         out.append(_check("Мастер-ключ", "error", "Ключ не задан или повреждён", "Проверьте MFA_GATE_MASTER_KEY_FILE и права на файл"))
 
+    services = [("radius", "RADIUS-сервер", "./mfagatectl logs radius"), ("worker", "Фоновые задачи и push", "./mfagatectl logs worker")]
+    if cfg.vpn_host:
+        services.append(("vpn", "VPN-шлюз", "./mfagatectl logs vpn"))
     beats = {h.service: h for h in (await session.scalars(select(Heartbeat))).all()}
     now = datetime.now(UTC)
-    for service, label, action in (("radius", "RADIUS-сервер", "./mfagatectl logs radius"), ("worker", "Фоновые задачи и push", "./mfagatectl logs worker")):
+    for service, label, action in services:
         beat = beats.get(service)
         age = (now - beat.seen_at).total_seconds() if beat else None
         if age is None:
@@ -68,7 +71,7 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         else:
             info = beat.info or {}
             detail = (f"клиентов {info.get('clients', 0)}, запросов {info.get('requests', 0)}, отброшено {info.get('dropped', 0)}"
-                      if service == "radius" else "работает")
+                      if service == "radius" else f"подключено: {len(info.get('clients', []))}" if service == "vpn" else "работает")
             out.append(_check(label, "ok", detail))
 
     providers = build_providers()

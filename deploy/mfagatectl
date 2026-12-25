@@ -18,12 +18,15 @@ load_env() {
   cd "$HERE"
   DATA="$(cd "$HERE" && realpath -m "${MFA_GATE_DATA:-./data}")"
   BACKUPS="$(cd "$HERE" && realpath -m "${MFA_GATE_BACKUPS:-./backups}")"
+  SERVICES=(api radius worker)
+  if [[ -n "${MFA_GATE_VPN_HOST:-}" ]]; then SERVICES+=(vpn); fi
 }
 
 # compose.override.yml рядом с compose.yml — локальные дополнения экземпляра (файл FCM, переменные HMS), в Git не хранится
 OVERRIDE_FILE="$HERE/compose.override.yml"
 dc() {
   local files=(-f "$COMPOSE_FILE"); [[ -f "$OVERRIDE_FILE" ]] && files+=(-f "$OVERRIDE_FILE")
+  [[ -n "${MFA_GATE_VPN_HOST:-}" ]] && files+=(--profile vpn)
   docker compose --project-directory "$HERE" --env-file "$ENV_FILE" "${files[@]}" -p "$COMPOSE_PROJECT_NAME" "$@"
 }
 
@@ -54,11 +57,11 @@ local_url() {   # адрес HTTP для проверок с этого же с�
   echo "http://$host:$MFA_GATE_HTTP_PORT"
 }
 
-wait_healthy() {   # ждём healthy у api/radius/worker
+wait_healthy() {   # ждём healthy у всех включённых сервисов
   local deadline=$((SECONDS + ${1:-120})) svc state all_ok
   while (( SECONDS < deadline )); do
     all_ok=1
-    for svc in api radius worker; do
+    for svc in "${SERVICES[@]}"; do
       state="$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q "$svc" 2>/dev/null)" 2>/dev/null || echo missing)"
       [[ "$state" == healthy ]] || all_ok=0
     done
@@ -71,7 +74,7 @@ wait_healthy() {   # ждём healthy у api/radius/worker
 ensure_image() {
   if [[ "$MFA_GATE_IMAGE" == */* ]]; then
     say "загрузка образа $MFA_GATE_IMAGE:$MFA_GATE_VERSION"
-    if dc pull --quiet migrate api radius worker postgres; then return 0; fi
+    if dc pull --quiet migrate "${SERVICES[@]}" postgres; then return 0; fi
     # нет доступа к реестру или версия ещё не опубликована — собрать можно только ту версию, что лежит в этом каталоге
     [[ "${MFA_GATE_NO_BUILD:-}" == 1 ]] && die "не удалось загрузить образ $MFA_GATE_IMAGE:$MFA_GATE_VERSION"
     [[ -f "$HERE/../server/Dockerfile" ]] || die "образ $MFA_GATE_IMAGE:$MFA_GATE_VERSION недоступен, исходников для сборки нет"
@@ -164,8 +167,8 @@ cmd_restore() {   # restore <каталог копии>
   dc exec -T postgres psql -U mfagate -d postgres -qc 'DROP DATABASE IF EXISTS mfa_gate_restore' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'CREATE DATABASE mfa_gate_restore' >/dev/null
   dc exec -T postgres pg_restore -U mfagate -d mfa_gate_restore --no-owner < "$dir/db.dump" || die "pg_restore не выполнен, рабочая база не тронута, сервисы не останавливались"
-  say "остановка api/radius/worker"
-  dc stop api radius worker
+  say "остановка ${SERVICES[*]}"
+  dc stop "${SERVICES[@]}"
   # подмена базы по имени: прежняя остаётся как mfa_gate_prev до следующего restore
   dc exec -T postgres psql -U mfagate -d postgres -qc \
     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='mfagate' AND pid<>pg_backend_pid();" >/dev/null
@@ -235,11 +238,49 @@ cmd_rollback() {   # возврат к версии и копии из посл�
   previous="$(grep '^previous=' "$BACKUPS/last-update" | cut -d= -f2)"
   backup="$(grep '^backup=' "$BACKUPS/last-update" | cut -d= -f2)"
   say "откат на $previous с восстановлением $backup (миграции вперёд необратимы — база возвращается из копии)"
+  if [[ -n "${MFA_GATE_VPN_HOST:-}" && "$(printf '%s\n' 0.5.0 "$previous" | sort -V | head -n1)" != 0.5.0 ]]; then
+    warn "в версии $previous нет VPN-шлюза — он выключается"
+    cmd_vpn off
+  fi
   set_env MFA_GATE_VERSION "$previous"
   load_env
   ensure_image
   dc up -d --no-deps postgres
   cmd_restore "$backup"
+}
+
+cmd_vpn() {   # vpn on <адрес> [порт] [udp|tcp] | off | status — встроенный VPN-шлюз (OpenVPN)
+  load_env
+  case "${1:-status}" in
+    on)
+      local host="${2:?укажите внешний адрес, к которому будут подключаться сотрудники: mfagatectl vpn on vpn.example.org}"
+      local port="${3:-${MFA_GATE_VPN_PORT:-1194}}" proto="${4:-${MFA_GATE_VPN_PROTO:-udp}}"
+      [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "нужно имя сервера или адрес IPv4 без http:// и порта, получено: $host"
+      [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( port >= 1 && port <= 65535 )) || die "порт от 1 до 65535, получено: $port"
+      [[ "$proto" == udp || "$proto" == tcp ]] || die "протокол udp или tcp, получено: $proto"
+      [[ -c /dev/net/tun ]] || modprobe tun 2>/dev/null || true
+      [[ -c /dev/net/tun ]] || die "нет устройства /dev/net/tun: в контейнере или на VPS включите TUN/TAP в настройках хостинга"
+      if [[ -z "${MFA_GATE_VPN_HOST:-}" || "$port/$proto" != "${MFA_GATE_VPN_PORT:-1194}/${MFA_GATE_VPN_PROTO:-udp}" ]]; then
+        port_free "${MFA_GATE_VPN_BIND:-0.0.0.0}" "$port" "$proto" || die "порт $port/$proto занят другой программой — укажите свободный: mfagatectl vpn on $host 1195"
+      fi
+      set_env MFA_GATE_VPN_HOST "$host"; set_env MFA_GATE_VPN_PORT "$port"; set_env MFA_GATE_VPN_PROTO "$proto"
+      load_env
+      dc up -d || die "контейнеры не запустились: mfagatectl logs vpn"
+      wait_healthy 120 || die "VPN-шлюз не запустился: mfagatectl logs vpn"
+      say "VPN-шлюз работает: $host:$port/$proto. Дальше: панель → «VPN-шлюз» → «Настроить» → сети компании"
+      say "если сервер за роутером — пробросьте на него порт $port/$proto" ;;
+    off)
+      [[ -n "${MFA_GATE_VPN_HOST:-}" ]] || { say "VPN-шлюз не включён"; return 0; }
+      dc rm -sf vpn >/dev/null
+      set_env MFA_GATE_VPN_HOST ""
+      load_env
+      dc up -d
+      say "VPN-шлюз выключен; настройки и ключи сохранены — выданные профили подойдут и после повторного включения" ;;
+    status)
+      if [[ -z "${MFA_GATE_VPN_HOST:-}" ]]; then say "VPN-шлюз не включён: sudo mfagatectl vpn on <внешний адрес>"; return 0; fi
+      say "$MFA_GATE_VPN_HOST:$MFA_GATE_VPN_PORT/$MFA_GATE_VPN_PROTO"; dc ps vpn --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}' ;;
+    *) die "использование: mfagatectl vpn on <адрес> [порт] [udp|tcp] | off | status" ;;
+  esac
 }
 
 cmd_check_update() {
@@ -266,7 +307,7 @@ cmd_diagnose() {   # сводка в терминал + архив для под
     [[ -n "$(find "$BACKUPS" -mindepth 2 -maxdepth 2 -name db.dump -mtime -7 2>/dev/null | head -n1)" ]] \
       || echo "WARN нет резервных копий за последние 7 дней: sudo mfagatectl auto-backup on"
   } 2>&1 | tee "$tmp/summary.txt"
-  for svc in api radius worker migrate postgres; do dc logs --no-color --tail 300 "$svc" > "$tmp/$svc.log" 2>&1 || true; done
+  for svc in "${SERVICES[@]}" migrate postgres; do dc logs --no-color --tail 300 "$svc" > "$tmp/$svc.log" 2>&1 || true; done
   sed -E 's/^([A-Z_]*(PASSWORD|SECRET|KEY)[A-Z_]*)=.*/\1=***/' "$ENV_FILE" > "$tmp/env.masked"
   # защита от утечки: значения секретов не должны встречаться ни в одном файле архива
   local secret
@@ -307,7 +348,8 @@ usage() {
 Использование: ./mfagatectl <команда>
   install                 первая установка или повторная (идемпотентно)
   start | stop            запуск / остановка всех сервисов
-  restart [сервис]        перезапуск (api, radius, worker, postgres)
+  vpn on <адрес> [порт] [udp|tcp] | off | status   встроенный VPN-шлюз
+  restart [сервис]        перезапуск (api, radius, worker, vpn, postgres)
   status                  состояние контейнеров и версия
   logs [сервис]           журналы (последние 200 строк, -f для слежения: logs api -f)
   update <версия>         копия → новая версия → миграции → проверка → откат при сбое
@@ -336,6 +378,7 @@ main() {
     logs) load_env; dc logs --tail 200 "$@" ;;
     update) cmd_update "$@" ;;
     rollback) cmd_rollback ;;
+    vpn) cmd_vpn "$@" ;;
     check-update) cmd_check_update ;;
     backup) cmd_backup "${1:-manual}" ;;
     auto-backup) cmd_auto_backup "$@" ;;

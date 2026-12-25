@@ -60,6 +60,12 @@ def cmd_radius(_args) -> None:
     asyncio.run(serve())
 
 
+def cmd_vpn(_args) -> None:
+    from .vpn.server import serve   # noqa: PLC0415
+    _logging()
+    asyncio.run(serve())
+
+
 def cmd_worker(_args) -> None:
     from .worker import run   # noqa: PLC0415
     _logging()
@@ -217,7 +223,7 @@ def cmd_gen_key(_args) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mfa_gate")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("api", cmd_api), ("radius", cmd_radius), ("worker", cmd_worker), ("migrate", cmd_migrate),
+    for name, fn in (("api", cmd_api), ("radius", cmd_radius), ("worker", cmd_worker), ("vpn", cmd_vpn), ("migrate", cmd_migrate),
                      ("diagnose", cmd_diagnose), ("gen-master-key", cmd_gen_key)):
         sub.add_parser(name).set_defaults(fn=fn)
     p = sub.add_parser("create-admin", help="создать/восстановить главного администратора (локального)")

@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import re
 import secrets
 import time
 import uuid
@@ -60,6 +62,22 @@ class Outcome:
     reason: str | None = None
     request_id: uuid.UUID | None = None
     message: str = ""
+
+
+PASSWORD_OTP_RE = re.compile(r"(.+),(\d{6})", re.DOTALL)
+
+
+def split_password(password: str) -> tuple[str, str | None]:
+    """Пароль и код, пришедшие одним полем: «пароль,123456» или SCRV1:<base64 пароль>:<base64 код> — так отвечают клиенты OpenVPN,
+    у которых в профиле включён static-challenge (отдельное поле для кода). Пустой код — подтверждение на телефоне."""
+    if password.startswith("SCRV1:") and password.count(":") == 2:
+        try:
+            secret, code = (base64.b64decode(part, validate=True).decode() for part in password.split(":")[1:])
+        except ValueError:   # не base64 или не UTF-8 — это обычный пароль
+            return password, None
+        return secret, code.strip() or None
+    combined = PASSWORD_OTP_RE.fullmatch(password)
+    return (combined.group(1), combined.group(2)) if combined else (password, None)
 
 
 def _now() -> datetime:
@@ -473,3 +491,17 @@ async def wait_decision(sessionmaker, request_id: uuid.UUID, deadline: float) ->
         if left <= 0:
             return req
         await events.hub.wait(f"req:{request_id}", min(left, 2.0))
+
+
+async def wait_push(sessionmaker, request_id: uuid.UUID) -> AuthRequest | None:
+    """Ждём ответа на push до срока запроса; без ответа запрос закрывается."""
+    async with sessionmaker() as session:
+        req = await session.get(AuthRequest, request_id)
+        left = (req.expires_at - _now()).total_seconds() if req and req.expires_at else 0
+    req = await wait_decision(sessionmaker, request_id, time.monotonic() + max(left, 0))
+    if req is not None and req.status == "pending":
+        async with sessionmaker() as session:
+            await expire(session, request_id)
+            await session.commit()
+            req = await session.get(AuthRequest, request_id)
+    return req
