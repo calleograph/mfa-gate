@@ -106,12 +106,25 @@ def confirm_pin() -> None:
     adb("shell", "input keyevent 66")
 
 
+def unlock() -> None:
+    """Медленный эмулятор успевает заблокироваться сразу после установки PIN."""
+    for _ in range(10):
+        if "isKeyguardShowing=false" in adb("shell", "dumpsys window"):
+            return
+        adb("shell", "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+        time.sleep(2)
+        adb("shell", f"input text {PIN}; input keyevent 66")
+        time.sleep(2)
+    raise AssertionError("телефон не разблокировался")
+
+
 PIN = "2580"
 ctx = t.Ctx()
 
 # --- телефон: привязка по ссылке, подтверждение, отказ
 adb("shell", f"locksettings set-pin {PIN}", check=False)   # ключ подписи создаётся только при блокировке экрана
 adb("shell", "svc power stayon true")
+unlock()
 adb("shell", f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
 person = ctx.user("ivanov", display_name="Иванов Пётр")
 link = urlparse(ctx.ok(ctx.api.post(f"/api/v1/users/{person['id']}/enrollment"))["uri"])
