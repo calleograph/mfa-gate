@@ -9,7 +9,7 @@ export const REQUEST_STATUS = {
   consumed: ['ok', 'Подтверждён'],
 };
 export const CHANNEL = { radius: 'RADIUS', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет' };
-export const METHOD = { push: 'Push', totp: 'TOTP-код', policy: 'Политика', emergency: 'Аварийный код', backup_code: 'Резервный код' };
+export const METHOD = { push: 'Push', totp: 'TOTP-код', choice: 'Выбирает сотрудник', policy: 'Политика', emergency: 'Аварийный код', backup_code: 'Резервный код' };
 // Совпадает с authflow.REASONS на сервере: нужен для фильтра (в ответе списка есть reason_text)
 export const REASONS = {
   local_password: 'Неверный пароль (локальная запись)',

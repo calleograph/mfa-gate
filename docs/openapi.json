@@ -2392,6 +2392,84 @@
     }
    }
   },
+  "/api/v1/vpn": {
+   "get": {
+    "tags": [
+     "vpn"
+    ],
+    "summary": "Get Vpn",
+    "description": "Настройки встроенного VPN-шлюза и подключённые сейчас сотрудники.",
+    "operationId": "get_vpn_api_v1_vpn_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "vpn"
+    ],
+    "summary": "Put Vpn",
+    "description": "Новые настройки применяются сразу: шлюз перезапускается, клиенты переподключаются сами.",
+    "operationId": "put_vpn_api_v1_vpn_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/VpnConfig"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vpn/profile": {
+   "get": {
+    "tags": [
+     "vpn"
+    ],
+    "summary": "Vpn Profile",
+    "description": "Профиль .ovpn, общий для всех сотрудников.",
+    "operationId": "vpn_profile_api_v1_vpn_profile_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/dashboard": {
    "get": {
     "tags": [
@@ -3136,6 +3214,25 @@
     "summary": "Backup Codes",
     "description": "Новый набор резервных кодов; прежние неиспользованные перестают действовать. Коды показываются один раз.",
     "operationId": "backup_codes_api_v1_portal_backup_codes_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/vpn/profile": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Vpn Profile",
+    "operationId": "vpn_profile_api_v1_portal_vpn_profile_get",
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -4224,6 +4321,46 @@
      "type"
     ],
     "title": "ValidationError"
+   },
+   "VpnConfig": {
+    "properties": {
+     "pool": {
+      "type": "string",
+      "title": "Pool",
+      "default": "10.91.0.0/22"
+     },
+     "networks": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 64,
+      "title": "Networks"
+     },
+     "dns": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 4,
+      "title": "Dns"
+     },
+     "domain": {
+      "type": "string",
+      "title": "Domain",
+      "default": ""
+     },
+     "session_hours": {
+      "type": "integer",
+      "maximum": 168.0,
+      "minimum": 1.0,
+      "title": "Session Hours",
+      "default": 12
+     }
+    },
+    "type": "object",
+    "title": "VpnConfig",
+    "description": "Меняется в панели. Значения попадают в конфигурацию OpenVPN и правила nftables, поэтому всё проверяется здесь."
    }
   }
  }

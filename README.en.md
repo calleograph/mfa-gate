@@ -36,6 +36,7 @@ It installs with one command on your server and works with your Active Directory
 | **Employee portal** | domain sign-in, enrollment wizard, backup codes, own phones and apps, sign-in history, sessions |
 | **Phone approval** | Android app; the decision is signed with a hardware-backed key after fingerprint or PIN, and the server accepts only signed answers from a linked phone |
 | **TOTP codes** | any authenticator app (RFC 6238), offline, single use |
+| **Your own VPN, no extra router** | a built-in VPN gateway and the MFA Gate VPN app for Windows, macOS, Linux and Android: work login and password, then phone approval or a code; access to permitted networks only |
 | **VPN over RADIUS** | MikroTik, Cisco ASA, FortiGate, pfSense, OpenVPN, Windows NPS, any RADIUS PAP gateway, including gateways that check the password themselves; gateway permissions by directory group; the code can be typed right after the password; BlastRADIUS protection; gateway retries never create a second push |
 | **Active Directory / LDAP** | multiple controllers, LDAPS and StartTLS, nested groups, step-by-step connection diagnostics |
 | **Access policies** | where the second factor is required, who may sign in with a password only, who is denied; allowed methods |
