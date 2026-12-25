@@ -169,6 +169,7 @@ remote-cert-tls server
 verify-x509-name {SERVER_CN} name
 auth-user-pass
 auth-retry interact
+setenv CLIENT_CERT 0
 tls-version-min 1.2
 data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
 verb 3

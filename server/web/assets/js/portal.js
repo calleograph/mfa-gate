@@ -371,8 +371,8 @@ function render(content) {
       cell(total, plural(total, ['способ входа', 'способа входа', 'способов входа']), total > 1 ? 'есть запасной способ' : total ? 'добавьте запасной способ' : 'вход в VPN невозможен', total < 2),
       cell(f.devices.length, plural(f.devices.length, ['телефон', 'телефона', 'телефонов']), f.devices.length ? 'подтверждение одним касанием' : 'push не подключён'),
       cell(codesLeft, 'резервных кодов', codesLeft ? 'на случай потери телефона' : 'не созданы', !codesLeft))),
-    h('div', { class: 'c-8 stack' }, factorsPanel, panel({ title: 'История входов', body: historyBody })),
-    h('div', { class: 'c-4 stack' }, vpnPanel, backupPanel, appPanel, panel({ title: 'Сеансы личного кабинета', body: sessionsBody }), help)));
+    h('div', { class: 'c-8 stack' }, factorsPanel, vpnPanel, panel({ title: 'История входов', body: historyBody })),
+    h('div', { class: 'c-4 stack' }, backupPanel, appPanel, panel({ title: 'Сеансы личного кабинета', body: sessionsBody }), help)));
   appInfo.then((d) => (d ? fill(appBody, appBlock(d)) : appPanel.remove()));
 
   get('/portal/history').then((r) => fill(historyBody, r.items.length ? table({

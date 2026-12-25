@@ -6,3 +6,6 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+# VPN: методы ядра ищутся по именам из C++.
+-keep class io.github.calleograph.mfagate.vpn.VpnEngine { *; }
+-keepclassmembers class * extends io.github.calleograph.mfagate.vpn.VpnEngine { public *; }

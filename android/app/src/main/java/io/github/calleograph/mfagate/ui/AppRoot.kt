@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
@@ -38,12 +37,15 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.flow.MutableStateFlow
 import io.github.calleograph.mfagate.App
+import io.github.calleograph.mfagate.R
+import androidx.compose.ui.res.painterResource
 
-private data class Tab(val route: String, val label: String, val icon: ImageVector)
+private data class Tab(val route: String, val label: String, val icon: ImageVector? = null, val drawable: Int = 0)
 
 private val tabs = listOf(
     Tab("requests", "Запросы", Icons.Filled.Notifications),
-    Tab("codes", "Коды", Icons.Filled.Lock),
+    Tab("codes", "Коды", drawable = R.drawable.ic_code),
+    Tab("vpn", "VPN", drawable = R.drawable.ic_vpn),
     Tab("servers", "Серверы", Icons.AutoMirrored.Filled.List),
     Tab("settings", "Настройки", Icons.Filled.Settings),
 )
@@ -113,7 +115,7 @@ private fun MainShell(app: App, nav: NavHostController, route: String?, locked: 
                                     restoreState = true
                                 }
                             },
-                            icon = { Icon(t.icon, contentDescription = null) },
+                            icon = { if (t.icon != null) Icon(t.icon, contentDescription = null) else Icon(painterResource(t.drawable), contentDescription = null) },
                             label = { Text(t.label) },
                         )
                     }
@@ -136,6 +138,7 @@ private fun MainShell(app: App, nav: NavHostController, route: String?, locked: 
             }
             composable("codes") { CodesScreen(viewModel { TotpViewModel(app) }, onAdd = { nav.navigate("codes/add") }) }
             composable("codes/add") { AddTotpScreen(viewModel { TotpViewModel(app) }, onDone = { nav.popBackStack() }) }
+            composable("vpn") { VpnScreen() }
             composable("servers") {
                 ServersScreen(
                     viewModel { AccountsViewModel(app) },

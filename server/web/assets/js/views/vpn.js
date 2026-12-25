@@ -39,15 +39,15 @@ export async function vpnPage(ctx) {
   }
   const c = d.config;
   const row = (k, v, mono) => h('div', null, h('dt', { text: k }), h('dd', { class: mono ? 'mono break' : '', text: v }));
-  main.replaceChildren(...[head,
+  main.replaceChildren(head, h('div', { class: 'stack' }, ...[
     d.running ? null : notice('error', 'Шлюз не отвечает. Проверьте на сервере: mfagatectl status и mfagatectl logs vpn'),
     c.networks.length ? null : notice('warning', 'Не заданы сети: сотрудники подключатся, но никуда не попадут. Нажмите «Настроить».'),
-    panel({ title: 'Шлюз', actions: statusBadge(d.running ? 'ok' : 'error', d.running ? 'Работает' : 'Не отвечает'), body: h('dl', { class: 'facts' },
+    panel({ title: 'Шлюз', actions: statusBadge(d.running ? 'ok' : 'error', d.running ? 'Работает' : 'Не отвечает'), body: h('div', { class: 'panel-body' }, h('dl', { class: 'facts' },
       row('Адрес для клиентов', `${d.host}:${d.port} (${d.proto.toUpperCase()})`, true),
       row('Доступные сети', c.networks.includes(ANY) ? 'весь трафик через VPN' : c.networks.join(', ') || 'не заданы', !c.networks.includes(ANY)),
       row('DNS', [c.dns.join(', '), c.domain].filter(Boolean).join(' · ') || 'не задан', true),
       row('Адреса подключённых', c.pool, true),
-      row('Сеанс без повторного входа', `${c.session_hours} ч`)) }),
+      row('Сеанс без повторного входа', `${c.session_hours} ч`))) }),
     panel({ title: 'Подключены сейчас', count: d.clients.length, body: d.clients.length ? table({
       caption: 'Подключённые к VPN сотрудники',
       columns: [
@@ -57,5 +57,5 @@ export async function vpnPage(ctx) {
       ],
       rows: d.clients,
     }) : h('div', { class: 'panel-body' }, empty({ iconName: 'users', title: 'Сейчас никто не подключён', text: 'Чтобы разорвать соединение сотрудника, отключите его в разделе «Пользователи»: VPN закроется в течение 15 секунд.', compact: true })) }),
-  ].filter(Boolean));
+  ].filter(Boolean)));
 }
