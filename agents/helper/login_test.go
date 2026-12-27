@@ -29,10 +29,14 @@ func fakeGate(t *testing.T) (*httptest.Server, *[]map[string]any) {
 			reply(w, `{"id":"1","status":"rejected","reason":"unknown_user","message":"Неверный логин или пароль"}`)
 			return
 		}
+		if m["login"] == "petrov" && m["number"] == true {
+			reply(w, `{"id":"1","status":"pending","number":47}`)
+			return
+		}
 		reply(w, `{"id":"1","status":"choice","methods":["push","totp"]}`)
 	})
 	mux.HandleFunc("POST /api/v1/access-requests/1/otp", func(w http.ResponseWriter, r *http.Request) {
-		m := map[string]string{}
+		m := map[string]any{}
 		json.NewDecoder(r.Body).Decode(&m)
 		switch m["code"] {
 		case "123456":
@@ -77,6 +81,12 @@ func TestLogin(t *testing.T) {
 	for name, typed := range map[string]string{"три ошибки": "000000\n000000\n000000\n123456\n", "мусор": "а\nб\nв\n123456\n", "обрыв": ""} {
 		if _, err := try(t, cfg, "ivanov", typed); err == nil {
 			t.Fatal(name)
+		}
+	}
+	for linux, verb := range map[bool]string{true: "ASK \t", false: "INFO "} {
+		askAfterNumber = linux
+		if out, err := try(t, cfg, "petrov", "\n"); err != nil || !strings.HasPrefix(out, verb+"Введите число 47 ") {
+			t.Fatal("число с экрана входа", out, err)
 		}
 	}
 	if _, err := try(t, cfg, "stranger", ""); err == nil || err.Error() != "Неверный логин или пароль" {
@@ -148,6 +158,18 @@ func TestSpareAddress(t *testing.T) {
 	cfg.Key = "tf_1:wrong"
 	if _, err := try(t, cfg, "ivanov", ""); err == nil || strings.Contains(err.Error(), errUnavailable.Error()) {
 		t.Fatal("отказ по ключу — не повод считать сервер недоступным:", err)
+	}
+}
+
+// экран, где вопрос задать нельзя, не просит сверку числа: ввести «Enter» после числа там негде
+func TestAutoWithoutNumber(t *testing.T) {
+	s, seen := fakeGate(t)
+	c, err := newClient(&Config{URL: s.URL, Key: "tf_1:s:x", Password: "local", Unavailable: "deny"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := login(c, &caller{out: io.Discard, auto: true}, "petrov", "", ""); err != nil || (*seen)[0]["number"] != false {
+		t.Fatal(err, *seen)
 	}
 }
 

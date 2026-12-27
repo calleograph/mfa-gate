@@ -12,6 +12,8 @@ import { serversPage } from './views/servers.js';
 import { messengersPage } from './views/messengers.js';
 import { notificationsPage } from './views/notifications.js';
 import { publicationPage } from './views/publication.js';
+import { rolesPage } from './views/roles.js';
+import { brandingPage } from './views/branding.js';
 import { policiesPage, historyPage, problemsPage, auditPage, diagnosticsPage } from './views/control.js';
 
 const app = document.getElementById('app');
@@ -25,13 +27,14 @@ const NAV = [
     { path: '/users', label: 'Пользователи', perm: 'users:read' },
     { path: '/groups', label: 'Группы', perm: 'groups:read' },
     { path: '/devices', label: 'Телефоны', perm: 'devices:read' },
+    { path: '/roles', label: 'Роли администраторов', perm: 'admins:read' },
   ] },
   { label: 'Что защищаем', icon: 'shield-check', tabs: [
     { path: '/resources', label: 'Все ресурсы', perm: 'resources:read' },
-    { path: '/gateway', label: 'Веб-шлюз', perm: 'resources:read' },
-    { path: '/vpn', label: 'Встроенный VPN', perm: 'resources:read' },
+    { path: '/gateway', label: 'Веб-шлюз', perm: 'resources:read', whole: true },
+    { path: '/vpn', label: 'Встроенный VPN', perm: 'resources:read', whole: true },
     { path: '/radius', label: 'VPN-шлюзы', perm: 'radius:read' },
-    { path: '/servers', label: 'Серверы', perm: 'resources:read' },
+    { path: '/servers', label: 'Серверы', perm: 'resources:read', whole: true },
     { path: '/api-clients', label: 'Ключи API', perm: 'apiclients:read' },
   ] },
   { label: 'Правила входа', icon: 'list-checks', tabs: [{ path: '/policies', perm: 'policies:read' }] },
@@ -42,13 +45,15 @@ const NAV = [
   ] },
   { label: 'Настройки', icon: 'waypoints', tabs: [
     { path: '/ldap', label: 'Домен (AD)', perm: 'ldap:read' },
-    { path: '/messengers', label: 'Telegram и MAX', perm: 'resources:read' },
+    { path: '/messengers', label: 'Telegram и MAX', perm: 'resources:read', whole: true },
     { path: '/notifications', label: 'Уведомления', perm: 'system:read' },
+    { path: '/branding', label: 'Вид страниц входа', perm: 'system:read' },
     { path: '/publication', label: 'Адреса', perm: 'system:read' },
     { path: '/diagnostics', label: 'Проверка системы', perm: 'system:read' },
   ] },
 ];
-const allowedTabs = (s) => s.tabs.filter((x) => can(x.perm));
+// whole — раздел про всю организацию: роли, ограниченной группами, сервер его не отдаёт
+const allowedTabs = (s) => s.tabs.filter((x) => can(x.perm) && !(x.whole && state.me.group_scope));
 const firstAllowed = () => NAV.map((s) => ({ label: s.label, path: allowedTabs(s)[0]?.path })).find((s) => s.path);
 
 const ROUTES = [
@@ -57,6 +62,8 @@ const ROUTES = [
   ['/users/:id', userCard, 'users:read'],
   ['/groups', groupsPage, 'groups:read'],
   ['/devices', devicesPage, 'devices:read'],
+  ['/roles', rolesPage, 'admins:read'],
+  ['/branding', brandingPage, 'system:read'],
   ['/resources', resourcesPage, 'resources:read'],
   ['/gateway', gatewayPage, 'resources:read'],
   ['/vpn', vpnPage, 'resources:read'],

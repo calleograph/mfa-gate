@@ -221,8 +221,20 @@ def test_reset_with_phone_and_protected_group(ad):
     assert ad.ok(reset("wait", ticket=denied["request_id"])) == ad.ok(reset("wait", ticket=ghost["request_id"])) == {"status": "expired"}
     assert reset("wait", ticket="x").status_code == 400
 
-    asked = ad.ok(reset("push", login="carol"))
-    ad.decide(phone, ad.pending(phone)[0], "approve")
+    # сброс заказывают без пароля: при включённой сверке случайного «Подтвердить» мало, нужно число из браузера, начавшего сброс
+    number = {"X-MFA-Gate-Number": "1"}
+    ad.ok(ad.dev.get("/api/device/v1/ping", headers=phone.auth | number))
+    ad.ok(ad.api.put("/api/v1/organization", json={"number_match": True}))
+    try:
+        asked, ghost = ad.ok(reset("push", login="carol")), ad.ok(reset("push", login=f"ghost-{RUN}"))
+        assert asked.keys() == ghost.keys() and all(10 <= x["number"] <= 99 for x in (asked, ghost)), "по числу не узнать, есть ли логин"
+        (item,) = ad.pending(phone)
+        assert item["number_required"] and ad.decide(phone, item, "approve").json()["code"] == "number_required"
+        assert ad.ok(reset("wait", ticket=asked["request_id"])) == {"status": "pending"}
+        ad.ok(ad.dev.post(f"/api/device/v1/requests/{item['id']}/decision", headers=phone.auth,
+                          json={"decision": "approve", "signature": phone.sign(item, "approve"), "number": asked["number"]}))
+    finally:
+        ad.ok(ad.api.put("/api/v1/organization", json={"number_match": False}))
     p = Portal()
     st = ad.ok(p.post("/password/reset/wait", {"ticket": asked["request_id"], "wait": 5}))
     assert st["status"] == "approved" and st["me"]["mode"] == "reset"

@@ -69,7 +69,7 @@ step "сквозные тесты (RADIUS → push → подтверждени�
 if MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" \
    MFA_GATE_TEST_ADMIN="e2e-root:$ADMIN_PW" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 \
    MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid MFA_GATE_TEST_BOTS="$BOTS" MFA_GATE_TEST_PROJECT="$NAME" \
-   "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_stack.py" "$ROOT/server/tests/test_policies.py" > "$WORK/pytest.txt" 2>&1; then
+   "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_stack.py" "$ROOT/server/tests/test_policies.py" "$ROOT/server/tests/test_people.py" > "$WORK/pytest.txt" 2>&1; then
   tail -n 3 "$WORK/pytest.txt"
 else
   sed -n '/= FAILURES =/,$p' "$WORK/pytest.txt" | tail -n 80   # в журнал CI — имя теста и место отказа

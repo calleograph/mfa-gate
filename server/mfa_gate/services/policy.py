@@ -52,6 +52,17 @@ def parse_ip(text: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address 
     return getattr(ip, "ipv4_mapped", None) or ip
 
 
+def in_networks(ip: str, networks: str) -> bool:
+    nets = [n.strip() for n in networks.split(",") if n.strip()]
+    if not nets:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+        return any(addr in ipaddress.ip_network(n, strict=False) for n in nets)
+    except ValueError:
+        return False
+
+
 def in_hours(policy: Policy, at: datetime) -> bool:
     """at — местное время организации. Начало входит, конец — нет; после полуночи ночной интервал относится к дню, в который начался."""
     day = at

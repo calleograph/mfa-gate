@@ -10,13 +10,15 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import select, text, update
+from sqlalchemy import ColumnElement, case, cast, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import WEB_CONTROL_PORT, WEB_PORT, settings
 from ..db import get_session
-from ..models import AdminSession, ApiClient, Device, User
+from ..models import AdminRole, AdminSession, ApiClient, Device, Group, User, UserGroup
 from ..security.crypto import same_hash, sha256_hex
+from ..services.policy import in_networks
 
 SESSION_COOKIE = "mfa_gate_session"
 PORTAL_COOKIE = "mfa_gate_portal"
@@ -32,6 +34,39 @@ ROLES: dict[str, set[str]] = {
     "auditor": {f"{a}:read" for a in AREAS},
 }
 ROLE_LABELS = {"superadmin": "Главный администратор", "admin": "Администратор", "operator": "Оператор", "auditor": "Аудитор"}
+
+
+# Права, которые действуют и в роли, ограниченной группами: за каждым — маршруты с need(…, scoped=True), которые сами отбирают сотрудников
+SCOPED = {"users:read", "users:write", "devices:read", "devices:write", "requests:read", "requests:write", "audit:read", "groups:read",
+          "resources:read", "policies:read"}
+
+
+async def custom_role(session: AsyncSession, code: str | None) -> AdminRole | None:
+    """Своя роль записана у сотрудника как id без дефисов; удалённая роль не даёт никаких прав."""
+    return None if not code or code in ROLES else await session.get(AdminRole, uuid.UUID(hex=code), populate_existing=True)
+
+
+async def role_labels(session: AsyncSession) -> dict[str, str]:
+    return ROLE_LABELS | {r.id.hex: r.name for r in (await session.scalars(select(AdminRole))).all()}
+
+
+async def role_of(session: AsyncSession, user: User) -> tuple[str | None, set[str], tuple[uuid.UUID, ...] | None]:
+    """Название роли, права и группы, которыми она ограничена (None — все сотрудники)."""
+    role = await custom_role(session, user.admin_role)
+    if role is None:
+        return ROLE_LABELS.get(user.admin_role or ""), ROLES.get(user.admin_role or "", set()), None
+    return role.name, set(role.permissions), tuple(uuid.UUID(g) for g in role.group_ids) or None
+
+
+def in_scope(groups: tuple[uuid.UUID, ...]) -> ColumnElement[bool]:
+    """Сотрудники этих групп: добавленные в MFA Gate и пришедшие из сопоставленной группы каталога (как policy.effective_groups)."""
+    def norm(name):   # policy.norm_name на SQL
+        return func.lower(func.regexp_replace(func.btrim(name), r"\s*,\s*", ",", "g"))
+    empty = cast([], JSONB)
+    names = func.jsonb_array_elements_text(case((func.jsonb_typeof(User.directory_groups) == "array", User.directory_groups), else_=empty)).column_valued("dn")
+    mapped = select(norm(Group.directory_group)).where(Group.id.in_(groups), func.btrim(Group.directory_group) != "")
+    return or_(User.id.in_(select(UserGroup.user_id).where(UserGroup.group_id.in_(groups))),
+               select(1).where(norm(names).in_(mapped)).correlate(User).exists())
 
 
 def allowed(perms: set[str], need: str) -> bool:
@@ -97,17 +132,6 @@ def network_ip(request: Request) -> str:
             untrusted_proxies.add(request.client.host)
         return ""
     return client_ip(request)
-
-
-def in_networks(ip: str, networks: str) -> bool:
-    nets = [n.strip() for n in networks.split(",") if n.strip()]
-    if not nets:
-        return True
-    try:
-        addr = ipaddress.ip_address(ip)
-        return any(addr in ipaddress.ip_network(n, strict=False) for n in nets)
-    except ValueError:
-        return False
 
 
 def is_https(request: Request) -> bool:
@@ -176,6 +200,13 @@ class Principal:
     user: User | None = None
     api_client: ApiClient | None = None
     ip: str = ""
+    groups: tuple[uuid.UUID, ...] | None = None   # роль ограничена сотрудниками этих групп
+
+    def only(self, user_id=None) -> list[ColumnElement[bool]]:
+        """Условия запроса «только свои сотрудники»: по User или по столбцу с id сотрудника."""
+        if self.groups is None:
+            return []
+        return [in_scope(self.groups) if user_id is None else user_id.in_(select(User.id).where(in_scope(self.groups)))]
 
 
 async def _session_of(request: Request, session: AsyncSession, *kinds: str) -> tuple[AdminSession, User] | None:
@@ -232,15 +263,26 @@ async def principal(request: Request, session: AsyncSession = Depends(get_sessio
     if row.expires_at - now < timedelta(minutes=settings().admin_session_minutes - 1):   # скользящий срок, без записи на каждый запрос
         row.expires_at = now + timedelta(minutes=settings().admin_session_minutes)
         await session.commit()
-    return Principal("admin", user.login, ROLES.get(user.admin_role or "", set()), user=user, ip=ip)
+    _, perms, groups = await role_of(session, user)
+    return Principal("admin", user.login, perms, user=user, ip=ip, groups=groups)
 
 
-def need(permission: str):
+def need(permission: str, scoped: bool = False):
+    """scoped — маршрут сам ограничивает выборку группами роли (Principal.only). Остальные для такой роли закрыты: забытая проверка
+    означает отказ, а не доступ к чужим сотрудникам."""
     async def check(p: Principal = Depends(principal)) -> Principal:
         if not allowed(p.perms, permission):
             raise HTTPException(403, {"code": "forbidden", "message": f"Нет права {permission}"})
+        if p.groups is not None and not scoped:
+            raise HTTPException(403, {"code": "group_scope", "message": "Ваша роль ограничена группами сотрудников, этот раздел ей недоступен"})
         return p
+    check.permission, check.scoped = permission, scoped
     return check
+
+
+def asks_number(request: Request) -> bool:
+    """Приложение само сообщает в каждом запросе, что умеет спросить число с экрана входа (docs/protocol/device-api.md)."""
+    return request.headers.get("x-mfa-gate-number") == "1"
 
 
 async def device_auth(request: Request, session: AsyncSession = Depends(get_session)) -> Device:
@@ -262,6 +304,8 @@ async def device_auth(request: Request, session: AsyncSession = Depends(get_sess
     now = datetime.now(UTC)
     if device.last_seen_at is None or now - device.last_seen_at > timedelta(minutes=1):
         device.last_seen_at = now
+    if device.number_match != asks_number(request):   # приложение обновили — узнаём об этом без новой привязки
+        device.number_match = not device.number_match
     # завершаем транзакцию: long-poll держит запрос до 30 с и не должен держать соединение из пула
     await session.commit()
     return device

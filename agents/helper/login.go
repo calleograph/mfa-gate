@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -23,6 +24,7 @@ type answer struct {
 	Reason  string   `json:"reason"`
 	Message string   `json:"message"`
 	Methods []string `json:"methods"`
+	Number  int      `json:"number"` // это число сотрудник вводит в телефоне; 0 — сверки нет
 }
 
 var errNotFound = errors.New("запрос не найден")
@@ -166,11 +168,31 @@ func waiting(method string) string {
 	return "Запрос отправлен. Подтвердите вход " + where + "…"
 }
 
+// sshd придерживает сообщения до следующего вопроса, поэтому по SSH число видно только вместе с вопросом. Окно Windows показывает его сразу.
+var askAfterNumber = runtime.GOOS == "linux"
+
+func (t *caller) sent(a *answer, method string) error {
+	if a.Number == 0 {
+		t.say("INFO", waiting(method))
+		return nil
+	}
+	text := fmt.Sprintf("Введите число %d в приложении MFA Gate и подтвердите вход.", a.Number)
+	if !askAfterNumber {
+		t.say("INFO", text)
+		return nil
+	}
+	if _, err := t.ask(nil, text+" Затем нажмите Enter: "); err != nil {
+		return errors.New("Вход прерван")
+	}
+	return nil
+}
+
 const attempts = 3 // сколько раз можно ошибиться в коде, не вводя пароль заново
 
 func login(c *client, t *caller, user, source, password string) error {
 	host, _ := os.Hostname()
-	body := map[string]any{"login": user, "client_name": host, "choose": true}
+	// на экранах, где вопрос задать нельзя (xrdp, sddm), число показать негде: запрос уходит без сверки
+	body := map[string]any{"login": user, "client_name": host, "choose": true, "number": !t.auto}
 	if a, err := netip.ParseAddr(strings.TrimPrefix(source, "?")); err == nil { // sshd с UseDNS и login называют имя узла, а не адрес
 		body["source_ip"] = a.Unmap().WithZone("").String()
 	}
@@ -183,7 +205,7 @@ func login(c *client, t *caller, user, source, password string) error {
 	for try := 1; ; try++ {
 		a, err := c.call("POST", "access-requests", body)
 		if err == nil && a.Status == "pending" {
-			t.say("INFO", waiting(""))
+			err = t.sent(a, "")
 		}
 		for err == nil && a.Status != "accepted" && a.Status != "rejected" {
 			switch a.Status {
@@ -207,9 +229,9 @@ func login(c *client, t *caller, user, source, password string) error {
 					}
 					continue
 				}
-				a, err = c.call("POST", "access-requests/"+a.ID+"/otp", map[string]string{"code": value})
+				a, err = c.call("POST", "access-requests/"+a.ID+"/otp", map[string]any{"code": value, "number": !t.auto})
 				if err == nil && a.Status == "pending" {
-					t.say("INFO", waiting(value))
+					err = t.sent(a, value)
 				}
 			case "pending":
 				a, err = c.call("GET", "access-requests/"+a.ID+"?wait=25", nil)

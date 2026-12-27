@@ -29,13 +29,31 @@ async function timezoneDialog(ctx) {
   });
 }
 
+async function numberDialog(ctx) {
+  let o;
+  try { o = await get('/organization'); } catch (err) { toastError(err); return; }
+  formDialog({
+    title: 'Сверка числа', subtitle: 'Экран входа показывает двузначное число, а телефон просит его ввести. Чужой запрос так случайно не подтвердить.',
+    fields: [
+      { name: 'number_match', type: 'switch', label: 'Спрашивать число на телефоне', hint: 'Действует сразу для всех входов через приложение MFA Gate. Три неверных числа — запрос закрывается.' },
+      { type: 'node', node: h('div', { class: 'stack-s' },
+        o.old_phones ? notice('warning', `Телефонов со старым приложением: ${num(o.old_phones)}. Если у сотрудника все телефоны такие, он подтверждает вход по-старому, без числа. Обновите приложение — сверка включится сама. Такие телефоны отмечены в разделе «Сотрудники → Телефоны».`)
+          : notice('ok', 'Все привязанные телефоны умеют спрашивать число.'),
+        h('p', { class: 'hint', text: 'Число показывают: личный кабинет, панель, сайты, рабочие столы в браузере, вход на серверы Linux и Windows (mfa-gate-login), приложения через API и VPN-шлюзы с включённым «Спрашивать способ подтверждения».' }),
+        h('p', { class: 'hint', text: 'Без числа, как раньше: остальные VPN-шлюзы, встроенный VPN, Telegram и MAX. Там экран не умеет его показать.' })) },
+    ],
+    values: { number_match: o.number_match },
+    async onSubmit(v) { await put('/organization', v); toast(v.number_match ? 'Сверка числа включена' : 'Сверка числа выключена'); ctx.reload(); },
+  });
+}
+
 export function policiesPage(ctx) {
   return crudPage(ctx, {
     area: 'policies', endpoint: '/policies', title: 'Правила входа',
     desc: 'Кому, куда и как можно входить. Правила проверяются по порядку номеров, действует первое подходящее. Если ни одно не подошло, нужно подтверждение входа.',
     createLabel: 'Добавить правило', createTitle: 'Новое правило', createdText: 'Правило добавлено', formSize: 'lg',
     name: (p) => p.name,
-    headActions: (c) => (c.can('policies:write') ? [button('Часовой пояс', { iconName: 'clock', onClick: () => timezoneDialog(c) })] : []),
+    headActions: (c) => (c.can('policies:write') ? [button('Сверка числа', { iconName: 'smartphone', onClick: () => numberDialog(c) }), button('Часовой пояс', { iconName: 'clock', onClick: () => timezoneDialog(c) })] : []),
     extras: async (c) => {
       const [res, org] = await Promise.all([c.can('resources:read') ? get('/resources') : { items: [] }, get('/organization')]);
       return { resources: res.items, zone: org.timezone };

@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text)
+from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, UniqueConstraint, func, text)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -37,7 +37,7 @@ class User(Base):
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)   # временный пароль первого администратора
     # первый подтверждённый второй фактор; после него самостоятельная регистрация по одному паролю закрыта (только разрешение администратора)
     mfa_enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    admin_role: Mapped[str | None] = mapped_column(String(32))                # superadmin | admin | operator | auditor
+    admin_role: Mapped[str | None] = mapped_column(String(32))                # superadmin | admin | operator | auditor | AdminRole.id.hex
     directory_groups: Mapped[list] = mapped_column(JSONB, default=list)       # снимок групп каталога с последнего входа
     failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -63,6 +63,17 @@ class Group(Base):
     users: Mapped[list[User]] = relationship(secondary="user_groups", back_populates="groups", lazy="raise")
 
 
+class AdminRole(Base):
+    """Своя роль администратора: права из deps.AREAS. group_ids — только сотрудники этих групп; пусто — все.
+    Удалённая группа остаётся в списке: ограничение не должно пропасть вместе с ней."""
+    __tablename__ = "admin_roles"
+    id: Mapped[uuid.UUID] = _id()
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    permissions: Mapped[list] = mapped_column(JSONB, default=list)
+    group_ids: Mapped[list] = mapped_column(JSONB, default=list)
+    created_at: Mapped[datetime] = _created()
+
+
 class UserGroup(Base):
     __tablename__ = "user_groups"
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
@@ -81,6 +92,7 @@ class Device(Base):
     public_key: Mapped[str] = mapped_column(Text)                              # SPKI DER, base64url
     push_provider: Mapped[str] = mapped_column(String(16), default="none")     # fcm | hms | unifiedpush | none
     push_token_enc: Mapped[str | None] = mapped_column(Text)
+    number_match: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))   # приложение умеет спросить число с экрана входа
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
 
@@ -184,6 +196,8 @@ class RadiusClient(Base):
     first_factor: Mapped[str] = mapped_column(String(16), default="mfa_gate")
     # предлагать выбор способа через Access-Challenge; шлюз должен уметь показать запрос
     ask_method: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # нет ни одного способа подтверждения — вместо отказа показать через Access-Challenge адрес кабинета
+    offer_setup: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
@@ -277,9 +291,11 @@ class AuthRequest(Base):
     source_ip: Mapped[str | None] = mapped_column(String(64))                  # адрес пользователя (Calling-Station-Id)
     nas_ip: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(24), index=True)                # pending | approved | denied | expired | rejected | allowed
-    method: Mapped[str | None] = mapped_column(String(16))                     # push | totp | telegram | max | choice | policy
+    method: Mapped[str | None] = mapped_column(String(16))                     # push | totp | telegram | max | choice | setup | policy
     reason: Mapped[str | None] = mapped_column(String(64))
     challenge: Mapped[str | None] = mapped_column(String(64))
+    number: Mapped[int | None] = mapped_column(SmallInteger)                   # число с экрана входа: телефон присылает его вместе с «Подтвердить»
+    number_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))
     session_ref: Mapped[str | None] = mapped_column(String(64))                # вход в панель: id сессии, которой выдан этот push
     device_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"))
     message_ref: Mapped[str | None] = mapped_column(String(128))               # сообщение в мессенджере; пусто — кнопки уже убраны
@@ -378,5 +394,5 @@ class Heartbeat(Base):
     info: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
-__all__ = ["Base", "User", "Group", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "ApiClient",
+__all__ = ["Base", "User", "Group", "AdminRole", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "ApiClient",
            "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat"]

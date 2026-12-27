@@ -155,6 +155,7 @@ html { scrollbar-color: var(--line-strong) transparent; }
 .mark svg { width: 62.5%; height: 62.5%; fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
 .mark .m-k { fill: currentColor; stroke: none; }
 .brand { display: flex; align-items: center; gap: var(--s3); min-height: 44px; border-radius: var(--r2); font: 800 var(--f18)/1.25 var(--display); letter-spacing: -.02em; color: var(--text); text-decoration: none; }
+.brand:has(.brand-logo) { flex-wrap: wrap; }   /* широкий логотип: название под ним, а не по букве в строке */
 
 /* ---------------------------------------------------------------- оболочка: стеклянная боковая панель + рабочая область */
 .shell { min-height: 100vh; }
@@ -880,3 +881,14 @@ h1 + .auth-panel { margin-top: var(--s4); }
   .desk-tools .btn { flex: none; }
   .desk-tools .btn:last-child { order: -1; }   /* «Завершить» видно без прокрутки */
 }
+
+/* вид организации: логотип лежит на белой подложке, тёмный знак виден и в тёмной теме */
+.brand-logo { flex: none; width: auto; height: 40px; max-width: 144px; padding: var(--s1); border-radius: var(--r1); background: #fff; object-fit: contain; }
+.auth-card > .brand { min-height: 48px; overflow-wrap: anywhere; }
+.auth-card > .brand .brand-logo { height: 48px; max-width: 200px; }
+.contact { margin-top: var(--s5); padding-top: var(--s4); border-top: 1px solid var(--line); font-size: var(--f14); color: var(--muted); text-align: center; overflow-wrap: anywhere; }
+.contact-ways { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 var(--s4); }
+.contact-ways a { display: inline-flex; align-items: center; min-height: 44px; }
+.logo-now { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); min-height: 48px; }
+.pw-number { font: 700 48px/1 var(--display); letter-spacing: .08em; padding-left: .08em; color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+input[type="color"].input { padding: var(--s1); cursor: pointer; }

@@ -445,6 +445,9 @@ def test_portal_app_links_match_server_version():
         async def scalar(self, _stmt):
             return None
 
+        async def get(self, *_a, **_kw):
+            return None
+
     d = portal._app_links("9.8.7")
     assert [i["flavor"] for i in d["android"]] == ["gms", "foss"]
     assert d["android"][0]["url"].endswith("/download/v9.8.7/mfa-gate-authenticator-9.8.7-gms.apk") and "<svg" in d["android"][1]["qr_svg"]

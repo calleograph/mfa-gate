@@ -5,7 +5,7 @@ import {
   toast, toastError, formDialog, confirmDialog, secretDialog, notice, modal, form, num, plural, clear, fill } from '../ui.js';
 import { crudPage } from './crud.js';
 import { openCatalog, siteParams, ssoFields, ssoBody, ssoReady } from './catalog.js';
-import { RESOURCE_KIND, RESOURCE_PROTOCOL, ENCRYPTION } from '../labels.js';
+import { AREA, RESOURCE_KIND, RESOURCE_PROTOCOL, ENCRYPTION } from '../labels.js';
 
 const enabledBadge = (on) => (on ? statusBadge('ok', 'Включён') : statusBadge('neutral', 'Выключен'));
 const switchBadge = (on) => (on ? chip('Включён') : statusBadge('neutral', 'Выключен'));
@@ -81,11 +81,13 @@ export const radiusFields = ({ resources }, row) => [
     hint: row ? 'Оставьте пустым, чтобы не менять. Или используйте «Сменить секрет» в меню — MFA Gate сгенерирует новый.' : 'Оставьте пустым — MFA Gate сгенерирует надёжный секрет и покажет его один раз. Свой — от 16 символов.' },
   { name: 'resource_id', type: 'select', label: 'Ресурс', half: true, options: resourceOptions(resources, 'Создать автоматически'), hint: 'Для правил входа. Не выбран — ресурс с названием шлюза создастся сам.' },
   { name: 'ask_method', type: 'switch', label: 'Спрашивать способ подтверждения', default: false,
-    hint: 'Если у сотрудника есть и телефон, и код, шлюз спросит, чем подтвердить вход. Включайте, только если шлюз умеет показывать дополнительный запрос (Access-Challenge): иначе такие сотрудники не войдут.' },
+    hint: 'Если у сотрудника есть и телефон, и код, шлюз спросит, чем подтвердить вход. Он же покажет число, если включена сверка числа. Включайте, только если шлюз умеет показывать дополнительный запрос (Access-Challenge): иначе такие сотрудники не войдут.' },
+  { name: 'offer_setup', type: 'switch', label: 'Подсказывать, где подключить телефон', default: false,
+    hint: 'У сотрудника ещё нет ни одного способа подтверждения — вместо отказа окно VPN покажет адрес личного кабинета. Он подключит телефон, нажмёт ОК и войдёт. Действуют обычные ограничения первой настройки (сеть и группы). Шлюз должен уметь показывать дополнительный запрос.' },
   { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе.' },
   { name: 'enabled', type: 'switch', label: 'Шлюз включён', default: true },
 ];
-export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), secret: v.secret || null, enabled: v.enabled });
+export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), offer_setup: Boolean(v.offer_setup), secret: v.secret || null, enabled: v.enabled });
 
 export function radiusPage(ctx) {
   const showSecret = (c, secret) => secretDialog({
@@ -101,7 +103,7 @@ export function radiusPage(ctx) {
     extras: async (c) => ({ resources: await loadResources(c) }),
     empty: { iconName: 'router', title: 'Шлюзов пока нет', text: 'Добавьте VPN-шлюз: укажите его название и адрес. Общий секрет MFA Gate придумает сам и покажет после создания.' },
     columns: ({ resources }) => [
-      { label: 'Шлюз', primary: true, render: (c) => cellMain(c.name, [c.first_factor === 'gateway' ? 'пароль проверяет шлюз' : null, c.ask_method ? 'спрашивает способ' : null, c.nas_identifier ? `NAS-Identifier: ${c.nas_identifier}` : null].filter(Boolean).join(' · ') || null) },
+      { label: 'Шлюз', primary: true, render: (c) => cellMain(c.name, [c.first_factor === 'gateway' ? 'пароль проверяет шлюз' : null, c.ask_method ? 'спрашивает способ' : null, c.offer_setup ? 'подсказывает настройку' : null, c.nas_identifier ? `NAS-Identifier: ${c.nas_identifier}` : null].filter(Boolean).join(' · ') || null) },
       { label: 'Адрес', render: (c) => h('span', { class: 'td-mono', text: c.address }) },
       { label: 'Ресурс', render: (c) => resources.find((r) => r.id === c.resource_id)?.name || h('span', { class: 'faint', text: 'нет доступа' }) },
       { label: 'Статус', render: (c) => switchBadge(c.enabled) },
@@ -115,7 +117,7 @@ export function radiusPage(ctx) {
       const res = await confirmDialog({
         title: `Сменить секрет «${c.name}»?`, confirmLabel: 'Сменить секрет', danger: true,
         text: 'Старый секрет перестанет действовать сразу. Пока вы не укажете новый на шлюзе, MFA Gate будет молча отбрасывать его запросы: шлюз увидит таймаут, в истории входов записей не будет.',
-        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, ask_method: c.ask_method, enabled: c.enabled, secret }),
+        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, ask_method: c.ask_method, offer_setup: c.offer_setup, enabled: c.enabled, secret }),
       });
       if (res) { showSecret(c, secret); reload(); }
     } }] : []),
@@ -124,7 +126,6 @@ export function radiusPage(ctx) {
 }
 
 // ------------------------------------------------------------------ API-клиенты
-const AREA = { auth: 'Запросы доступа', users: 'Пользователи', groups: 'Группы', devices: 'Телефоны', resources: 'Ресурсы', policies: 'Правила входа', radius: 'VPN-шлюзы', ldap: 'Каталоги', apiclients: 'Ключи API', requests: 'История входов', audit: 'Действия администраторов', system: 'Состояние системы' };
 const scopeLabel = (s) => { const [a, m] = s.split(':'); return `${AREA[a] || a}: ${m === 'write' ? 'изменение' : 'чтение'}`; };
 
 export function apiClientsPage(ctx) {

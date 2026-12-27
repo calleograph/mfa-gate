@@ -1,5 +1,5 @@
 // Компоненты интерфейса без фреймворка. Текст пользователя всегда идёт через textContent, innerHTML не используется.
-import { ApiError, post } from './api.js';
+import { ApiError, get, post } from './api.js';
 
 const SPRITE = '/assets/icons/sprite.svg';
 const SVG = 'http://www.w3.org/2000/svg';
@@ -55,6 +55,31 @@ export function brandMark(cls = 'mark') {
   Object.entries({ cx: 12, cy: 11, r: 2, class: 'm-k' }).forEach(([k, v]) => key.setAttribute(k, v));
   svg.append(gate, key);
   return h('span', { class: cls, 'aria-hidden': 'true' }, svg);
+}
+
+// ------------------------------------------------------------------ вид организации
+// ссылки на приложение и вид страниц входа (без входа); загружаются один раз
+export const appInfo = get('/portal/app').catch(() => null);
+// Пока ответа нет, место пустое: обычный знак не мигает перед логотипом организации
+export function brandBox(tag = 'div', sub = null) {
+  const el = h(tag, { class: 'brand' });
+  appInfo.then((d) => {
+    const b = d?.brand || {};
+    const name = b.name || 'MFA Gate';
+    fill(el, b.logo ? h('img', { class: 'brand-logo', src: b.logo, alt: '' }) : brandMark(), sub ? h('span', { class: 'brand-text' }, name, h('span', { class: 'brand-sub', text: sub })) : h('span', { text: name }));
+  });
+  return el;
+}
+export function contactBox() {
+  const el = h('div', { class: 'contact', hidden: true });
+  appInfo.then((d) => {
+    const b = d?.brand || {};
+    const ways = [b.phone ? h('a', { href: `tel:${b.phone.split('доб')[0].replace(/[^\d+]/g, '')}`, text: b.phone }) : null, b.email ? h('a', { href: `mailto:${b.email}`, text: b.email }) : null,
+      b.url ? h('a', { href: b.url, target: '_blank', rel: 'noopener noreferrer', text: 'Страница поддержки' }) : null].filter(Boolean);
+    el.hidden = !ways.length && !b.contact;
+    fill(el, h('p', { text: b.contact || 'Не получается войти? Обратитесь за помощью:' }), ways.length ? h('p', { class: 'contact-ways' }, ways) : null);
+  });
+  return el;
 }
 
 // ------------------------------------------------------------------ форматирование
@@ -629,7 +654,11 @@ export function pushWait({ start, poll, text, okTitle = 'Вход подтвер
       const end = new Date(r.expires_at).getTime();
       const total = Math.max(1000, end - Date.now());
       title.textContent = 'Ждём подтверждения';
-      say(`Запрос отправлен. ${text}`);
+      if (r.number != null) {
+        textEl.before(h('p', { class: 'pw-number', text: String(r.number) }));
+        textEl.textContent = 'Введите это число в приложении MFA Gate, когда телефон его спросит, и подтвердите вход. Никому его не называйте.';
+        say(`Запрос отправлен. Число для телефона: ${r.number}`);
+      } else say(`Запрос отправлен. ${text}`);
       const tick = () => {
         const left = Math.max(0, end - Date.now());
         bar.style.setProperty('--p', String(left / total));
@@ -652,7 +681,7 @@ export function pushWait({ start, poll, text, okTitle = 'Вход подтвер
           return;
         }
         if (s.status === 'consumed') return fail('Подтверждение уже использовано', 'Этот запрос подтвердили в другой вкладке или сессии. Отправьте новый.');
-        if (s.status === 'denied') return fail('Запрос отклонён', 'Если вход пытались выполнить не вы — смените пароль и сообщите ответственному за безопасность.');
+        if (s.status === 'denied') return fail('Запрос отклонён', 'На телефоне нажали «Отклонить» или трижды ввели не то число. Если вход пытались выполнить не вы — смените пароль и сообщите ответственному за безопасность.');
         if (s.status !== 'pending' || Date.now() > end + 3000) return fail('Время ожидания вышло', 'Ответа не было. Проверьте, что на телефоне есть интернет, и отправьте запрос снова.');
       }
     } catch (err) {
