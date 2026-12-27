@@ -132,6 +132,9 @@ class Program:
 
     def __init__(self, ctx: Ctx, kind: str) -> None:
         self.ctx, self.d = ctx, DIRECTORIES[kind]
+        if kind == "ad":   # test_directory меняет пароль alice на том же контроллере
+            subprocess.run(["docker", "exec", os.environ["MFA_GATE_TEST_AD_CONTAINER"], "samba-tool", "user", "setpassword", "alice", f"--newpassword={self.d['password']}"],
+                           check=True, capture_output=True)
         self.directory = ctx.ok(ctx.api.post("/api/v1/ldap", json={"name": f"proxy-{kind}-{RUN}", **self.d["body"]}), 201)["id"]
         self.body = {"name": f"app-{kind}-{RUN}", "addresses": [CIDR], "directory_id": self.directory, "service_accounts": [self.d["listed"]]}
         self.id = ctx.ok(ctx.api.post("/api/v1/ldap-proxy", json=self.body), 201)["id"]
