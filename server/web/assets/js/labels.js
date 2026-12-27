@@ -60,6 +60,7 @@ export const AUDIT_EVENT = {
   'user.created': 'Создан пользователь',
   'user.updated': 'Изменён пользователь',
   'user.deleted': 'Удалён пользователь',
+  'user.locked': 'Заблокирован после ошибок входа',
   'user.unlocked': 'Снята блокировка',
   'device.enrollment_issued': 'Выдана ссылка привязки',
   'device.enrolled': 'Привязан телефон',
@@ -82,6 +83,8 @@ export const AUDIT_EVENT = {
   'radius_client.created': 'Добавлен RADIUS-клиент', 'radius_client.updated': 'Изменён RADIUS-клиент', 'radius_client.deleted': 'Удалён RADIUS-клиент',
   'api_client.created': 'Создан API-клиент', 'api_client.updated': 'Изменён API-клиент', 'api_client.rotated': 'Сменён секрет API-клиента', 'api_client.deleted': 'Удалён API-клиент',
   'policy.created': 'Добавлено правило входа', 'policy.updated': 'Изменено правило входа', 'policy.deleted': 'Удалено правило входа',
+  'notifications.updated': 'Изменены уведомления', 'notifications.invited': 'Отправлены приглашения', 'notifications.test': 'Проверка уведомлений',
+  'service.down': 'Служба не отвечает', 'service.up': 'Служба снова работает',
   'vpn.updated': 'Изменены настройки VPN', 'vpn.connected': 'Подключение к VPN', 'vpn.disconnected': 'Отключение от VPN',
   'ldap.created': 'Добавлен каталог', 'ldap.updated': 'Изменён каталог', 'ldap.deleted': 'Удалён каталог', 'ldap.diagnosed': 'Диагностика каталога',
 };
@@ -89,4 +92,5 @@ export const AUDIT_GROUPS = [
   ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['messenger.', 'Мессенджеры'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
   ['policy.', 'Правила входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
+  ['notifications.', 'Уведомления'], ['service.', 'Доступность служб'],
 ];

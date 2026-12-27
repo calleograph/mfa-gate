@@ -13,21 +13,42 @@ const factorsCell = (u) => {
 };
 
 // ------------------------------------------------------------------ приглашение
-// готовое письмо: администратору не нужно придумывать, как объяснить настройку
-export function inviteDialog(me) {
-  const text = `Здравствуйте!
-
-Теперь при входе в рабочие сервисы нужно подтверждение телефоном. Настройте его один раз, это займёт около 5 минут:
-
-1. На рабочем компьютере откройте ${me.portal_url}/
-2. Введите логин и пароль, с которыми входите в компьютер.
-3. Выберите, какой у вас телефон, и следуйте подсказкам на экране.
-4. В конце сохраните запасные коды: они помогут, если телефон потеряется.
-
-Никому не сообщайте коды и не подтверждайте вход, если входите не вы. Если что-то не получается, напишите администратору.`;
-  const copy = button('Скопировать письмо', { kind: 'primary', iconName: 'copy', onClick: () => copyText(text, copy) });
-  modal({ title: 'Пригласить сотрудников', body: h('div', { class: 'stack-s' },
-    h('p', { class: 'muted', text: 'Отправьте это письмо сотрудникам. Каждый настроит вход сам, помощь администратора не нужна.' }), h('div', { class: 'letter', text })), actions: [copy] });
+const letters = (n) => `${num(n)} ${plural(n, ['письмо', 'письма', 'писем'])}`;
+// users — выбранные; без них — всем, у кого нет второго фактора. Почта не настроена — готовый текст, чтобы разослать самому
+export async function inviteDialog(ctx, users = null, onDone = null) {
+  const { can } = ctx;
+  let info;
+  try { info = await get('/notifications/invites'); } catch (err) { return toastError(err); }
+  const canSend = info.mail && can('users:write');
+  if (!canSend) {
+    const copy = button('Скопировать письмо', { kind: 'primary', iconName: 'copy', onClick: () => copyText(info.letter, copy) });
+    modal({ title: 'Пригласить сотрудников', body: h('div', { class: 'stack-s' },
+      h('p', { class: 'muted', text: 'Отправьте это письмо сотрудникам. Каждый настроит вход сам, помощь администратора не нужна.' }), h('div', { class: 'letter', text: info.letter }),
+      can('system:write') ? h('p', { class: 'hint' }, 'MFA Gate может отправлять письма сам: ', h('a', { href: '#/notifications', text: 'настройте почту' }), '.') : null), actions: [copy] });
+    return;
+  }
+  const count = users ? users.filter((u) => u.email).length : info.with_email;
+  const skipped = (users ? users.length : info.total) - count;
+  if (!count) {
+    toast(users || info.total ? 'Некому писать: у этих сотрудников не указана почта' : 'У всех сотрудников уже есть второй фактор', 'warning');
+    return;
+  }
+  const who = users ? (users.length === 1 ? `${users[0].display_name || users[0].login}, ${users[0].email}` : `Выбранным сотрудникам: ${letters(count)}.`)
+    : `Всем, у кого нет второго фактора: ${letters(count)}.`;
+  formDialog({
+    title: 'Пригласить по почте', subtitle: who, submitLabel: count === 1 ? 'Отправить письмо' : `Отправить ${letters(count)}`,
+    fields: [
+      skipped ? { type: 'node', node: notice('warning', `Без почты: ${num(skipped)}. Им письмо не уйдёт — адрес берётся из карточки сотрудника или из домена.`) } : null,
+      { type: 'node', node: h('p', { class: 'muted', text: 'В письме — адрес личного кабинета и простые шаги. Войти по письму нельзя: нужен пароль сотрудника.' }) },
+      can('devices:write') ? { name: 'reenroll', type: 'switch', label: 'Разрешить настроить вход заново', hint: 'Для тех, кто потерял телефон: 24 часа новый способ можно подключить по одному паролю из сети компании. Тем, кто ещё не настраивал вход, разрешение не нужно.' } : null,
+    ].filter(Boolean),
+    async onSubmit(v) {
+      const r = await post('/notifications/invites', { ...(users ? { user_ids: users.map((u) => u.id) } : { everyone: true, expected: count }), reenroll: Boolean(v.reenroll) });
+      toast(`Отправляем ${letters(r.sent)}${r.permits ? `, разрешений настроить заново: ${num(r.permits)}` : ''}`);
+      if (r.admins_not_permitted.length) toast(`Администраторам разрешение выдаёт только главный администратор: ${r.admins_not_permitted.join(', ')}`, 'warning', 8000);
+      onDone?.();
+    },
+  });
 }
 
 // ------------------------------------------------------------------ список
@@ -35,9 +56,18 @@ export async function usersList(ctx) {
   const { main, query, can, setQuery, signal } = ctx;
   const st = { q: query.get('q') || '', source: query.get('source') || '', factor: query.get('factor') || '', page: Number(query.get('page')) || 1 };
   const SIZE = 50;
+  // отметки переживают смену страницы и фильтра
+  const chosen = new Map();
+  const inviteText = h('span', { text: 'Пригласить всех без фактора' });
+  const syncInvite = () => { inviteText.textContent = chosen.size ? `Пригласить выбранных: ${num(chosen.size)}` : 'Пригласить всех без фактора'; };
+  const pick = (u) => {
+    const box = h('input', { type: 'checkbox', checked: chosen.has(u.id), 'aria-label': `Выбрать: ${u.login}` });
+    box.addEventListener('change', () => { if (box.checked) chosen.set(u.id, u); else chosen.delete(u.id); syncInvite(); });
+    return h('label', { class: 'check pick' }, box);
+  };
   const head = pageHead({
     title: 'Пользователи',
-    actions: [button('Пригласить', { kind: 'secondary', iconName: 'send', onClick: () => inviteDialog(ctx.me) }),
+    actions: [button(inviteText, { kind: 'secondary', iconName: 'send', onClick: () => inviteDialog(ctx, chosen.size ? [...chosen.values()] : null, () => { chosen.clear(); syncInvite(); load(); }) }),
       can('users:write') ? button('Добавить пользователя', { kind: 'primary', iconName: 'user-plus', onClick: () => createUser(ctx) }) : null],
   });
   const searchInput = h('input', { class: 'input', type: 'search', id: 'u-q', placeholder: 'Логин, имя или почта', value: st.q, autocomplete: 'off' });
@@ -83,7 +113,7 @@ export async function usersList(ctx) {
         { label: 'Второй фактор', render: factorsCell },
         { label: 'Статус', render: (u) => h('div', { class: 'chips' }, userStatus(u), u.admin_role ? chip(ROLES[u.admin_role] || u.admin_role, 'role') : null) },
         { label: 'Последний вход', opt: 2, render: (u) => timeEl(u.last_login_at) },
-        { cls: 'act', render: (u) => rowMenu(ctx, u, load) },
+        { cls: 'act', render: (u) => h('div', { class: 'row-acts' }, can('users:write') && u.status === 'active' ? pick(u) : null, rowMenu(ctx, u, load)) },
       ],
       rows: data.items,
     }),
@@ -98,6 +128,7 @@ function rowMenu(ctx, u, reload) {
   return actionMenu([
     { label: 'Открыть карточку', icon: 'chevron-right', onSelect: () => navigate(`#/users/${u.id}`) },
     can('devices:write') ? { label: 'Привязать телефон', icon: 'qr-code', onSelect: () => enrollPhone(u) } : null,
+    can('users:write') && u.status === 'active' ? { label: 'Пригласить по почте', icon: 'send', onSelect: () => inviteDialog(ctx, [u], reload) } : null,
     can('users:write') && u.locked_until ? { label: 'Снять блокировку', icon: 'lock-open', onSelect: () => unlock(u, reload) } : null,
     can('users:write') ? (u.status === 'active'
       ? { label: 'Отключить учётную запись', icon: 'ban', danger: true, onSelect: () => setStatus(u, 'disabled', reload) }
@@ -241,6 +272,7 @@ export async function userCard(ctx) {
     can('users:write') ? button('Изменить', { iconName: 'pencil', onClick: () => editUser(ctx, u) }) : null,
     can('users:write') ? actionMenu([
       u.locked_until ? { label: 'Снять блокировку', icon: 'lock-open', onSelect: () => unlock(u, reload) } : null,
+      u.status === 'active' ? { label: 'Пригласить по почте', icon: 'send', onSelect: () => inviteDialog(ctx, [u], reload) } : null,
       can('devices:write') ? { label: 'Разрешить повторную настройку', icon: 'refresh-cw', onSelect: () => allowReenroll(u, reload) } : null,
       can('devices:write') && u.backup_codes_left ? { label: 'Сбросить запасные коды', icon: 'list-checks', onSelect: () => resetBackup(u, reload) } : null,
       u.status === 'active'

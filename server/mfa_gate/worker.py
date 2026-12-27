@@ -1,4 +1,4 @@
-"""Фоновый процесс: доставка push, истечение запросов, очистка по срокам хранения, пульс."""
+"""Фоновый процесс: доставка push, уведомления, истечение запросов, очистка по срокам хранения, пульс."""
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +14,7 @@ from .config import settings
 from .db import sessionmaker
 from .models import AdminSession, AuditEvent, RateLimit, AuthRequest, Device, Heartbeat, OneTimeToken, PushOutbox, TotpFactor
 from .security.crypto import box
-from .services import authflow, events, messenger
+from .services import authflow, events, messenger, notify
 from .services.push import PushError, build_providers
 
 log = logging.getLogger("mfa_gate.worker")
@@ -72,6 +72,7 @@ async def housekeeping() -> None:
         await session.execute(delete(AuditEvent).where(AuditEvent.at < now - timedelta(days=cfg.audit_retention_days)))
         await session.execute(update(PushOutbox).where(PushOutbox.status == "queued", PushOutbox.created_at < now - timedelta(minutes=10))
                               .values(status="failed", error="timeout"))
+        await notify.housekeeping(session)
         stmt = insert(Heartbeat).values(service="worker", seen_at=now, info={})
         await session.execute(stmt.on_conflict_do_update(index_elements=["service"], set_={"seen_at": stmt.excluded.seen_at}))
         await session.commit()
@@ -80,7 +81,7 @@ async def housekeeping() -> None:
 async def run() -> None:
     events.hub.start()
     providers = build_providers()
-    bots = messenger.start()   # noqa: F841 — ссылка держит задачи живыми
+    tasks = messenger.start() + notify.start()   # noqa: F841 — ссылка держит задачи живыми
     log.info("worker запущен, push-провайдеры: %s", ", ".join(providers) or "нет (только long-poll)")
     last_housekeeping = 0.0
     async with httpx.AsyncClient(timeout=5) as http:

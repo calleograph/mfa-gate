@@ -636,6 +636,7 @@ dialog.modal::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur
 .steps + .faint { margin-top: var(--s5); font-size: var(--f14); }
 .btn-row { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .btn-row .btn { min-height: 44px; }
+@media (max-width: 1100px) { .btn-row .btn, .page-head .page-actions > .btn { max-width: 100%; height: auto; min-height: var(--h-btn, 48px); padding-block: var(--s2); line-height: 1.25; white-space: normal; } }
 /* на телефоне QR не нужен: файл скачивается кнопкой */
 .otp-input { font-family: var(--mono); font-size: var(--f20); letter-spacing: .3em; text-align: center; }
 .otp-input::placeholder { letter-spacing: .3em; }
@@ -730,6 +731,7 @@ dialog.modal::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur
 time { white-space: nowrap; }
 .messenger { height: 100%; }
 .messenger .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 374px) { .messenger .facts { grid-template-columns: minmax(0, 1fr); } }
 .notes { display: grid; gap: var(--s4); list-style: none; }
 .notes li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: var(--s3); line-height: 1.5; }
 .notes .ic { margin-top: 2px; color: var(--accent-ink); }
@@ -803,7 +805,7 @@ details[open] > summary { margin-bottom: var(--s2); }
 .portal-tools .who-btn { display: flex; align-items: center; gap: var(--s3); width: auto; max-width: 280px; min-height: 48px; box-shadow: none; }
 .portal-tools .menu { right: 0; left: auto; }
 .ledger[data-n="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.stack-s { display: grid; gap: var(--s3); align-content: start; }
+.stack-s { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); align-content: start; }
 .methods { display: grid; gap: var(--s3); }
 button.choice { width: 100%; font: inherit; text-align: left; }
 button.choice, a.choice { color: var(--text); text-decoration: none; }
@@ -853,6 +855,7 @@ button.choice:focus-visible, a.choice:focus-visible { outline: 2px solid var(--f
 .tabs a:hover { color: var(--text); }
 .tabs a[aria-current] { color: var(--accent-ink); border-bottom-color: var(--accent); }
 .tabs a:focus-visible { outline-offset: -3px; }
+.check.pick { min-width: 44px; justify-content: center; padding: var(--s3); }
 .letter { white-space: pre-line; padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r2); background: var(--surface); overflow-wrap: anywhere; }
 h1 + .auth-panel { margin-top: var(--s4); }
 .step .btn-row { grid-column: 2; }

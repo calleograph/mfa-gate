@@ -26,10 +26,12 @@ from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
 from ..services import authflow, events, messenger, sso, vpn, webgate
 from ..services.audit import audit
+from ..services.notify import NO_FACTOR
 from ..services.policy import norm_name
 from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
 
 router = APIRouter(prefix="/api/v1")
+REENROLL_HOURS = 24
 NOT_FOUND = {"code": "not_found", "message": "Объект не найден"}
 
 
@@ -76,12 +78,6 @@ class UserPatch(BaseModel):
     admin_role: Literal["superadmin", "admin", "operator", "auditor", ""] | None = None
     group_ids: list[uuid.UUID] | None = None
     password: str | None = Field(None, min_length=12, max_length=1024)
-
-
-# ни активного телефона, ни кода, ни мессенджера
-NO_FACTOR = (~select(Device.id).where(Device.user_id == User.id, Device.status == "active").exists(),
-             ~select(TotpFactor.id).where(TotpFactor.user_id == User.id, TotpFactor.status == "active").exists(),
-             ~select(MessengerLink.id).where(MessengerLink.user_id == User.id).exists())
 
 
 def user_out(u: User, *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
@@ -230,7 +226,7 @@ async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depend
     if body.group_ids is not None:
         await _set_groups(session, user, body.group_ids)
     audit(session, "user.updated", actor=p.name, target=user.login, ip=p.ip, fields=sorted(k for k in changes if k != "password"),
-          password_changed=bool(body.password))
+          password_changed=bool(body.password), admin_role=user.admin_role)
     await session.commit()
     return user_out(user)
 
@@ -248,12 +244,16 @@ async def unlock_user(user_id: uuid.UUID, p: Principal = Depends(need("users:wri
 async def allow_reenroll(user_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
     """Восстановление после потери телефона: на 24 ч сотрудник может сам настроить фактор в портале по одному паролю
     (по-прежнему только из сетей регистрации). Разрешение гаснет при подтверждении нового фактора."""
-    user = await _admin_target(session, p, user_id)
-    expires = datetime.now(UTC) + timedelta(hours=24)
-    session.add(OneTimeToken(user_id=user.id, purpose="reenroll", token_hash=sha256_hex(new_token()), expires_at=expires, created_by=p.name))
-    audit(session, "user.reenroll_allowed", actor=p.name, target=user.login, ip=p.ip, severity="warning")
+    expires = permit_reenroll(session, await _admin_target(session, p, user_id), p)
     await session.commit()
     return {"reenroll_until": _dt(expires)}
+
+
+def permit_reenroll(session: AsyncSession, user: User, p: Principal) -> datetime:
+    expires = datetime.now(UTC) + timedelta(hours=REENROLL_HOURS)
+    session.add(OneTimeToken(user_id=user.id, purpose="reenroll", token_hash=sha256_hex(new_token()), expires_at=expires, created_by=p.name))
+    audit(session, "user.reenroll_allowed", actor=p.name, target=user.login, ip=p.ip, severity="warning")
+    return expires
 
 
 @router.delete("/users/{user_id}/backup-codes", tags=["users"], status_code=204)
@@ -268,7 +268,7 @@ async def reset_backup_codes(user_id: uuid.UUID, p: Principal = Depends(need("de
 async def delete_user(user_id: uuid.UUID, p: Principal = Depends(need("users:write")), session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
     await _guard_last_superadmin(session, user)
-    audit(session, "user.deleted", actor=p.name, target=user.login, ip=p.ip, severity="warning")
+    audit(session, "user.deleted", actor=p.name, target=user.login, ip=p.ip, severity="warning", admin_role=user.admin_role)
     await session.delete(user)
     await session.commit()
 
