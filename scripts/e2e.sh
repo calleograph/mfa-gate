@@ -225,7 +225,8 @@ extdb "UPDATE alembic_version SET version_num='$schema'" >/dev/null
 if run CTL2 node join office2; then
   ok "второй сервер подключён"
   CTL2 restore "$backup" >/dev/null 2>&1 && bad "второй сервер восстановил базу" || ok "второй сервер не восстанавливает общую базу"
-  # адрес клиента — любой: каждый экземпляр видит тест через шлюз своей сети
+  # адрес клиента — любой: каждый экземпляр видит тест через шлюз своей сети; прежний, более точный, его перекрыл бы
+  extdb "DELETE FROM radius_clients" >/dev/null
   if MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" MFA_GATE_TEST_CLIENT_CIDR=0.0.0.0/0 \
      MFA_GATE_TEST_PUSH_TIMEOUT=10 MFA_GATE_TEST_BOTS="$BOTS" MFA_GATE_TEST_PROJECT="$NAME" MFA_GATE_TEST_VPN_PROJECT="$NAME" \
      MFA_GATE_TEST_URL2="http://127.0.0.1:$HTTP2" MFA_GATE_TEST_RADIUS2="127.0.0.1:$RADIUS2" MFA_GATE_TEST_PROJECT2="$NAME-n2" \

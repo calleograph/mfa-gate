@@ -34,9 +34,6 @@ def docker(action: str, project: str, *services: str) -> None:
 @pytest.fixture(scope="module")
 def two(ctx):
     """api второго узла; RADIUS обоих уже знает клиента."""
-    for old in ctx.ok(ctx.api.get("/api/v1/radius-clients"))["items"]:   # более точный адрес прошлых прогонов перекрыл бы общий
-        if old["name"].startswith("gw-") and old["id"] != ctx.radius_client["id"]:
-            ctx.ok(ctx.api.delete(f"/api/v1/radius-clients/{old['id']}"), 204)
     deadline = time.monotonic() + 40
     while any(radius(f"ghost-{RUN}", "x", ctx.radius_secret, timeout=2, addr=a)[0] is None for a in NODES):
         assert time.monotonic() < deadline, "RADIUS второго узла не подхватил клиента"
@@ -60,12 +57,13 @@ def test_approval_on_the_other_node(ctx, two, at):
 
 
 def test_gateway_moves_to_second_node(ctx, two):
-    """Шлюз не дождался первого узла и повторил вход на втором: телефон получает один запрос, решение действует для обоих."""
+    """Шлюз не дождался первого узла и повторил вход на втором: телефон получает один запрос, решение действует для обоих.
+    nas — адрес самого шлюза: стенды в разных сетях Docker, и без него для двух узлов это были бы два разных шлюза."""
     user = ctx.user("failover")
     phone = ctx.enroll("failover")
-    first = in_thread(radius, user["login"], PASSWORD, ctx.radius_secret, timeout=PUSH_TIMEOUT + 10, addr=NODES[0])
+    first = in_thread(radius, user["login"], PASSWORD, ctx.radius_secret, timeout=PUSH_TIMEOUT + 10, addr=NODES[0], nas="192.0.2.50")
     time.sleep(1)
-    second = in_thread(radius, user["login"], PASSWORD, ctx.radius_secret, timeout=PUSH_TIMEOUT + 10, addr=NODES[1])
+    second = in_thread(radius, user["login"], PASSWORD, ctx.radius_secret, timeout=PUSH_TIMEOUT + 10, addr=NODES[1], nas="192.0.2.50")
     time.sleep(1)
     items = ctx.pending(phone)
     assert len(items) == 1
@@ -91,8 +89,8 @@ def test_limits_are_shared(ctx, two):
     body = {"login": login, "password": "wrong", "resource_id": ctx.resource["id"]}
     with ThreadPoolExecutor(20) as pool:
         list(pool.map(lambda i: [ctx.api, two][i % 2].post("/api/v1/access-requests", json=body), range(20)))
-    total = {r: ctx.ok(two.get("/api/v1/auth-requests", params={"login": login, "reason": r}))["total"] for r in ("invalid_credentials", "locked")}
-    assert total == {"invalid_credentials": 8, "locked": 12}
+    total = {r: ctx.ok(two.get("/api/v1/auth-requests", params={"login": login, "reason": r}))["total"] for r in ("local_password", "locked")}
+    assert total == {"local_password": 8, "locked": 12}
     user = ctx.user("flood")
     ctx.enroll("flood")
     with ThreadPoolExecutor(20) as pool:
