@@ -251,3 +251,9 @@ class TestStack:
             assert ctx.ok(p.post(f"/mfa/sms/{asked['request_id']}", {"code": gate.code(digits)}))["stage"] == "ready"
             for path in ("/totp", "/devices/enrollment", "/backup-codes"):
                 assert p.post(path).json()["code"] == "weak_session", path
+
+
+def test_numbers_in_one_field():
+    assert sms.numbers("+7 900 000-00-01; 8 900 000 00 02, 101") == ["79000000001", "79000000002"]
+    assert sms.numbers("+79000000001;+79000000001") == ["79000000001"] and sms.numbers("101") == [] == sms.numbers(None)
+    assert len(sms.numbers(";".join(f"+7900000000{i}" for i in range(1, 6)))) == 3

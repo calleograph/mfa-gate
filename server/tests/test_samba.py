@@ -84,6 +84,17 @@ async def test_reset_is_refused_for_protected_disabled_and_other_person():
     assert (await L.authenticate(make_dir(), "frank", PW)).login == "frank"
 
 
+async def test_unlock_keeps_password():
+    who = await ident("frank")
+    for _ in range(4):
+        await refused(L.authenticate(make_dir(), "frank", "Wrong-" + PW))
+    assert (await refused(L.authenticate(make_dir(), "frank", PW))).code == "account_locked"
+    assert (await refused(L.unlock(make_dir(bind_dn="svc-read@example.org"), "frank", who))).code == "change_denied"
+    await L.unlock(make_dir(), "frank", who)
+    assert (await L.authenticate(make_dir(), "frank", PW)).login == "frank"
+    assert (await refused(L.unlock(make_dir(), "carol", await ident("carol")))).code == "protected"
+
+
 async def test_rules_and_starttls():
     who = await ident("frank")
     lines = await L.password_rules(make_dir(), "frank", who)

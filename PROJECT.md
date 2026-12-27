@@ -59,7 +59,8 @@
 - Посредник LDAP (`mfagatectl ldap-proxy on`, `server/mfa_gate/ldap_proxy/`, панель «Программы по LDAP») и первый фактор на другом RADIUS-сервере (`radius/relay.py`, `first_factor: radius`), миграция 0014.
 - Код по SMS (`services/sms.py`, `/api/v1/sms`, миграция 0016); метрики (`mfagatectl metrics on`, `deploy/monitoring/`); второй сервер на общей PostgreSQL (`services/cluster.py`, `external-db`, `node join`).
 - Уведомления (ADR 0028, `services/notify.py`): почта, приглашения, предупреждения сотруднику и администратору, Syslog JSON/CEF.
-- Единое руководство: `scripts/build_manual.py` собирает один файл из вики, прикладывается к выпуску.
+- Единое руководство: `scripts/build_manual.py` собирает один файл из вики, прикладывается к выпуску. Вики — 232 страницы, порядок и части задаёт `wiki/_Sidebar.md`.
+- Небольшое (миграция 0017): разблокировка записи AD в кабинете (`POST /portal/password/unlock`), токены HOTP (`period: 0`), до трёх номеров для SMS, свои поля сотрудника (`users.extra`), срок бездействия кабинета по группе (`groups.session_minutes`), несколько RADIUS-клиентов за одним адресом по NAS-Identifier, `hide_login` в `/organization`.
 - mfagatectl: install, admin-init, uninstall, update (копия → образ → миграции → healthy → автооткат), rollback, backup/restore, auto-backup (таймер systemd), diagnose, check-update.
 
 ## Публикация
@@ -131,6 +132,7 @@
 - Панель по HTTP на всех интерфейсах по умолчанию — требование первичной установки; для недоверенных сетей нужен HTTPS через reverse proxy.
 - FCM требует проекта Firebase организации; HMS и UnifiedPush — экспериментально, без проверки на реальных аккаунтах.
 - Нет RADIUS Accounting (UDP 1813) и RadSec.
+- Терминал SSH в браузере не проверяет ключи сервера ed25519 (только ECDSA и RSA). Ответ SAML подписан только в Assertion: часть сайтов требует включить у себя такую проверку.
 - Образ сервера собирается только для amd64 (на arm64 — сборка из исходников); установки и обновления без интернета нет.
 - Настоящий AD проверен с одним контроллером и без проверки сертификата; несколько контроллеров и просроченные записи — только тестами.
 - Пароль, оканчивающийся на запятую и шесть цифр, по RADIUS читается как «пароль и код».

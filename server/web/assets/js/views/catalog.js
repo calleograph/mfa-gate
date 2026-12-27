@@ -144,8 +144,8 @@ const deskMore = (rdp) => [
     { name: 'sound', type: 'switch', label: 'Звук', default: false },
     { name: 'domain', label: 'Домен', mono: true, half: true, placeholder: 'EXAMPLE', hint: 'Если его нет в логине.' },
     { name: 'layout', type: 'select', label: 'Раскладка клавиатуры', half: true, default: 'en-us-qwerty', options: LAYOUTS.map(([value, label]) => ({ value, label })) },
-    { name: 'fingerprint', label: 'Отпечаток сертификата', mono: true, hint: 'Пусто — подлинность компьютера не проверяется.' },
-  ] : [{ name: 'host_key', type: 'textarea', label: 'Открытый ключ сервера', mono: true, rows: 2, placeholder: 'ssh-ed25519 AAAA…', hint: 'Команда: ssh-keyscan адрес. Пусто — подлинность сервера не проверяется.' }]),
+    { name: 'fingerprint', label: 'Отпечаток сертификата', mono: true, hint: 'SHA-1 или SHA-256, двоеточия не обязательны. Пусто — подлинность компьютера не проверяется.' },
+  ] : [{ name: 'host_key', type: 'textarea', label: 'Открытый ключ сервера', mono: true, rows: 2, placeholder: 'ecdsa-sha2-nistp256 AAAA…', hint: 'Вставьте вывод команды ssh-keyscan -t ecdsa,rsa адрес. Пусто — подлинность сервера не проверяется.' }]),
   { name: 'session_hours', label: 'Закрыть сеанс через, часов', type: 'number', min: 1, max: 24, default: 8 },
 ];
 

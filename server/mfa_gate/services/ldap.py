@@ -737,13 +737,30 @@ def _reset_password(cfg: _Cfg, login: str, ident: str, new: str) -> bool:
         entry = _known(cfg, _find(svc, cfg, login), ident)
         _check_reset(svc, cfg, entry)
         _set_password(svc, cfg, entry, None, new)
-        if cfg.kind == "ad" and _raw_int(entry, "lockoutTime"):
-            try:
-                svc.modify(str(entry["dn"]), {"lockoutTime": [(MODIFY_REPLACE, ["0"])]})
-                return (svc.result or {}).get("result") == 0
-            except LDAPException:
-                return False
+        return _clear_lock(svc, cfg, entry)
+    finally:
+        _close(svc)
+
+
+def _clear_lock(svc: Connection, cfg: _Cfg, entry: dict) -> bool:
+    """True — запись свободна; False — снять блокировку домена не хватило прав."""
+    if cfg.kind != "ad" or not _raw_int(entry, "lockoutTime"):
         return True
+    try:
+        svc.modify(str(entry["dn"]), {"lockoutTime": [(MODIFY_REPLACE, ["0"])]})
+        return (svc.result or {}).get("result") == 0
+    except LDAPException:
+        return False
+
+
+def _unlock(cfg: _Cfg, login: str, ident: str) -> None:
+    _need_tls(cfg)
+    svc = _service(cfg, write=True)
+    try:
+        entry = _known(cfg, _find(svc, cfg, login), ident)
+        _check_reset(svc, cfg, entry)
+        if not _clear_lock(svc, cfg, entry):
+            raise LdapError("change_denied", "нет права менять lockoutTime")
     finally:
         _close(svc)
 
@@ -1067,6 +1084,12 @@ async def reset_password(directory, login: str, external_id: str, new: str) -> b
     """Новый пароль вместо забытого, правами сервисной записи. False — пароль сменён, но блокировку домена снять не удалось."""
     cfg = _snapshot(directory)
     return await asyncio.get_running_loop().run_in_executor(_executor, _reset_password, cfg, login, external_id, new)
+
+
+async def unlock(directory, login: str, external_id: str) -> None:
+    """Снять блокировку записи AD, не меняя пароль."""
+    cfg = _snapshot(directory)
+    await asyncio.get_running_loop().run_in_executor(_executor, _unlock, cfg, login, external_id)
 
 
 async def password_rules(directory, login: str, external_id: str, reset: bool = False) -> list[str]:

@@ -88,6 +88,7 @@ export const AUDIT_EVENT = {
   'portal.password_changed': 'Сотрудник сменил доменный пароль',
   'portal.password_reset_confirmed': 'Подтверждён сброс забытого пароля',
   'portal.password_reset': 'Сброшен забытый доменный пароль',
+  'portal.account_unlocked': 'Сотрудник снял блокировку учётной записи домена',
   'portal.password_failed': 'Не удалось сменить доменный пароль',
   'user.sync_disabled': 'Отключён синхронизацией', 'user.sync_enabled': 'Включён синхронизацией',
   'user.reenroll_allowed': 'Разрешена повторная настройка',

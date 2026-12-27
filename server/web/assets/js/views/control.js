@@ -36,14 +36,15 @@ async function numberDialog(ctx) {
     title: 'Сверка числа', subtitle: 'Экран входа показывает двузначное число, а телефон просит его ввести. Чужой запрос так случайно не подтвердить.',
     fields: [
       { name: 'number_match', type: 'switch', label: 'Спрашивать число на телефоне', hint: 'Действует сразу для всех входов через приложение MFA Gate. Три неверных числа — запрос закрывается.' },
+      { name: 'hide_login', type: 'switch', label: 'Не писать логин в Telegram и MAX', hint: 'Сообщение бота покажет, куда и откуда входят, но не учётную запись.' },
       { type: 'node', node: h('div', { class: 'stack-s' },
         o.old_phones ? notice('warning', `Телефонов со старым приложением: ${num(o.old_phones)}. Если у сотрудника все телефоны такие, он подтверждает вход по-старому, без числа. Обновите приложение — сверка включится сама. Такие телефоны отмечены в разделе «Сотрудники → Телефоны».`)
           : notice('ok', 'Все привязанные телефоны умеют спрашивать число.'),
         h('p', { class: 'hint', text: 'Число показывают: личный кабинет, панель, сайты, рабочие столы в браузере, вход на серверы Linux и Windows (mfa-gate-login), приложения через API и VPN-шлюзы с включённым «Спрашивать способ подтверждения».' }),
         h('p', { class: 'hint', text: 'Без числа, как раньше: остальные VPN-шлюзы, встроенный VPN, Telegram и MAX. Там экран не умеет его показать.' })) },
     ],
-    values: { number_match: o.number_match },
-    async onSubmit(v) { await put('/organization', v); toast(v.number_match ? 'Сверка числа включена' : 'Сверка числа выключена'); ctx.reload(); },
+    values: { number_match: o.number_match, hide_login: o.hide_login },
+    async onSubmit(v) { await put('/organization', v); toast('Настройки подтверждения сохранены'); ctx.reload(); },
   });
 }
 

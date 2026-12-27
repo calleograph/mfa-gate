@@ -198,6 +198,7 @@ def test_reset_with_code(ad):
     st = ad.ok(r)
     q.csrf = st["csrf"]
     assert (st["stage"], st["mode"]) == ("password", "reset") and q.get("/history").status_code == 401
+    assert st["unlock"] is False and q.post("/password/unlock").status_code == 403, "разблокировка есть только у Active Directory"
     for _ in range(4):   # заблокирована в домене: сброс снимает и это
         Portal().login("alice", "Wrong-" + PW, 401)
     sql("UPDATE users SET failed_attempts = 0, locked_until = NULL")

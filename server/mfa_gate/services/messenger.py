@@ -221,9 +221,9 @@ async def _link(session: AsyncSession, bot: Bot, event: Event) -> str:
 
 
 # ------------------------------------------------------------------------------------------------- вход
-def request_text(req: AuthRequest) -> str:
+def request_text(req: AuthRequest, hide_login: bool = False) -> str:
     where = req.resource_name or req.client_name or settings().server_name
-    lines = [f"🔐 Вход: {where}", f"Учётная запись: {req.login}"]
+    lines = [f"🔐 Вход: {where}", *([] if hide_login else [f"Учётная запись: {req.login}"])]
     if req.client_name and req.client_name != where:
         lines.append(f"Откуда запрошен: {req.client_name}")
     if req.source_ip:
@@ -260,25 +260,25 @@ async def _account(session: AsyncSession, req: AuthRequest) -> str | None:
                                 .order_by(MessengerLink.created_at.desc()).limit(1))
 
 
-async def _send_request(http: httpx.AsyncClient, bot: Bot, req: AuthRequest, account: str | None) -> bool:
+async def _send_request(http: httpx.AsyncClient, bot: Bot, req: AuthRequest, account: str | None, hide: bool) -> bool:
     """False — отправить нельзя и повторять бесполезно."""
     if account is None:
         return False
     data = f"{req.id.hex}:{req.challenge[:16]}"
     try:
-        req.message_ref = await send(http, bot, account, request_text(req), [(APPROVE, "a:" + data), (DENY, "d:" + data)])
+        req.message_ref = await send(http, bot, account, request_text(req, hide), [(APPROVE, "a:" + data), (DENY, "d:" + data)])
     except MessengerError as exc:
         log.warning("запрос не отправлен: %s", exc)
         return not exc.final
     return True
 
 
-async def _close_request(http: httpx.AsyncClient, bot: Bot, req: AuthRequest, account: str | None) -> None:
+async def _close_request(http: httpx.AsyncClient, bot: Bot, req: AuthRequest, account: str | None, hide: bool) -> None:
     ref, req.message_ref = req.message_ref, ""
     result = STATUS_TEXT.get(req.status, "⌛ Время вышло, вход не состоялся")
     try:
         if account:
-            await edit(http, bot, account, ref, request_text(req).partition("\n\n")[0] + "\n\n" + result)
+            await edit(http, bot, account, ref, request_text(req, hide).partition("\n\n")[0] + "\n\n" + result)
     except MessengerError as exc:   # сообщение удалено или уже такое же
         log.info("сообщение не обновлено: %s", exc)
 
@@ -291,7 +291,8 @@ async def deliver(http: httpx.AsyncClient, bot: Bot) -> bool:
             AuthRequest.status == "pending", AuthRequest.method == bot.kind, AuthRequest.message_ref.is_(None),
             AuthRequest.expires_at > datetime.now(UTC)).limit(BATCH).with_for_update(skip_locked=True))).all()
         accounts = [await _account(session, req) for req in fresh]
-        sent = await asyncio.gather(*(_send_request(http, bot, req, account) for req, account in zip(fresh, accounts, strict=True)))
+        hide = await authflow.organization_flag(session, "hide_login")
+        sent = await asyncio.gather(*(_send_request(http, bot, req, account, hide) for req, account in zip(fresh, accounts, strict=True)))
         for req, ok in zip(fresh, sent, strict=True):
             if not ok:   # человек заблокировал бота: ждать до конца срока нет смысла
                 authflow._finish(session, req, "rejected", "messenger_failed")
@@ -301,7 +302,8 @@ async def deliver(http: httpx.AsyncClient, bot: Bot) -> bool:
             AuthRequest.message_ref != "", AuthRequest.method == bot.kind, AuthRequest.status != "pending").limit(BATCH)
             .with_for_update(skip_locked=True))).all()
         accounts = [await _account(session, req) for req in decided]
-        await asyncio.gather(*(_close_request(http, bot, req, account) for req, account in zip(decided, accounts, strict=True)))
+        hide = await authflow.organization_flag(session, "hide_login")
+        await asyncio.gather(*(_close_request(http, bot, req, account, hide) for req, account in zip(decided, accounts, strict=True)))
         await session.commit()
         return len(decided) == BATCH or len(fresh) == BATCH and all(req.message_ref or req.status != "pending" for req in fresh)
 

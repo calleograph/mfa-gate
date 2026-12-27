@@ -181,3 +181,17 @@ class TestDesk:
         ctx.ok(ctx.api.put(url, json=body(secret=None, host="evil.example.org")), 422)
         for host in ("localhost", "127.0.0.1", "postgres", "a b", "x;y"):
             ctx.ok(ctx.api.post("/api/v1/resources", json=body(host=host)), 422)
+
+
+def test_desk_settings_accept_what_admins_paste():
+    """Отпечаток из openssl и вывод ssh-keyscan приводятся к тому виду, который понимает служба рабочих столов."""
+    from mfa_gate.api.manage import DeskSettings
+
+    pc = DeskSettings(host="pc.example.org", fingerprint="SHA256 Fingerprint=" + ":".join(["AB"] * 32),
+                      host_key="# comment\n192.0.2.5 ssh-ed25519 AAAAed\n192.0.2.5 ssh-rsa AAAArsa\n192.0.2.5 ecdsa-sha2-nistp256 AAAAec\n")
+    assert pc.fingerprint == "sha256:" + ":".join(["AB"] * 32) and pc.host_key == "pc.example.org ecdsa-sha2-nistp256 AAAAec"
+    assert DeskSettings(host="pc.example.org", host_key=pc.host_key).host_key == pc.host_key
+    assert DeskSettings(host="pc.example.org", fingerprint="cd" * 20).fingerprint == "sha1:" + ":".join(["cd"] * 20)
+    for bad in ({"fingerprint": "sha256:AA"}, {"host_key": "ssh-ed25519 AAAA"}):
+        with pytest.raises(ValueError):
+            DeskSettings(host="pc.example.org", **bad)

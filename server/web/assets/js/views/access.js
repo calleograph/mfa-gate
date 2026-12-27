@@ -24,8 +24,9 @@ export function groupsPage(ctx) {
       { name: 'radius_attributes', label: 'Передавать VPN-шлюзу', type: 'tags', mono: true, placeholder: 'Filter-Id=vpn-staff', suggest: data.radius_attributes.map((n) => `${n}=`),
         hint: 'Шлюз получит это при входе участника и назначит права. Имя=значение, Enter после каждого. Начните вводить имя — появится подсказка. Какое имя понимает ваш шлюз, сказано в его инструкции по RADIUS.' },
       { type: 'node', node: h('details', null, h('summary', { class: 'hint', text: 'Все имена, которые можно передать' }), h('p', { class: 'hint mono', text: data.radius_attributes.join(', ') })) },
+      { name: 'session_minutes', label: 'Личный кабинет закрывается после бездействия, минут', type: 'number', hint: 'От 5 до 1440. Пусто — общий срок. Если у сотрудника несколько таких групп, действует меньший.' },
     ],
-    toBody: (v) => ({ name: v.name, description: v.description || '', directory_group: v.directory_group || null, radius_attributes: v.radius_attributes || [] }),
+    toBody: (v) => ({ name: v.name, description: v.description || '', directory_group: v.directory_group || null, radius_attributes: v.radius_attributes || [], session_minutes: v.session_minutes ?? null }),
     deleteText: (g) => `Группа исчезнет у ${g.directory_group ? 'всех её участников, в том числе пришедших из каталога' : `${num(g.members)} участников`}. Группу, которая используется в правиле входа, удалить нельзя.`,
   });
 }

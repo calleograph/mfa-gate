@@ -212,6 +212,12 @@ def number(phone: str | None) -> str | None:
     return digits if len(digits) > 10 else None   # без кода страны непонятно, куда звонить
 
 
+def numbers(phone: str | None) -> list[str]:
+    """Номера из поля карточки: можно несколько через «;» или запятую, код уходит на каждый (не больше трёх)."""
+    found = (number(part) for part in re.split(r"[;,]", phone or ""))
+    return list(dict.fromkeys(n for n in found if n))[:3]
+
+
 def code(request_id: uuid.UUID, challenge: str) -> str:
     """Код не хранится: выводится из мастер-ключа и случайного числа запроса."""
     digest = hmac.new(settings().master_key.encode(), f"sms:{request_id}:{challenge}".encode(), hashlib.sha256).digest()
@@ -227,8 +233,9 @@ def message(digits: str) -> str:
 async def within_limits(session: AsyncSession, user: User, address: str | None) -> bool:
     """Порядок строк постоянный — одновременные входы не блокируют друг друга накрест."""
     cfg, _ = await load(session)
-    keys = [(f"sms-10m:u:{user.id}", 600, BURST), (f"sms-day:u:{user.id}", 86400, cfg.person_limit),
-            (f"sms-10m:n:{number(user.phone)}", 600, BURST), (f"sms-day:n:{number(user.phone)}", 86400, cfg.person_limit)]
+    keys = [(f"sms-10m:u:{user.id}", 600, BURST), (f"sms-day:u:{user.id}", 86400, cfg.person_limit)]
+    for n in sorted(numbers(user.phone)):
+        keys += [(f"sms-10m:n:{n}", 600, BURST), (f"sms-day:n:{n}", 86400, cfg.person_limit)]
     if address:
         keys.append((f"sms-hour:a:{address}", 3600, cfg.address_limit))
     for key, window, limit in keys:   # дальше первого исчерпанного не считаем: несостоявшееся сообщение не расходует чужой предел
@@ -274,11 +281,17 @@ class NotSent(SmsError):
 
 async def _deliver_one(cfg: Sms, secret: str, req: AuthRequest, phone: str | None) -> str | None:
     """Текст ошибки или None."""
-    if not cfg.enabled or not (to := number(phone)):
+    if not cfg.enabled or not (targets := numbers(phone)):
         return "способ выключен или номер изменён"
+    text = message(code(req.id, req.challenge))
+    errors = [await _send_retry(cfg, secret, to, text) for to in targets]
+    return None if None in errors else errors[0]   # хотя бы на один номер код ушёл — вход можно закончить
+
+
+async def _send_retry(cfg: Sms, secret: str, to: str, text: str) -> str | None:
     for attempt in range(3):
         try:
-            await send(cfg, secret, to, message(code(req.id, req.challenge)))
+            await send(cfg, secret, to, text)
             return None
         except NotSent as exc:
             if attempt == 2:

@@ -534,3 +534,45 @@ def test_openvpn_script_token_states(state, code, tmp_path):
     script = Path(__file__).resolve().parents[2] / "integrations" / "openvpn" / "mfa-gate-openvpn.sh"
     env = {"PATH": os.environ["PATH"], "session_state": state, "MFA_GATE_OPENVPN_CONF": str(tmp_path / "none")}
     assert subprocess.run(["bash", str(script), "creds"], env=env, timeout=10).returncode == code
+
+
+def test_hotp_token_by_counter():
+    """RFC 4226, приложение D. У нового токена счётчик неизвестен; дальше — только вперёд и не дальше 20 нажатий."""
+    secret = base64.b32encode(b"12345678901234567890").decode()
+    assert totp.verify(secret, "755224", period=0) == 0 and totp.verify(secret, "520489", period=0) == 9
+    assert totp.verify(secret, "287082", 0, period=0) == 1
+    assert totp.verify(secret, "287082", 1, period=0) is None, "принятый код второй раз не проходит"
+    far = totp._hotp(secret, 40)
+    assert totp.verify(secret, far, 9, period=0) is None and totp.verify(secret, far, 20, period=0) == 40
+
+
+def test_messenger_text_without_login():
+    from mfa_gate.models import AuthRequest
+    from mfa_gate.services import messenger
+
+    req = AuthRequest(login="i.petrov", client_name="VPN", resource_name="VPN", source_ip="192.0.2.5")
+    assert "i.petrov" in messenger.request_text(req)
+    hidden = messenger.request_text(req, hide_login=True)
+    assert "i.petrov" not in hidden and "192.0.2.5" in hidden and "Вход: VPN" in hidden
+
+
+def test_radius_clients_behind_one_address_differ_by_nas_identifier():
+    import ipaddress
+    from types import SimpleNamespace
+
+    from mfa_gate.radius.server import RadiusProtocol
+
+    def client(net, nas):
+        return SimpleNamespace(network=ipaddress.ip_network(net), row=SimpleNamespace(nas_identifier=nas))
+
+    office, branch, rest, wide = client("192.0.2.1/32", "office"), client("192.0.2.1/32", "branch"), client("192.0.2.1/32", None), client("192.0.2.0/24", "x")
+    server = SimpleNamespace(clients=[office, branch, rest, wide])
+
+    def pick(ip, nas):
+        return RadiusProtocol._client_for(server, ip, nas)
+
+    assert pick("192.0.2.1", "branch") is branch and pick("192.0.2.1", "office") is office
+    assert pick("192.0.2.1", "other") is rest and pick("192.0.2.1", None) is rest
+    assert pick("192.0.2.9", "branch") is wide and pick("198.51.100.1", "branch") is None
+    server.clients = [office, branch]
+    assert pick("192.0.2.1", "other") is office, "не совпал ни один — отброс с записью в лог делает _process"

@@ -680,6 +680,7 @@ export function pushWait({ start, poll, text, okTitle = 'Вход подтвер
   const fail = (t, d) => {
     stop();
     box.classList.add('is-fail');
+    box.querySelector('.pw-number')?.remove();
     title.textContent = t; textEl.textContent = d; time.textContent = '';
     say(`${t}. ${d}`);
     const again = button('Отправить снова', { kind: 'primary', iconName: 'refresh-cw', onClick: retry });

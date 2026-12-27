@@ -27,7 +27,8 @@ class User(Base):
     login: Mapped[str] = mapped_column(String(255), unique=True, index=True)   # всегда в нижнем регистре
     display_name: Mapped[str] = mapped_column(String(255), default="")
     email: Mapped[str | None] = mapped_column(String(255))
-    phone: Mapped[str | None] = mapped_column(String(64))
+    phone: Mapped[str | None] = mapped_column(String(64))                      # для SMS; несколько номеров — через «;»
+    extra: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))   # свои поля организации
     source: Mapped[str] = mapped_column(String(16), default="local")          # local | ldap
     directory_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("ldap_directories.id", ondelete="SET NULL"))
     external_id: Mapped[str | None] = mapped_column(String(255), index=True)  # objectGUID / entryUUID
@@ -58,6 +59,7 @@ class Group(Base):
     directory_group: Mapped[str | None] = mapped_column(String(1024))
     # «Имя=значение» (packet.REPLY_ATTRIBUTES): передаётся VPN-шлюзу в Access-Accept, шлюз назначает по ним права
     radius_attributes: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    session_minutes: Mapped[int | None] = mapped_column(Integer)               # срок бездействия в личном кабинете; пусто — общий
     created_at: Mapped[datetime] = _created()
 
     users: Mapped[list[User]] = relationship(secondary="user_groups", back_populates="groups", lazy="raise")

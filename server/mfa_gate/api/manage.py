@@ -102,6 +102,10 @@ def csv_download(name: str, header: list[str], stmt: Select, row: Callable[..., 
 ROLE_CODE = f"^({'|'.join(ROLES)}|[0-9a-f]{{32}})$"
 
 
+Extra = Annotated[dict[Annotated[str, Field(min_length=1, max_length=64)], Annotated[str, Field(max_length=256)]],
+                  Field(max_length=20, description="Свои поля организации: табельный номер, подразделение и подобное")]
+
+
 class UserIn(BaseModel):
     login: str = Field(min_length=1, max_length=255, pattern=r"^[^\s/\\]+$")
     source: Literal["local", "ldap"] = "local"
@@ -111,6 +115,7 @@ class UserIn(BaseModel):
     password: str | None = Field(None, min_length=12, max_length=1024)
     admin_role: str | None = Field(None, max_length=32, pattern=ROLE_CODE, description="superadmin, admin, operator, auditor или код своей роли из /roles")
     group_ids: list[uuid.UUID] = []
+    extra: Extra = {}
 
 
 class UserPatch(BaseModel):
@@ -121,10 +126,11 @@ class UserPatch(BaseModel):
     admin_role: str | None = Field(None, max_length=32, pattern=f"^$|{ROLE_CODE}")
     group_ids: list[uuid.UUID] | None = None
     password: str | None = Field(None, min_length=12, max_length=1024)
+    extra: Extra | None = None
 
 
 def user_out(u: User, roles: dict[str, str], *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
-    return {"id": str(u.id), "login": u.login, "display_name": u.display_name, "email": u.email, "phone": u.phone, "source": u.source,
+    return {"id": str(u.id), "login": u.login, "display_name": u.display_name, "email": u.email, "phone": u.phone, "extra": u.extra or {}, "source": u.source,
             "status": u.status, "disabled_by_sync": u.disabled_by_sync, "admin_role": u.admin_role, "admin_role_label": roles.get(u.admin_role or ""),
             "groups": [{"id": str(g.id), "name": g.name} for g in u.groups], "directory_groups": u.directory_groups or [],
             "locked_until": _dt(u.locked_until) if u.locked_until and u.locked_until > datetime.now(UTC) else None,
@@ -222,7 +228,7 @@ async def create_user(body: UserIn, p: Principal = Depends(need("users:write", s
     if await session.scalar(select(User.id).where(User.login == login)):
         raise HTTPException(409, {"code": "exists", "message": "Пользователь с таким логином уже есть"})
     groups = await _pick_groups(session, p, body.group_ids)
-    user = User(login=login, source=body.source, display_name=body.display_name, email=body.email, phone=body.phone,
+    user = User(login=login, source=body.source, display_name=body.display_name, email=body.email, phone=body.phone, extra=body.extra,
                 admin_role=body.admin_role, directory_groups=[], groups=groups)
     if body.source == "local":
         if not body.password:
@@ -296,7 +302,7 @@ async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depend
         await _guard_last_superadmin(session, user)
     if changes.get("status") not in (None, user.status):   # решение администратора: синхронизация такую запись сама не включит
         user.disabled_by_sync = False
-    for f in ("display_name", "email", "phone", "status"):
+    for f in ("display_name", "email", "phone", "extra", "status"):
         if f in changes and changes[f] is not None:
             setattr(user, f, changes[f])
     if body.password or changes.get("status") == "disabled":
@@ -410,7 +416,7 @@ class TokenIn(BaseModel):
     secret: str = Field(max_length=256, description="Секрет токена: Base32 или шестнадцатеричный")
     name: str = Field("Аппаратный токен", min_length=1, max_length=128, description="Например, серийный номер")
     digits: Literal[6, 8] = 6
-    period: Literal[30, 60] = 30
+    period: Literal[0, 30, 60] = Field(30, description="0 — токен по счётчику (HOTP), код меняется по кнопке")
     algorithm: Literal["sha1", "sha256", "sha512"] = "sha1"
     code: str = Field(min_length=6, max_length=8, description="Код, который токен показывает сейчас")
 
@@ -551,6 +557,7 @@ class GroupIn(BaseModel):
     description: str = Field("", max_length=2000)
     directory_group: str | None = Field(None, max_length=1024)
     radius_attributes: list[str] = Field([], max_length=16)
+    session_minutes: int | None = Field(None, ge=5, le=1440, description="Сколько минут бездействия живёт сеанс кабинета; из групп сотрудника действует меньшее")
 
     @field_validator("radius_attributes")
     @classmethod
@@ -560,7 +567,7 @@ class GroupIn(BaseModel):
 
 def group_out(g: Group, members: int = 0) -> dict:
     return {"id": str(g.id), "name": g.name, "description": g.description, "directory_group": g.directory_group,
-            "radius_attributes": g.radius_attributes or [], "members": members}
+            "radius_attributes": g.radius_attributes or [], "session_minutes": g.session_minutes, "members": members}
 
 
 async def _sites_with(session: AsyncSession, group: Group) -> list[SsoApp]:
@@ -614,7 +621,7 @@ async def update_group(group_id: uuid.UUID, body: GroupIn, p: Principal = Depend
 async def delete_group(group_id: uuid.UUID, p: Principal = Depends(need("groups:write")), session: AsyncSession = Depends(get_session)):
     group = _404(await session.get(Group, group_id))
     if used := await _policies_with(session, group):
-        raise HTTPException(409, {"code": "group_in_use", "message": "Группа используется в политиках: "
+        raise HTTPException(409, {"code": "group_in_use", "message": "Группа используется в правилах входа: "
                                   + ", ".join(f"«{x.name}»" for x in used) + ". Сначала уберите её оттуда"})
     if sites := await _sites_with(session, group):
         raise HTTPException(409, {"code": "group_in_use", "message": "По этой группе открыты сайты: "
@@ -682,6 +689,33 @@ class DeskSettings(BaseModel):
         if not desk.HOST_RE.fullmatch(v) or v.lower() in ("localhost", "guacd", "postgres", "api", "desk", "web") or v.startswith(("127.", "169.254.", "0.")):
             raise ValueError("Имя или адрес компьютера — вида pc-12.example.org или 192.0.2.15")
         return v
+
+    @field_validator("fingerprint")
+    @classmethod
+    def _fingerprint(cls, v):
+        """Служба рабочих столов понимает только «sha256:AA:BB:…»: приводим к этому виду то, что копируют из openssl и Windows."""
+        found = []
+        for one in filter(None, (x.strip() for x in v.split(","))):
+            body = re.sub(r"^sha-?(1|256):|[:\s]", "", one.split("=")[-1], flags=re.I)
+            kind = {40: "sha1", 64: "sha256"}.get(len(body))
+            if not kind or not re.fullmatch(r"[0-9A-Fa-f]+", body):
+                raise ValueError("Отпечаток сертификата — SHA-1 (40 знаков) или SHA-256 (64 знака) из 0–9, A–F, двоеточия не обязательны")
+            found.append(f"{kind}:" + ":".join(body[i:i + 2] for i in range(0, len(body), 2)))
+        return ",".join(found)
+
+    @model_validator(mode="after")
+    def _known_host(self):
+        """Служба ждёт строку known_hosts «адрес тип ключ» и не проверяет ed25519: берём из вставленного ключ ECDSA или RSA."""
+        if not self.host_key.strip():
+            self.host_key = ""
+            return self
+        words = [line.split() for line in self.host_key.splitlines() if not line.startswith("#")]
+        keys = {w: line[i + 1] for line in words for i, w in enumerate(line[:-1]) if w == "ssh-rsa" or w.startswith("ecdsa-sha2-")}
+        if not keys:
+            raise ValueError("Нужен ключ ECDSA или RSA: ssh-keyscan -t ecdsa,rsa адрес")
+        kind = min(keys, key=lambda k: k == "ssh-rsa")
+        self.host_key = f"{self.host} {kind} {keys[kind]}"
+        return self
 
 
 class SsoSettings(BaseModel):
@@ -875,7 +909,7 @@ async def delete_resource(resource_id: uuid.UUID, p: Principal = Depends(need("r
     res = _404(await session.get(Resource, resource_id))
     # политика без единственного ресурса стала бы действовать на все ресурсы, а запрет — перестал бы действовать
     if used := [x.name for x in (await session.scalars(select(Policy))).all() if str(res.id) in x.resource_ids]:
-        raise HTTPException(409, {"code": "resource_in_use", "message": "Ресурс используется в политиках: "
+        raise HTTPException(409, {"code": "resource_in_use", "message": "Ресурс используется в правилах входа: "
                                   + ", ".join(f"«{x}»" for x in used) + ". Сначала уберите его оттуда"})
     audit(session, "resource.deleted", actor=p.name, target=res.name, ip=p.ip, severity="warning")
     # ключ привязан к этому ресурсу: оставшись без него, он подошёл бы к любому
@@ -989,9 +1023,12 @@ def _upstream(client: RadiusClient, body: RadiusClientIn) -> dict | None:
 async def _save_radius(session: AsyncSession, client: RadiusClient, body: RadiusClientIn, actor: Principal) -> str | None:
     client.upstream = _upstream(client, body)
     body.resource_id = await client_resource(session, client, body, actor, "vpn", "radius_client")
-    # один адрес — один клиент: иначе неясно, каким секретом проверять пакет (разные по размеру сети допустимы — выигрывает более узкая)
-    if await session.scalar(select(RadiusClient.id).where(RadiusClient.address == body.address, RadiusClient.id != client.id)):
-        raise HTTPException(409, {"code": "address_in_use", "message": f"Адрес {body.address} уже назначен другому RADIUS-клиенту"})
+    # один адрес и один NAS-Identifier — один клиент: иначе неясно, каким секретом проверять пакет (разные по размеру сети допустимы — выигрывает более узкая)
+    body.nas_identifier = body.nas_identifier or None
+    if await session.scalar(select(RadiusClient.id).where(RadiusClient.address == body.address, RadiusClient.id != client.id,
+                                                          RadiusClient.nas_identifier.is_not_distinct_from(body.nas_identifier))):
+        raise HTTPException(409, {"code": "address_in_use", "message": f"Адрес {body.address} уже назначен другому RADIUS-клиенту. "
+                                  "Несколько клиентов за одним адресом различаются по NAS-Identifier: задайте каждому свой"})
     for k in ("resource_id", "name", "address", "nas_identifier", "first_factor", "ask_method", "offer_setup", "enabled"):
         setattr(client, k, getattr(body, k))
     if body.secret or not client.secret_enc:
@@ -1178,6 +1215,7 @@ class OrganizationIn(BaseModel):
     """Меняются только переданные поля."""
     timezone: str | None = Field(None, max_length=64)
     number_match: bool | None = Field(None, description="Телефон спрашивает двузначное число с экрана входа")
+    hide_login: bool | None = Field(None, description="Не писать логин сотрудника в запросах Telegram и MAX")
 
     @field_validator("timezone")
     @classmethod
@@ -1193,6 +1231,7 @@ async def get_organization(_: Principal = Depends(need("policies:read", scoped=T
     old_phones — у скольких активных телефонов приложение ещё не умеет спросить число."""
     zone = await organization_timezone(session)
     return {"timezone": zone.key, "now": datetime.now(zone).isoformat(), "number_match": await authflow.number_match(session),
+            "hide_login": await authflow.organization_flag(session, "hide_login"),
             "old_phones": await session.scalar(select(func.count()).select_from(Device).where(Device.status == "active", ~Device.number_match)),
             "timezones": sorted({zone.key, "UTC"} | {z for z in available_timezones() if "/" in z and not z.startswith("Etc/")})}
 
@@ -1644,7 +1683,7 @@ async def _sms_out(session: AsyncSession) -> dict:
     phones = (await session.scalars(select(User.phone).where(User.status == "active"))).all()
     rules = (await session.scalars(select(Policy.name).where(Policy.enabled, Policy.action == "mfa", Policy.methods.contains(["sms"])).order_by(Policy.priority))).all()
     return cfg.model_dump() | {"has_secret": bool(secret), "error": beat.info.get("error") if beat and cfg.enabled else None,
-                               "with_phone": sum(bool(sms.number(x)) for x in phones), "total": len(phones), "rules": rules}
+                               "with_phone": sum(bool(sms.numbers(x)) for x in phones), "total": len(phones), "rules": rules}
 
 
 @router.get("/sms", tags=["sms"])

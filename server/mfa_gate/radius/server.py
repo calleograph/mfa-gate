@@ -103,11 +103,16 @@ class RadiusProtocol(asyncio.DatagramProtocol):
         clients.sort(key=lambda c: c.network.prefixlen, reverse=True)
         self.clients, self.loaded_at = clients, time.monotonic()
 
-    def _client_for(self, ip: str) -> Client | None:
+    def _client_for(self, ip: str, nas_id: str | None = None) -> Client | None:
         addr = ipaddress.ip_address(ip)
         if getattr(addr, "ipv4_mapped", None):
             addr = addr.ipv4_mapped
-        return next((c for c in self.clients if addr.version == c.network.version and addr in c.network), None)
+        hits = [c for c in self.clients if addr.version == c.network.version and addr in c.network]
+        if not hits:
+            return None
+        # один адрес — несколько клиентов (шлюзы за NAT): различаются по NAS-Identifier; клиент без него принимает остальных
+        same = [c for c in hits if c.network.prefixlen == hits[0].network.prefixlen]
+        return next((c for c in same if c.row.nas_identifier == nas_id), None) or next((c for c in same if not c.row.nas_identifier), same[0])
 
     def _send(self, data: bytes, addr) -> None:
         if self.transport is not None:
@@ -136,6 +141,7 @@ class RadiusProtocol(asyncio.DatagramProtocol):
             self.stats["dropped"] += 1
             return
 
+        client = self._client_for(addr[0], pkt.text(rp.NAS_IDENTIFIER))
         # подлинность — до кэша повторов: мусор и подделки не должны его раздувать
         ma = rp.verify_message_authenticator(data, pkt, client.secret)
         if ma is False or (ma is None and (pkt.code == rp.STATUS_SERVER or settings().radius_require_message_authenticator)):

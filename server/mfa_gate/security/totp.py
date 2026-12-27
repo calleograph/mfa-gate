@@ -17,6 +17,8 @@ from urllib.parse import quote
 STEP_S = 30
 DIGITS = 6
 WINDOW = 1                       # допускаются соседние шаги (расхождение часов до ±30 с)
+HOTP_AHEAD = 20                  # на сколько нажатий токен по счётчику может уйти вперёд
+HOTP_FIRST = 1000                # то же при привязке: токен могли проверять на заводе и у поставщика
 
 
 def new_secret() -> str:
@@ -54,9 +56,13 @@ def verify(secret: str, code: str, last_step: int | None = None, at: float | Non
     code = "".join(ch for ch in code if ch.isdigit())
     if len(code) != digits:
         return None
-    now = int((time.time() if at is None else at) // period)
+    if period:
+        now = int((time.time() if at is None else at) // period)
+        steps = range(now - WINDOW, now + WINDOW + 1)
+    else:   # HOTP (RFC 4226): шаг — счётчик токена. Кнопку могли нажимать впустую, поэтому смотрим вперёд; у нового токена счётчик неизвестен
+        steps = range(HOTP_FIRST) if last_step is None else range(last_step + 1, last_step + 1 + HOTP_AHEAD)
     hit: int | None = None
-    for step in range(now - WINDOW, now + WINDOW + 1):          # без раннего выхода: время проверки не зависит от совпадения
+    for step in steps:          # без раннего выхода: время проверки не зависит от совпадения
         if hmac.compare_digest(_hotp(secret, step, digits, algorithm), code) and (last_step is None or step > last_step):
             hit = step
     return hit

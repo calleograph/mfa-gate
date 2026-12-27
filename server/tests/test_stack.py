@@ -21,6 +21,7 @@ import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -414,6 +415,11 @@ def test_radius_client_without_resource_creates_it(ctx):
         assert res["name"] == name and res["kind"] == "vpn"
         upd = ctx.ok(ctx.api.put(f"/api/v1/radius-clients/{rc['id']}", json={"name": name, "address": "198.51.100.77/32", "enabled": False}))
         assert upd["resource_id"] == res["id"]
+        # за тем же адресом второй шлюз: только со своим NAS-Identifier
+        twin = {"name": f"{name}-2", "address": "198.51.100.77/32"}
+        assert ctx.api.post("/api/v1/radius-clients", json=twin).status_code == 409
+        second = ctx.ok(ctx.api.post("/api/v1/radius-clients", json=twin | {"nas_identifier": "branch"}), 201)
+        ctx.api.delete(f"/api/v1/radius-clients/{second['id']}")
     finally:
         ctx.api.delete(f"/api/v1/radius-clients/{rc['id']}")
 
@@ -1158,3 +1164,28 @@ def test_hardware_token(ctx):
     assert portal.login(f"hard-token-{RUN}")["stage"] == "mfa"
     assert portal.post("/mfa", {"code": now()}).status_code != 200, "код, принятый при привязке, повторно не годится"
     assert ctx.ok(portal.post("/mfa", {"code": now(60)}))["stage"] == "ready"
+
+
+def test_group_session_custom_fields_and_counter_token(ctx):
+    """Срок кабинета по группе, свои поля карточки и аппаратный токен по счётчику."""
+    user = ctx.user("shortly", extra={"Табельный номер": "00421"})
+    assert user["extra"] == {"Табельный номер": "00421"}
+    assert ctx.ok(ctx.api.patch(f"/api/v1/users/{user['id']}", json={"extra": {"Кабинет": "7"}}))["extra"] == {"Кабинет": "7"}
+    assert ctx.api.patch(f"/api/v1/users/{user['id']}", json={"extra": {f"f{i}": "" for i in range(21)}}).status_code == 422
+
+    secret = base64.b32encode(os.urandom(20)).decode().rstrip("=")
+    token = {"secret": secret, "name": "SN 1", "period": 0, "code": totp._hotp(secret, 3)}
+    ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp/token", json=token), 201)
+
+    group = ctx.ok(ctx.api.post("/api/v1/groups", json={"name": f"short-{RUN}", "session_minutes": 7}), 201)
+    assert group["session_minutes"] == 7
+    assert ctx.api.post("/api/v1/groups", json={"name": f"bad-{RUN}", "session_minutes": 1}).status_code == 422
+    ctx.ok(ctx.api.patch(f"/api/v1/users/{user['id']}", json={"group_ids": [group["id"]]}))
+    p = Portal()
+    p.login(f"shortly-{RUN}")
+    st = ctx.ok(p.post("/mfa", {"code": totp._hotp(secret, 4)}))
+    left = datetime.fromisoformat(st["expires_at"]) - datetime.now(UTC)
+    assert timedelta(minutes=6) < left < timedelta(minutes=8)
+    q = Portal()
+    q.login(f"shortly-{RUN}")
+    assert q.post("/mfa", {"code": totp._hotp(secret, 4)}).status_code == 401, "код счётчика одноразовый"

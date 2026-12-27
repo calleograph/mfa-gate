@@ -92,7 +92,7 @@ export const radiusFields = ({ resources }, row) => [
     hint: 'Если у сотрудника есть и телефон, и код, шлюз спросит, чем подтвердить вход. Он же покажет число, если включена сверка числа. Включайте, только если шлюз умеет показывать дополнительный запрос (Access-Challenge): иначе такие сотрудники не войдут.' },
   { name: 'offer_setup', type: 'switch', label: 'Подсказывать, где подключить телефон', default: false,
     hint: 'У сотрудника ещё нет ни одного способа подтверждения — вместо отказа окно VPN покажет адрес личного кабинета. Он подключит телефон, нажмёт ОК и войдёт. Действуют обычные ограничения первой настройки (сеть и группы). Шлюз должен уметь показывать дополнительный запрос.' },
-  { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе.' },
+  { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе. Шлюзы за одним адресом различаются по нему.' },
   { name: 'enabled', type: 'switch', label: 'Шлюз включён', default: true },
 ];
 export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), offer_setup: Boolean(v.offer_setup), secret: v.secret || null, enabled: v.enabled,

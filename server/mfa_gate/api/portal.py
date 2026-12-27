@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session, sessionmaker
-from ..models import AdminSession, AuthRequest, Device, LdapDirectory, MessengerLink, OneTimeToken, SecurityKey, SsoApp, TotpFactor, User
+from ..models import AdminSession, AuthRequest, Device, Group, LdapDirectory, MessengerLink, OneTimeToken, SecurityKey, SsoApp, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
 from ..services import authflow, branding, desk, ldap, messenger, sso, vpn, webauthn, webgate
@@ -102,8 +102,9 @@ async def _state(session: AsyncSession, row: AdminSession, user: User, request: 
     rp = _rp(request)
     if row.kind != "portal":   # сначала новый пароль: ни настройки способов входа, ни кабинета до него нет
         ways = await _login_ways(session, user, request) + (["backup"] if (await _factors(session, user))["backup_codes_left"] else [])
+        directory = row.mfa_passed and row.kind == "reset" and await _password_directory(session, user, "password_reset")
         return {"login": user.login, "display_name": user.display_name, "csrf": row.csrf, "stage": "password" if row.mfa_passed else "mfa",
-                "mode": row.kind, "login_methods": ways, "expires_at": row.expires_at.isoformat()}
+                "mode": row.kind, "login_methods": ways, "expires_at": row.expires_at.isoformat(), "unlock": bool(directory and directory.kind == "ad")}
     factors = await _factors(session, user)
     login_methods = await _login_ways(session, user, request) + (["backup"] if factors["backup_codes_left"] else [])
     denied = None
@@ -140,16 +141,18 @@ async def _session(request: Request, session: AsyncSession, *, stages: tuple[str
         if state["stage"] != "enroll":
             raise HTTPException(403, {"code": "enroll_not_allowed", "message": "Настройка без второго фактора недоступна",
                                       "reason": state["enroll_denied"] or state["stage"]})
-    elif row.kind == "portal" and row.mfa_passed and row.expires_at - datetime.now(UTC) < timedelta(minutes=settings().admin_session_minutes - 1):
-        row.expires_at = datetime.now(UTC) + timedelta(minutes=settings().admin_session_minutes)   # скользящий срок
-        await session.commit()
+    elif row.kind == "portal" and row.mfa_passed:
+        minutes = await _minutes(session, user)
+        if abs(row.expires_at - datetime.now(UTC) - timedelta(minutes=minutes)) > timedelta(minutes=1):   # скользящий срок, без записи на каждый запрос
+            row.expires_at = datetime.now(UTC) + timedelta(minutes=minutes)
+            await session.commit()
     return row, user
 
 
 async def _confirmed(session: AsyncSession, row: AdminSession, user: User, request: Request, method: str) -> dict:
     ip = client_ip(request)
     row.mfa_passed, row.method, row.confirmed_at = True, "totp" if method == "totp_setup" else method, datetime.now(UTC)
-    row.expires_at = datetime.now(UTC) + timedelta(minutes=settings().admin_session_minutes if row.kind == "portal" else PENDING_MINUTES)
+    row.expires_at = datetime.now(UTC) + timedelta(minutes=await _minutes(session, user) if row.kind == "portal" else PENDING_MINUTES)
     user.last_login_at, user.failed_attempts, user.locked_until = datetime.now(UTC), 0, None
     audit(session, "portal.login", actor=user.login, ip=ip, method=method, **({"password_expired": True} if row.kind == "expired" else {}))
     await session.commit()
@@ -188,6 +191,15 @@ async def app_download(session: AsyncSession = Depends(get_session)):
 
 
 ANY_KIND = ("portal", "expired", "reset")
+
+
+async def _minutes(session: AsyncSession, user: User) -> int:
+    """Срок бездействия кабинета: меньший из заданных в группах сотрудника, иначе общий."""
+    limited = (await session.scalars(select(Group).where(Group.session_minutes.is_not(None)))).all()
+    if limited:
+        mine = await sso.user_groups(session, user)
+        return min((g.session_minutes for g in limited if g.name in mine), default=settings().admin_session_minutes)
+    return settings().admin_session_minutes
 
 
 def _open(request: Request, response: Response, session: AsyncSession, user: User, kind: str, ip: str) -> AdminSession:
@@ -462,6 +474,29 @@ async def _password_session(request: Request, session: AsyncSession) -> tuple[Ad
     return row, user, directory
 
 
+@router.post("/password/unlock")
+async def password_unlock(request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    """Пароль помнят, но домен заблокировал запись: после подтверждения телефоном или кодом снимается только блокировка."""
+    row, user, directory = await _password_session(request, session)
+    ip = client_ip(request)
+    if row.kind != "reset" or directory.kind != "ad":
+        raise HTTPException(403, {"code": "not_available", "message": "Снять блокировку здесь нельзя. Обратитесь к администратору."})
+    await check_login_rate(session, ip, user.login)
+    await check_lock(session, user)
+    await session.commit()
+    try:
+        await ldap.unlock(directory, user.login, user.external_id)
+    except ldap.LdapError as exc:
+        audit(session, "portal.password_failed", actor=user.login, ip=ip, result="fail", severity="warning", reason=exc.code, mode="unlock", detail=exc.detail)
+        await session.commit()
+        raise _password_error(exc) from None
+    audit(session, "portal.account_unlocked", actor=user.login, ip=ip, severity="warning", method=row.method)
+    await session.delete(row)
+    response.delete_cookie(PORTAL_COOKIE, path="/")
+    await session.commit()
+    return {"ok": True}
+
+
 @router.get("/password")
 async def password_rules(request: Request, session: AsyncSession = Depends(get_session)):
     """Требования домена к новому паролю."""
@@ -509,7 +544,7 @@ async def password_change(body: NewPasswordIn, request: Request, response: Respo
         await session.commit()
         return {"ok": True, "unlocked": unlocked}
     if row.kind == "expired":
-        row.kind, row.expires_at = "portal", datetime.now(UTC) + timedelta(minutes=settings().admin_session_minutes)
+        row.kind, row.expires_at = "portal", datetime.now(UTC) + timedelta(minutes=await _minutes(session, user))
     await session.commit()
     return {"ok": True, "me": await _state(session, row, user, request)}
 

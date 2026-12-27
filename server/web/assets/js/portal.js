@@ -192,7 +192,11 @@ function authScreen(message, state) {
     const f = form(passwordFields(rules, reset));
     const errBox = h('div', { 'aria-live': 'polite' });
     const submit = button('Сменить пароль', { kind: 'primary', type: 'submit' });
-    const frm = h('form', { class: 'auth-panel', novalidate: true }, f.el, errBox, submit);
+    const unlock = st.unlock ? h('div', { class: 'auth-alt' }, button('Пароль помню — только снять блокировку', { kind: 'ghost', onClick: (e) => busy(e.currentTarget, async () => {
+      clear(errBox);
+      try { await post('/portal/password/unlock'); passwordStep('Блокировка снята. Войдите со своим паролем.', 'ok'); } catch (err) { if (!handled(err)) errBox.append(notice('error', err.message)); }
+    }) })) : null;
+    const frm = h('form', { class: 'auth-panel', novalidate: true }, f.el, errBox, submit, unlock);
     frm.addEventListener('submit', (e) => {
       e.preventDefault();
       clear(errBox);

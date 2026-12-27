@@ -346,9 +346,13 @@ async def push_flooded(session: AsyncSession, user: User) -> bool:
 NUMBER_TRIES = 3
 
 
-async def number_match(session: AsyncSession) -> bool:
+async def organization_flag(session: AsyncSession, name: str) -> bool:
     row = await session.get(Setting, "organization")
-    return bool(row and row.value.get("number_match"))
+    return bool(row and row.value.get(name))
+
+
+async def number_match(session: AsyncSession) -> bool:
+    return await organization_flag(session, "number_match")
 
 
 async def start_push(session: AsyncSession, user: User, req: AuthRequest, devices, number: bool = False) -> None:
@@ -390,7 +394,7 @@ async def user_methods(session: AsyncSession, user: User, allowed, rp: str | Non
         ready.add("push")
     if await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1)):
         ready.add("totp")
-    if "sms" in allowed and sms.number(user.phone) and await sms.enabled(session):
+    if "sms" in allowed and sms.numbers(user.phone) and await sms.enabled(session):
         ready.add("sms")
     if rp and await session.scalar(select(SecurityKey.id).where(SecurityKey.user_id == user.id, SecurityKey.rp_id == rp).limit(1)):
         ready.add("webauthn")

@@ -295,7 +295,7 @@ async function createUser(ctx) {
     ctx.me.group_scope && groups ? { name: 'group_ids', type: 'checks', label: 'Группы', required: true, options: groups, hint: 'Ваша роль видит только сотрудников этих групп: выберите хотя бы одну.' } : null,
     { type: 'more', label: 'Дополнительно' },
     { name: 'email', label: 'Почта', type: 'email', half: true },
-    { name: 'phone', label: 'Телефон', type: 'tel', half: true },
+    { name: 'phone', label: 'Телефон', type: 'tel', half: true, hint: 'Несколько номеров — через «;»: код по SMS уйдёт на каждый.' },
     groups && !ctx.me.group_scope ? { name: 'group_ids', type: 'checks', label: 'Группы', options: groups, emptyText: 'Групп пока нет — их можно создать в разделе «Группы».' } : null,
     roles ? { name: 'admin_role', type: 'select', label: 'Роль в панели управления', options: roles, hint: 'Администратор обязан подключить второй фактор при первом входе.' } : null,
   ].filter(Boolean);
@@ -404,9 +404,9 @@ function addToken(u, onDone) {
       { name: 'secret', label: 'Секрет токена', required: true, mono: true, hint: 'Его присылает поставщик вместе с токеном: Base32 или шестнадцатеричный.' },
       { name: 'name', label: 'Номер токена', required: true, placeholder: 'SN 2308123456', hint: 'Чтобы понять, какой токен у кого.' },
       { name: 'code', label: 'Код на экране токена', required: true, mono: true, inputmode: 'numeric', hint: 'Тот, что показывает сейчас.' },
-      { type: 'more', label: 'Если код не шестизначный или меняется раз в минуту' },
+      { type: 'more', label: 'Если код не шестизначный или меняется не раз в 30 секунд' },
       { name: 'digits', type: 'select', label: 'Цифр в коде', half: true, default: '6', options: [{ value: '6', label: '6' }, { value: '8', label: '8' }] },
-      { name: 'period', type: 'select', label: 'Код меняется раз в', half: true, default: '30', options: [{ value: '30', label: '30 секунд' }, { value: '60', label: '60 секунд' }] },
+      { name: 'period', type: 'select', label: 'Код меняется раз в', half: true, default: '30', options: [{ value: '30', label: '30 секунд' }, { value: '60', label: '60 секунд' }, { value: '0', label: 'по кнопке (по счётчику, HOTP)' }] },
       { name: 'algorithm', type: 'select', label: 'Алгоритм', default: 'sha1', options: [{ value: 'sha1', label: 'SHA-1 (обычный)' }, { value: 'sha256', label: 'SHA-256' }, { value: 'sha512', label: 'SHA-512' }] },
     ],
     async onSubmit(v) {
@@ -526,6 +526,7 @@ export async function userCard(ctx) {
       h('dt', { text: 'Логин' }), h('dd', null, h('span', { class: 'mono', text: u.login })),
       h('dt', { text: 'Почта' }), h('dd', { text: u.email || '—' }),
       h('dt', { text: 'Телефон' }), h('dd', { text: u.phone || '—' }),
+      Object.entries(u.extra || {}).map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v || '—' })]),
       h('dt', { text: 'Источник' }), h('dd', { text: SOURCE[u.source] || u.source }),
       h('dt', { text: 'Роль' }), h('dd', { text: u.admin_role_label || 'Нет доступа к панели' }),
       h('dt', { text: 'Группы' }), h('dd', null, u.groups.length ? h('div', { class: 'chips' }, u.groups.map((g) => chip(g.name))) : '—'),
@@ -561,18 +562,23 @@ async function editUser(ctx, u) {
   const fields = [
     { name: 'display_name', label: 'Имя', half: true },
     { name: 'email', label: 'Почта', type: 'email', half: true },
-    { name: 'phone', label: 'Телефон', type: 'tel', half: true },
+    { name: 'phone', label: 'Телефон', type: 'tel', half: true, hint: 'Несколько номеров — через «;»: код по SMS уйдёт на каждый.' },
     { name: 'status', type: 'select', label: 'Состояние', half: true, options: [{ value: 'active', label: 'Активен' }, { value: 'disabled', label: 'Отключён — вход запрещён' }] },
     groups ? { name: 'group_ids', type: 'checks', label: 'Группы', options: groups, emptyText: 'Групп пока нет.' } : null,
     roles ? { name: 'admin_role', type: 'select', label: 'Роль в панели управления', options: roles } : null,
     local ? { name: 'password', label: 'Новый пароль', type: 'password', autocomplete: 'new-password', trim: false, hint: 'Оставьте пустым, чтобы не менять. Не короче 12 символов.' } : null,
     !local ? { type: 'node', node: notice('info', 'Пароль доменного пользователя меняется в каталоге. Имя, почта и телефон обновятся из каталога при следующем входе.') } : null,
+    { name: 'extra', type: 'textarea', rows: 3, label: 'Свои поля', placeholder: 'Табельный номер: 00421', hint: 'По одному на строку: «Название: значение». Не больше 20.' },
   ].filter(Boolean);
   formDialog({
     title: 'Изменить пользователя', subtitle: u.login, size: 'lg', fields,
-    values: { ...u, group_ids: u.groups.map((g) => g.id), admin_role: u.admin_role || '' },
+    values: { ...u, group_ids: u.groups.map((g) => g.id), admin_role: u.admin_role || '', extra: Object.entries(u.extra || {}).map(([k, v]) => `${k}: ${v}`).join('\n') },
     async onSubmit(v) {
-      const body = { display_name: v.display_name, email: v.email || null, phone: v.phone || null, status: v.status };
+      const extra = Object.fromEntries((v.extra || '').split('\n').filter((line) => line.trim()).map((line) => {
+        const [name, ...rest] = line.split(':');
+        return [name.trim(), rest.join(':').trim()];
+      }));
+      const body = { display_name: v.display_name, email: v.email || null, phone: v.phone || null, status: v.status, extra };
       if (v.group_ids) body.group_ids = v.group_ids;
       if (canRoles(can) && (v.admin_role || '') !== (u.admin_role || '')) body.admin_role = v.admin_role;
       if (v.password) body.password = v.password;
