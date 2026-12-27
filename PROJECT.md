@@ -11,7 +11,7 @@
 - Push: решение подписывается ключом ECDSA P-256 из Android Keystore (биометрия), push — только сигнал. Провайдеры FCM / HMS / UnifiedPush / long-poll.
 - Сессии: одна таблица `admin_sessions` с видом `admin|portal`, у каждого вида свой cookie (`mfa_gate_session`, `mfa_gate_portal`).
 - Публикация: внутренний адрес `MFA_GATE_PUBLIC_URL` (кабинет и панель), внешний `MFA_GATE_DEVICE_URL` только для `/api/device/` (сервер на этом хосте отдаёт только Device API). Карта адресов — `services/publication.py`, экран «Адреса».
-- Решения зафиксированы в `docs/adr/` (28 ADR), модель угроз — `docs/threat-model.md`, схема для сетевиков — `docs/network.md`.
+- Решения зафиксированы в `docs/adr/` (32 ADR), модель угроз — `docs/threat-model.md`, схема для сетевиков — `docs/network.md`.
 
 ## Важные каталоги и файлы
 - `server/mfa_gate/` — `config.py` (переменные MFA_GATE_*), `models.py`, `api/` (`auth.py` вход администратора и интеграционный API, `portal.py` личный кабинет, `manage.py` управление, `device.py` Device API, `deps.py` права, сессии и аутентификация), `radius/` (`packet.py` кодек, `server.py`), `services/` (`authflow`, `policy`, `ldap`, `push`, `events`, `audit`, `health`, `publication`), `security/` (`totp`, `secretbox`, `crypto`), `worker.py`, `cli.py`.
