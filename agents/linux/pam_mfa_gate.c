@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <security/pam_appl.h>
 #include <security/pam_ext.h>
 #include <security/pam_modules.h>
@@ -105,8 +106,11 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
     }
     if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS || !user || !*user)
         return PAM_USER_UNKNOWN;
-    if (caller && (pam_get_item(pamh, PAM_RUSER, (const void **)&user) != PAM_SUCCESS || !user || !*user))
-        return PAM_USER_UNKNOWN;
+    if (caller) { /* по uid, а не по PAM_RUSER: его заполняет не всякая su */
+        struct passwd *me = getpwuid(getuid());
+        if (!me || !(user = strdupa(me->pw_name)))
+            return PAM_USER_UNKNOWN;
+    }
     pam_get_item(pamh, PAM_RHOST, (const void **)&rhost);
     if (ask_password && pam_get_authtok(pamh, PAM_AUTHTOK, &password, NULL) != PAM_SUCCESS)
         return PAM_AUTH_ERR;

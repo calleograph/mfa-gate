@@ -294,7 +294,7 @@ func (c *changes) sshd(cfg *Config) (ours bool, err error) {
 }
 
 func sshdText(cfg *Config) string {
-	s := "# MFA Gate: вход с паролем идёт через PAM, где спрашивается второй фактор\nUsePAM yes\nKbdInteractiveAuthentication yes\nPasswordAuthentication no\n"
+	s := "# MFA Gate: вход с паролем идёт через PAM, где спрашивается второй фактор\nUsePAM yes\nKbdInteractiveAuthentication yes\nChallengeResponseAuthentication yes\nPasswordAuthentication no\n" // ChallengeResponse — то же самое для OpenSSH до 8.7
 	if cfg.Keys == "mfa" {
 		s += "AuthenticationMethods publickey,keyboard-interactive keyboard-interactive\n"
 	}
