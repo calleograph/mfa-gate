@@ -1,7 +1,7 @@
 // «Добавить ресурс»: каталог того, что можно защитить. Плитка сразу открывает нужную форму — знать про RADIUS и ключи API заранее не надо.
 import { get, post } from '../api.js';
 import { h, icon, button, modal, formDialog, secretDialog, secretBox, notice, toast, toastError } from '../ui.js';
-import { radiusFields, radiusBody } from './integrations.js';
+import { radiusFields, radiusBody, radiusReady } from './integrations.js';
 import { connectServer } from './servers.js';
 import { RESOURCE_PROTOCOL } from '../labels.js';
 
@@ -40,6 +40,7 @@ const VPN = [
 const SERVERS = [
   { icon: 'terminal', title: 'Linux', text: 'Вход по SSH.', perm: 'apiclients:write', open: (d) => connectServer(d.reload, 'linux') },
   { icon: 'monitor', title: 'Windows', text: 'Удалённый рабочий стол (RDP) и вход за самим компьютером.', perm: 'apiclients:write', open: (d) => connectServer(d.reload, 'windows') },
+  { icon: 'network', title: 'Программа по LDAP', text: 'Умеет проверять вход только в домене по LDAP.', perm: 'ldap:write', open: () => { location.hash = '#/ldap-proxy'; } },
   { icon: 'circle-dashed', title: 'Только название', text: 'Чтобы задать правила заранее: подключите к нему что-нибудь позже.', open: (d) => d.openForm() },
 ];
 
@@ -67,12 +68,12 @@ async function radiusForm({ reload }, title, guide) {
   formDialog({
     title: title === 'Другой шлюз' ? 'Подключить шлюз' : `Подключить ${title}`, submitLabel: 'Подключить',
     fields: [{ type: 'node', node: guideLink(guide) }, ...radiusFields({ resources })],
-    values: title === 'Другой шлюз' ? {} : { name: title },
+    values: title === 'Другой шлюз' ? {} : { name: title }, onReady: radiusReady,
     async onSubmit(v) {
       const res = await post('/radius-clients', radiusBody(v));
       const { hostname } = new URL(await publicUrl());
       const port = await get('/system/publication').then((p) => p.items.find((x) => x.id === 'radius').address).catch(() => 'UDP 1812');
-      secretDialog({ title: `«${res.name}»: настройте шлюз`, intro: 'Укажите на шлюзе сервер RADIUS с этими параметрами. Способ проверки пароля — PAP, время ожидания ответа — не меньше 60 секунд.',
+      secretDialog({ title: `«${res.name}»: настройте шлюз`, intro: `Укажите на шлюзе сервер RADIUS с этими параметрами. ${res.upstream ? 'Способ проверки пароля оставьте прежний' : 'Способ проверки пароля — PAP'}, время ожидания ответа — не меньше 60 секунд.`,
         items: [{ label: 'Сервер RADIUS', value: hostname }, { label: 'Порт (UDP)', value: port.replace(/\D/g, '') }, res.secret ? { label: 'Общий секрет (shared secret)', value: res.secret } : null].filter(Boolean) });
       reload();
     },

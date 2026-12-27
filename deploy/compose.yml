@@ -37,6 +37,8 @@ x-app: &app
     MFA_GATE_KEY_DOMAIN: ${MFA_GATE_KEY_DOMAIN:-}
     MFA_GATE_WEB_TLS: ${MFA_GATE_WEB_TLS:-acme}
     MFA_GATE_DESKTOPS: ${MFA_GATE_DESKTOPS:-false}
+    MFA_GATE_LDAP_PROXY: ${MFA_GATE_LDAP_PROXY:-false}
+    MFA_GATE_PUBLISHED_LDAP: ${MFA_GATE_LDAP_PROXY_BIND:-0.0.0.0}:${MFA_GATE_LDAP_PROXY_TLS_PORT:-636},${MFA_GATE_LDAP_PROXY_BIND:-0.0.0.0}:${MFA_GATE_LDAP_PROXY_PORT:-389}
     MFA_GATE_VPN_HOST: ${MFA_GATE_VPN_HOST:-}
     MFA_GATE_VPN_PORT: ${MFA_GATE_VPN_PORT:-1194}
     MFA_GATE_VPN_PROTO: ${MFA_GATE_VPN_PROTO:-udp}
@@ -153,6 +155,22 @@ services:
       timeout: 5s
       retries: 4
       start_period: 20s
+
+  ldap-proxy:   # второй фактор для программ, которые проверяют вход по LDAP: включается командой mfagatectl ldap-proxy on
+    <<: *app
+    command: ["ldap-proxy"]
+    profiles: [ldap-proxy]
+    ports:
+      - "${MFA_GATE_LDAP_PROXY_BIND:-0.0.0.0}:${MFA_GATE_LDAP_PROXY_TLS_PORT:-636}:1636"
+      - "${MFA_GATE_LDAP_PROXY_BIND:-0.0.0.0}:${MFA_GATE_LDAP_PROXY_PORT:-389}:1389"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/ldap-proxy.alive') < 45 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
 
   desk:   # рабочие столы и терминалы в браузере (docs/adr/0024): включаются командой mfagatectl desktops on
     <<: *app

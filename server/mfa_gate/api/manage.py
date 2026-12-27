@@ -872,13 +872,36 @@ async def close_gateway_session(session_id: str = Path(pattern="^[0-9a-f]{16}$")
 
 
 # ---------------------------------------------------------------------------------------------- RADIUS-клиенты
+HOST_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+
+
+class UpstreamIn(BaseModel):
+    host: str = Field(max_length=253, description="Имя или адрес RADIUS-сервера, который проверяет пароль")
+    port: int = Field(1812, ge=1, le=65535)
+    backup: str = Field("", max_length=253, description="Запасной сервер: тот же порт и секрет; пусто — нет")
+    timeout: int = Field(5, ge=1, le=30, description="Секунд на ответ каждого сервера")
+    shared_secret: str | None = Field(None, min_length=8, max_length=128, description="Общий секрет с тем сервером; пусто при изменении — прежний")
+
+    @field_validator("host", "backup")
+    @classmethod
+    def _host(cls, v: str, info) -> str:
+        v = v.strip()
+        try:
+            return str(ipaddress.ip_address(v))
+        except ValueError:
+            if HOST_RE.fullmatch(v) or (not v and info.field_name == "backup"):
+                return v
+            raise ValueError("нужно имя сервера или IP-адрес, без порта") from None
+
+
 class RadiusClientIn(BaseModel):
     resource_id: uuid.UUID | None = Field(None, description="Пусто — ресурс VPN с именем клиента создаётся (или берётся существующий) сам")
     name: str = Field(min_length=1, max_length=255)
     address: str = Field(max_length=64)
     secret: str | None = Field(None, min_length=16, max_length=128, description="Пусто — сгенерировать; показывается один раз")
     nas_identifier: str | None = Field(None, max_length=255)
-    first_factor: Literal["mfa_gate", "gateway"] = "mfa_gate"
+    first_factor: Literal["mfa_gate", "gateway", "radius"] = Field("mfa_gate", description="radius — пароль проверяет другой RADIUS-сервер, см. upstream")
+    upstream: UpstreamIn | None = None
     ask_method: bool = Field(False, description="Предлагать выбор способа через Access-Challenge, если у сотрудника их несколько")
     enabled: bool = True
 
@@ -890,7 +913,8 @@ class RadiusClientIn(BaseModel):
 
 def radius_out(c: RadiusClient) -> dict:
     return {"id": str(c.id), "resource_id": str(c.resource_id), "name": c.name, "address": c.address, "nas_identifier": c.nas_identifier,
-            "first_factor": c.first_factor, "ask_method": c.ask_method, "enabled": c.enabled, "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
+            "first_factor": c.first_factor, "upstream": {k: v for k, v in c.upstream.items() if k != "secret_enc"} if c.upstream else None,
+            "ask_method": c.ask_method, "enabled": c.enabled, "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
 
 
 @router.get("/radius-clients", tags=["radius"])
@@ -899,17 +923,34 @@ async def list_radius(_: Principal = Depends(need("radius:read")), session: Asyn
     return {"items": [radius_out(c) for c in rows], "total": len(rows)}
 
 
-async def _save_radius(session: AsyncSession, client: RadiusClient, body: RadiusClientIn, actor: Principal) -> str | None:
-    if body.resource_id is None and client.resource_id:     # при изменении без ресурса — прежний
-        body.resource_id = client.resource_id
-    elif body.resource_id is None:                          # первый шлюз — без отдельного шага «создать ресурс»
+async def client_resource(session: AsyncSession, client, body, actor: Principal, kind: str, via: str) -> uuid.UUID:
+    """Ресурс клиента RADIUS или LDAP. Не выбран: при изменении — прежний, при создании — с названием клиента, без отдельного шага."""
+    if body.resource_id is None and client.resource_id is None:
         resource = await session.scalar(select(Resource).where(Resource.name == body.name))
         if resource is None:
-            resource = Resource(id=uuid.uuid4(), name=body.name, kind="vpn")
+            resource = Resource(id=uuid.uuid4(), name=body.name, kind=kind)
             session.add(resource)
-            audit(session, "resource.created", actor=actor.name, target=body.name, ip=actor.ip, via="radius_client")
-        body.resource_id = resource.id
-    _404(await session.get(Resource, body.resource_id))
+            audit(session, "resource.created", actor=actor.name, target=body.name, ip=actor.ip, via=via)
+            await session.flush()
+        return resource.id
+    return _404(await session.get(Resource, body.resource_id or client.resource_id)).id
+
+
+def _upstream(client: RadiusClient, body: RadiusClientIn) -> dict | None:
+    if body.first_factor != "radius":
+        return None
+    old = client.upstream or {}
+    missing = ("host", "Укажите RADIUS-сервер, который проверяет пароль") if body.upstream is None else \
+        ("upstream.shared_secret", "Укажите общий секрет с этим сервером") if not (body.upstream.shared_secret or old) else None
+    if missing:
+        raise HTTPException(422, {"code": "validation", "message": missing[1], "fields": [{"field": missing[0], "message": missing[1]}]})
+    secret = box().encrypt(body.upstream.shared_secret, aad=b"radius-upstream:" + str(client.id).encode()) if body.upstream.shared_secret else old["secret_enc"]
+    return body.upstream.model_dump(exclude={"shared_secret"}) | {"secret_enc": secret}
+
+
+async def _save_radius(session: AsyncSession, client: RadiusClient, body: RadiusClientIn, actor: Principal) -> str | None:
+    client.upstream = _upstream(client, body)
+    body.resource_id = await client_resource(session, client, body, actor, "vpn", "radius_client")
     # один адрес — один клиент: иначе неясно, каким секретом проверять пакет (разные по размеру сети допустимы — выигрывает более узкая)
     if await session.scalar(select(RadiusClient.id).where(RadiusClient.address == body.address, RadiusClient.id != client.id)):
         raise HTTPException(409, {"code": "address_in_use", "message": f"Адрес {body.address} уже назначен другому RADIUS-клиенту"})
@@ -1554,5 +1595,6 @@ async def publication(_: Principal = Depends(need("system:read")), session: Asyn
     from ..services.push import build_providers   # noqa: PLC0415
     clients = (await session.scalars(select(RadiusClient).where(RadiusClient.enabled).order_by(RadiusClient.name))).all()
     directories = (await session.scalars(select(LdapDirectory).where(LdapDirectory.enabled).order_by(LdapDirectory.priority))).all()
+    upstreams = [(c.name, [h for h in (c.upstream["host"], c.upstream["backup"]) if h], c.upstream["port"]) for c in clients if c.upstream]
     return pub.build(settings(), [(c.name, c.address, c.first_factor) for c in clients],
-                     [(d.name, list(d.hosts), d.port, d.encryption) for d in directories], list(build_providers()))
+                     [(d.name, list(d.hosts), d.port, d.encryption) for d in directories], list(build_providers()), upstreams)

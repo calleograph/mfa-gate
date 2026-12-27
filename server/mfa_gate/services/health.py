@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import func, select, text
@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..models import Device, Heartbeat, LdapDirectory, NotifyOutbox, RadiusClient, Setting
-from . import notify
+from . import ldap_proxy, notify
 from .messenger import TITLES
 from ..security.crypto import box
 from .push import build_providers
@@ -65,6 +65,8 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         services.append(("web", "Веб-шлюз", "./mfagatectl logs web"))
     if cfg.desktops:
         services.append(("desk", "Рабочие столы в браузере", "./mfagatectl logs desk guacd"))
+    if cfg.ldap_proxy:
+        services.append(("ldap-proxy", "Посредник LDAP", "./mfagatectl logs ldap-proxy"))
     beats = {h.service: h for h in (await session.scalars(select(Heartbeat))).all()}
     now = datetime.now(UTC)
     for service, label, action in services:
@@ -81,8 +83,16 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
             detail = (f"клиентов {info.get('clients', 0)}, запросов {info.get('requests', 0)}, отброшено {info.get('dropped', 0)}"
                       if service == "radius" else f"подключено: {len(info.get('clients', []))}" if service == "vpn"
                       else f"{cfg.web_url}, сайтов: {info.get('sites', 0)}" if service == "web"
-                      else f"открыто сеансов: {info.get('open', 0)}" if service == "desk" else "работает")
+                      else f"открыто сеансов: {info.get('open', 0)}" if service == "desk"
+                      else f"программ: {info.get('clients', 0)}, соединений: {info.get('open', 0)}, отклонено: {info.get('dropped', 0)}" if service == "ldap-proxy"
+                      else "работает")
             out.append(_check(label, "ok", detail))
+
+    if cfg.ldap_proxy and (row := await session.get(Setting, ldap_proxy.KEY)):
+        expires = datetime.fromisoformat(ldap_proxy.describe(row.value)["expires_at"])
+        if expires < now + timedelta(days=21):
+            out.append(_check("Сертификат посредника LDAP", "error" if expires < now else "warning", f"действует до {expires:%d.%m.%Y}",
+                              "Загрузите новый: «Программы по LDAP» → «Сертификат»"))
 
     for kind in (await session.execute(select(Setting.value).where(Setting.key == "messengers"))).scalar() or {}:
         beat = beats.get(f"bot-{kind}")

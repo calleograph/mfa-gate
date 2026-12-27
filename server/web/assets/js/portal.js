@@ -11,7 +11,7 @@ const onAndroid = /Android/.test(navigator.userAgent);
 const onPhone = onAndroid || /iPhone|iPad/.test(navigator.userAgent);
 
 // старые закладки панели (/#/users) — теперь панель живёт по адресу /admin/
-if (/^#\/(users|groups|devices|resources|radius|api-clients|ldap|policies|history|problems|audit|diagnostics|publication)\b/.test(location.hash)) {
+if (/^#\/(users|groups|devices|resources|radius|ldap-proxy|api-clients|ldap|policies|history|problems|audit|diagnostics|publication)\b/.test(location.hash)) {
   location.replace('/admin/' + location.hash);
 }
 
