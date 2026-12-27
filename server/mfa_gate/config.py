@@ -9,6 +9,7 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 INTERNAL_PORT = 8081   # внутренний порт в контейнере; на хосте — MFA_GATE_INTERNAL_PORT (deploy/compose.internal.yml)
+WEB_PORT, WEB_CONTROL_PORT = 8082, 8083   # для контейнера web (docs/adr/0023): кабинет и настройки с проверкой входа; на хост не публикуются
 
 
 class Settings(BaseSettings):
@@ -48,6 +49,10 @@ class Settings(BaseSettings):
     vpn_port: int = 1194
     vpn_proto: Literal["udp", "tcp"] = "udp"
 
+    # веб-шлюз к внутренним сайтам (docs/adr/0023); пустой адрес — выключен
+    web_url: str = ""             # внешний адрес кабинета, куда сайты отправляют сотрудника входить: https://gate.example.org
+    web_tls: Literal["acme", "files", "internal", "off"] = "acme"   # off — HTTPS завершает прокси перед шлюзом
+
     push_fcm_credentials_file: str = ""   # service account JSON для FCM HTTP v1; пусто — FCM выключен
     push_hms_app_id: str = ""
     push_hms_client_secret: str = ""
@@ -64,6 +69,7 @@ class Settings(BaseSettings):
     published_http: str = ""      # адрес:порт хоста для HTTP и RADIUS — только для экрана «Адреса»
     published_internal: str = ""  # адрес:порт хоста внутреннего порта; задан — кабинет, панель и REST API только на нём (docs/adr/0022)
     published_radius: str = ""
+    published_web: str = ""
 
     log_level: str = "INFO"
     docs_enabled: bool = True
@@ -74,6 +80,7 @@ class Settings(BaseSettings):
         if not self.master_key and self.master_key_file:
             self.master_key = Path(self.master_key_file).read_text().strip()
         self.device_url = (self.device_url or self.public_url).rstrip("/")
+        self.web_url = self.web_url.rstrip("/")
         return self
 
 

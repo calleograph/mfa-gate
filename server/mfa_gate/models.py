@@ -133,16 +133,19 @@ class Resource(Base):
 
 
 class SsoApp(Base):
-    """Сайт с единым входом. Название, описание и выключатель — у ресурса: на него же ссылаются политики."""
+    """Сайт каталога: единый вход (oidc, saml) или публикация через веб-шлюз (web). Название, описание и выключатель — у ресурса."""
     __tablename__ = "sso_apps"
     id: Mapped[uuid.UUID] = _id()
     resource_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"), unique=True)
-    protocol: Mapped[str] = mapped_column(String(8))                           # oidc | saml
-    client_id: Mapped[str] = mapped_column(String(512), unique=True)           # SAML: Entity ID сайта
+    protocol: Mapped[str] = mapped_column(String(8))                           # oidc | saml | web
+    client_id: Mapped[str] = mapped_column(String(512), unique=True)           # SAML: Entity ID сайта; web: внешнее имя сайта
     secret_hash: Mapped[str | None] = mapped_column(String(64))                # пусто — сайт без сервера, обязателен PKCE
     redirect_uris: Mapped[list] = mapped_column(JSONB, default=list)           # SAML: адреса ACS
     launch_url: Mapped[str] = mapped_column(String(1024), default="")          # куда ведёт плитка в личном кабинете
     name_id: Mapped[str] = mapped_column(String(16), default="login")          # SAML: login | email
+    groups: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # кому виден и открывается; пусто — всем
+    category: Mapped[str] = mapped_column(String(64), default="", server_default="")   # раздел каталога в кабинете
+    gateway: Mapped[dict | None] = mapped_column(JSONB)                        # web: куда и как направлять запросы (services/webgate.py)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
 
@@ -264,11 +267,13 @@ class PushOutbox(Base):
 class AdminSession(Base):
     __tablename__ = "admin_sessions"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)              # SHA-256 токена cookie
-    kind: Mapped[str] = mapped_column(String(16), default="admin")             # admin | portal — у каждой свой cookie
+    kind: Mapped[str] = mapped_column(String(16), default="admin")             # admin | portal | site — у каждой своя cookie
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     mfa_passed: Mapped[bool] = mapped_column(Boolean, default=False)
     method: Mapped[str | None] = mapped_column(String(16))                     # portal: чем подтверждён вход и когда
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resource_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"))   # site: какой сайт открыт
+    parent_id: Mapped[str | None] = mapped_column(String(64), index=True)      # site: сеанс кабинета, из которого вошли; его конец закрывает и сайты
     csrf: Mapped[str] = mapped_column(String(64))
     ip: Mapped[str | None] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

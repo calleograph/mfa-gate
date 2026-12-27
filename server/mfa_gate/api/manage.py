@@ -5,10 +5,12 @@ import asyncio
 import csv
 import io
 import ipaddress
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from cryptography import x509
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -22,7 +24,7 @@ from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, 
 from ..radius.packet import parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
-from ..services import authflow, events, messenger, sso, vpn
+from ..services import authflow, events, messenger, sso, vpn, webgate
 from ..services.audit import audit
 from ..services.policy import norm_name
 from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
@@ -389,6 +391,11 @@ def group_out(g: Group, members: int = 0) -> dict:
             "radius_attributes": g.radius_attributes or [], "members": members}
 
 
+async def _sites_with(session: AsyncSession, group: Group) -> list[SsoApp]:
+    name = norm_name(group.name)
+    return [a for a in (await session.scalars(select(SsoApp))).all() if name in {norm_name(g) for g in a.groups}]
+
+
 async def _policies_with(session: AsyncSession, group: Group) -> list[Policy]:
     name = norm_name(group.name)
     return [x for x in (await session.scalars(select(Policy))).all()
@@ -422,6 +429,8 @@ async def update_group(group_id: uuid.UUID, body: GroupIn, p: Principal = Depend
     for policy in policies:   # политики ссылаются на группу по имени: без переноса запрет или исключение молча перестали бы действовать
         for field in ("groups", "exclude_groups"):
             setattr(policy, field, [body.name if norm_name(g) == norm_name(group.name) else g for g in getattr(policy, field)])
+    for app in await _sites_with(session, group) if body.name != group.name else []:
+        app.groups = [body.name if norm_name(g) == norm_name(group.name) else g for g in app.groups]
     for k, v in body.model_dump().items():
         setattr(group, k, v)
     audit(session, "group.updated", actor=p.name, target=group.name, ip=p.ip, policies=[x.name for x in policies])
@@ -435,22 +444,62 @@ async def delete_group(group_id: uuid.UUID, p: Principal = Depends(need("groups:
     if used := await _policies_with(session, group):
         raise HTTPException(409, {"code": "group_in_use", "message": "Группа используется в политиках: "
                                   + ", ".join(f"«{x.name}»" for x in used) + ". Сначала уберите её оттуда"})
+    if sites := await _sites_with(session, group):
+        raise HTTPException(409, {"code": "group_in_use", "message": "По этой группе открыты сайты: "
+                                  + ", ".join(f"«{x.resource.name}»" for x in sites) + ". Сначала уберите её оттуда"})
     audit(session, "group.deleted", actor=p.name, target=group.name, ip=p.ip)
     await session.delete(group)
     await session.commit()
 
 
 # ---------------------------------------------------------------------------------------------------- ресурсы
+class GatewaySettings(BaseModel):
+    """Внутренний сайт за веб-шлюзом (services/webgate.py)."""
+    upstream: str = Field(max_length=300, description="Внутренний адрес: https://mail.example.org или http://192.0.2.10:8080")
+    verify_tls: bool = Field(True, description="Проверять сертификат внутреннего сайта")
+    ca_cert: str = Field("", max_length=20_000, description="Сертификат своего центра сертификации, PEM")
+    inner_host: bool = Field(False, description="Передавать сайту его внутреннее имя вместо внешнего (заголовок Host)")
+    send_user: bool = Field(False, description="Передавать сайту логин, имя, почту и группы (X-Remote-User, X-Remote-Name, X-Remote-Email, X-Remote-Groups)")
+    paths: list[str] = Field([], max_length=50, description="Доступны только эти разделы: /owa/*; пусто — весь сайт")
+    open_paths: list[str] = Field([], max_length=50, description="Разделы без входа и второго фактора: /webhook/*")
+    session_hours: int = Field(8, ge=1, le=168, description="Через сколько часов войти заново")
+
+    _upstream = field_validator("upstream")(webgate.check_upstream)
+
+    @field_validator("paths", "open_paths")
+    @classmethod
+    def _paths(cls, v):
+        for path in v:
+            if not webgate.PATH_RE.fullmatch(path) or path.startswith(webgate.PREFIX):
+                raise ValueError(f"«{path[:100]}» — не раздел сайта вида /owa/*")
+        if "/*" in v:
+            raise ValueError("/* — это весь сайт. Для «Доступны только» оставьте список пустым, а открыть без входа весь сайт нельзя")
+        return v
+
+    @field_validator("ca_cert")
+    @classmethod
+    def _ca(cls, v):
+        try:
+            if v.strip() and not [x509.load_der_x509_certificate(der) for der in webgate.pem_certs(v)]:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Нужен сертификат в виде текста: -----BEGIN CERTIFICATE-----…") from None
+        return v.strip()
+
+
 class SsoSettings(BaseModel):
-    """Единый вход на сайт. Протокол после создания не меняется."""
-    protocol: Literal["oidc", "saml"]
-    client_id: str = Field("", max_length=512, description="SAML: Entity ID сайта. OpenID Connect: выдаёт MFA Gate, поле не учитывается")
-    redirect_uris: list[str] = Field(min_length=1, max_length=20, description="Адреса возврата (redirect URI или ACS), сверяются буква в букву")
+    """Сайт каталога: единый вход или публикация через веб-шлюз. Протокол после создания не меняется."""
+    protocol: Literal["oidc", "saml", "web"]
+    client_id: str = Field("", max_length=512, description="SAML: Entity ID сайта. web: внешнее имя, mail.example.org. OpenID Connect: выдаёт MFA Gate")
+    redirect_uris: list[str] = Field([], max_length=20, description="Адреса возврата (redirect URI или ACS), сверяются буква в букву; для web не нужны")
+    groups: list[str] = Field([], max_length=100, description="Кому сайт виден и открывается: группы MFA Gate или домена; пусто — всем сотрудникам")
+    category: str = Field("", max_length=64, description="Раздел каталога в личном кабинете")
+    gateway: GatewaySettings | None = Field(None, description="Только для web")
     public: bool = Field(False, description="OpenID Connect: сайт без серверной части, вместо секрета — PKCE")
     launch_url: str = Field("", max_length=1024, description="Адрес, который открывает плитка в личном кабинете")
     name_id: Literal["login", "email"] = "login"
 
-    @field_validator("redirect_uris", "launch_url")
+    @field_validator("redirect_uris")
     @classmethod
     def _urls(cls, v):
         for url in [v] if isinstance(v, str) else v:
@@ -461,6 +510,21 @@ class SsoSettings(BaseModel):
     @model_validator(mode="after")
     def _entity(self):
         self.client_id = self.client_id.strip()
+        if self.protocol == "web":
+            self.client_id = self.client_id.lower().rstrip(".")
+            if not webgate.HOST_RE.fullmatch(self.client_id):
+                raise ValueError("Внешнее имя сайта — вида mail.example.org, без https:// и порта")
+            if self.gateway is None:
+                raise ValueError("Укажите внутренний адрес сайта")
+            self.launch_url = self.launch_url or "/"
+            if not re.fullmatch(r"/[^\s\\#]*", self.launch_url) or self.launch_url.startswith("//"):
+                raise ValueError("Начальная страница — путь на сайте, например /owa/")
+            self.redirect_uris = [webgate.ENTER]
+            return self
+        if self.launch_url and not sso.http_url(self.launch_url):
+            raise ValueError(f"«{self.launch_url[:100]}» — не адрес вида https://portal.example.org/path")
+        if not self.redirect_uris:
+            raise ValueError("Укажите адрес возврата")
         if self.protocol == "saml" and not self.client_id:
             raise ValueError("Укажите Entity ID сайта")
         return self
@@ -477,6 +541,8 @@ class ResourceIn(BaseModel):
 def resource_out(r: Resource, app: SsoApp | None = None) -> dict:
     return {"id": str(r.id), "name": r.name, "kind": r.kind, "description": r.description, "enabled": r.enabled, "created_at": _dt(r.created_at),
             "sso": {"protocol": app.protocol, "client_id": app.client_id, "redirect_uris": app.redirect_uris, "launch_url": app.launch_url,
+                    "groups": app.groups, "category": app.category, "gateway": app.gateway,
+                    "site_url": webgate.origin(app.client_id) + app.launch_url if app.protocol == "web" and webgate.enabled() else None,
                     "public": app.secret_hash is None, "name_id": app.name_id, "last_used_at": _dt(app.last_used_at)} if app else None}
 
 
@@ -485,13 +551,16 @@ async def _save_sso(session: AsyncSession, res: Resource, body: SsoSettings) -> 
     app = await session.scalar(select(SsoApp).where(SsoApp.resource_id == res.id))
     if app and app.protocol != body.protocol:
         raise HTTPException(409, {"code": "protocol", "message": "Протокол изменить нельзя: добавьте сайт заново"})
-    if body.protocol == "saml" and await session.scalar(select(SsoApp.id).where(SsoApp.client_id == body.client_id, SsoApp.resource_id != res.id)):
-        raise HTTPException(409, {"code": "exists", "message": "Сайт с таким Entity ID уже подключён"})
+    if body.protocol != "oidc" and await session.scalar(select(SsoApp.id).where(SsoApp.client_id == body.client_id, SsoApp.resource_id != res.id)):
+        raise HTTPException(409, {"code": "exists", "message": "Сайт с таким " + ("Entity ID" if body.protocol == "saml" else "внешним именем") + " уже подключён"})
+    if body.protocol == "web" and body.client_id == webgate.web_host():
+        raise HTTPException(409, {"code": "exists", "message": "Это имя занято личным кабинетом: сайту нужно своё"})
     if app is None:
         app = SsoApp(resource_id=res.id, protocol=body.protocol, client_id=new_token(16))
         session.add(app)
     secret = None
-    if body.protocol == "saml":
+    app.groups, app.category, app.gateway = body.groups, body.category.strip(), body.gateway.model_dump() if body.gateway else None
+    if body.protocol != "oidc":
         app.client_id = body.client_id
     elif body.public:
         app.secret_hash = None

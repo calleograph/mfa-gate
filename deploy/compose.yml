@@ -33,6 +33,8 @@ x-app: &app
     # только для экрана «Адреса и публикация»: какие адреса хоста опубликованы
     MFA_GATE_PUBLISHED_HTTP: ${MFA_GATE_HTTP_BIND}:${MFA_GATE_HTTP_PORT}
     MFA_GATE_PUBLISHED_RADIUS: ${MFA_GATE_RADIUS_BIND}:${MFA_GATE_RADIUS_PORT}
+    MFA_GATE_WEB_URL: ${MFA_GATE_WEB_URL:-}
+    MFA_GATE_WEB_TLS: ${MFA_GATE_WEB_TLS:-acme}
     MFA_GATE_VPN_HOST: ${MFA_GATE_VPN_HOST:-}
     MFA_GATE_VPN_PORT: ${MFA_GATE_VPN_PORT:-1194}
     MFA_GATE_VPN_PROTO: ${MFA_GATE_VPN_PROTO:-udp}

@@ -22,7 +22,7 @@ from ..db import get_session
 from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Policy, SsoApp, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, messenger, sso, vpn
+from ..services import authflow, messenger, sso, vpn, webgate
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS, evaluate
 from .auth import CodeIn, LoginIn, check_lock, session_push, session_push_result
@@ -209,6 +209,7 @@ async def me(request: Request, session: AsyncSession = Depends(get_session)):
 async def logout(request: Request, response: Response, session: AsyncSession = Depends(get_session)):
     found = await portal_session(request, session)
     if found is not None:
+        await session.execute(delete(AdminSession).where(AdminSession.parent_id == found[0].id))   # и открытые из этого сеанса сайты
         await session.delete(found[0])
         await session.commit()
     response.delete_cookie(PORTAL_COOKIE, path="/")
@@ -296,8 +297,10 @@ async def my_apps(request: Request, session: AsyncSession = Depends(get_session)
     policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
     groups = await authflow._groups(session, user)
     apps = sorted((await session.scalars(select(SsoApp))).all(), key=lambda a: a.resource.name.lower())
-    return {"items": [{"id": str(a.resource_id), "name": a.resource.name, "description": a.resource.description, "url": a.launch_url or None}
-                      for a in apps if a.resource.enabled and (a.launch_url or a.protocol == "saml")
+    return {"items": [{"id": str(a.resource_id), "name": a.resource.name, "description": a.resource.description, "category": a.category,
+                       "url": webgate.origin(a.client_id) + a.launch_url if a.protocol == "web" else a.launch_url or None}
+                      for a in apps if a.resource.enabled and (a.launch_url or a.protocol == "saml") and webgate.visible(a, groups)
+                      and (a.protocol != "web" or webgate.enabled())
                       and evaluate(policies, a.resource_id, groups).action != "deny"]}
 
 
@@ -309,17 +312,18 @@ async def sso_enter(body: SsoIn, request: Request, session: AsyncSession = Depen
     try:
         data = sso.unseal(body.request) if body.request else {"app": body.app_id}
         app = await _sso_app(session, data["app"])
-        if app.protocol == "oidc" and not body.request:
+        if app.protocol != "saml" and not body.request:
             raise sso.SsoError("bad_request")
         target = data.get("to") or app.redirect_uris[0]
         if target not in app.redirect_uris:   # адрес убрали из настроек, пока сотрудник входил
             raise sso.SsoError("bad_request")
         policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-        decision = evaluate(policies, app.resource_id, await authflow._groups(session, user))
+        groups = await authflow._groups(session, user)
+        decision = evaluate(policies, app.resource_id, groups)
         req = AuthRequest(login=user.login, user_id=user.id, channel="sso", client_name=app.resource.name, source_ip=ip, resource_id=app.resource_id,
                           resource_name=app.resource.name, method=row.method, policy_id=decision.policy.id if decision.policy else None,
                           decided_at=datetime.now(UTC))
-        if decision.action == "deny":
+        if decision.action == "deny" or not webgate.visible(app, groups):
             req.status, req.reason = "rejected", "policy_deny"
             session.add(req)
             audit(session, "sso.login", actor=user.login, target=app.resource.name, ip=ip, result="fail", severity="warning", reason="policy_deny")
@@ -340,8 +344,9 @@ async def sso_enter(body: SsoIn, request: Request, session: AsyncSession = Depen
             code = new_token()
             session.add(OneTimeToken(user_id=user.id, purpose="sso_code", token_hash=sha256_hex(code), created_by=user.login,
                                      expires_at=datetime.now(UTC) + timedelta(seconds=sso.CODE_SECONDS),
-                                     data=data | {"auth_time": int(row.confirmed_at.timestamp())}))
-            out = {"redirect": sso.with_query(target, code=code, state=data.get("state"), iss=sso.issuer())}
+                                     data=data | {"auth_time": int(row.confirmed_at.timestamp()), "parent": row.id}))
+            out = {"redirect": sso.with_query(webgate.origin(app.client_id) + target, code=code) if app.protocol == "web"
+                   else sso.with_query(target, code=code, state=data.get("state"), iss=sso.issuer())}
     except sso.SsoError as exc:
         raise _sso_fail(str(exc)) from None
     req.status, app.last_used_at = "approved", datetime.now(UTC)
@@ -512,6 +517,7 @@ async def end_session(session_id: str, request: Request, session: AsyncSession =
         raise HTTPException(404, {"code": "not_found", "message": "Сеанс не найден"})
     res = await session.execute(delete(AdminSession).where(AdminSession.user_id == user.id, AdminSession.kind == "portal",
                                                            AdminSession.id.startswith(session_id)))
+    await session.execute(delete(AdminSession).where(AdminSession.user_id == user.id, AdminSession.parent_id.startswith(session_id)))
     audit(session, "portal.session_closed", actor=user.login, ip=client_ip(request))
     await session.commit()
     if not res.rowcount:

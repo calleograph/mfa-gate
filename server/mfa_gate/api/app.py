@@ -12,12 +12,15 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from ..config import INTERNAL_PORT, settings
+from ..config import INTERNAL_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
 from ..db import sessionmaker
 from ..services import events
-from . import auth, device, manage, portal, sso
+from . import auth, device, gate, manage, portal, sso
 
 log = logging.getLogger("mfa_gate.api")
+DEVICE_PATHS = ("/api/device/", "/health/")
+# что отдаёт порт, на который приходит веб-шлюз из интернета: кабинет без панели и REST API; всё остальное — 404
+WEB_PATHS = ("/api/device/", "/api/v1/portal/", "/assets/", "/sso/", "/.well-known/openid-configuration")
 
 
 @asynccontextmanager
@@ -25,6 +28,10 @@ async def lifespan(_app: FastAPI):
     events.hub.start()
     yield
     await events.hub.stop()
+
+
+def _port(request: Request) -> int | None:
+    return (request.scope.get("server") or (None, None))[1]
 
 
 def create_app() -> FastAPI:
@@ -55,16 +62,22 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def device_host_only(request: Request, call_next):
         # внешний адрес телефонов отдаёт только Device API: ошибка в конфигурации прокси не откроет портал и панель из интернета
-        if split_hosts and (request.headers.get("host") or "").split(":")[0].rstrip(".").lower() == device_host \
-                and not request.url.path.startswith(("/api/device/", "/health/")):
+        if split_hosts and _port(request) not in (WEB_PORT, WEB_CONTROL_PORT) and (request.headers.get("host") or "").split(":")[0].rstrip(".").lower() == device_host \
+                and not request.url.path.startswith(DEVICE_PATHS):
             return JSONResponse({"code": "not_found", "message": "Не найдено"}, status_code=404)
         return await call_next(request)
 
     @app.middleware("http")
-    async def internal_port_only(request: Request, call_next):
+    async def paths_of_port(request: Request, call_next):
         # порт берётся из самого соединения: заголовком Host или X-Forwarded-* его не подделать
-        if cfg.published_internal and (request.scope.get("server") or (None, None))[1] != INTERNAL_PORT \
-                and not request.url.path.startswith(("/api/device/", "/health/")):
+        port, path = _port(request), request.url.path
+        if port == WEB_CONTROL_PORT:
+            ok = path.startswith("/gate/")
+        elif port == WEB_PORT:
+            ok = path == "/" or path.startswith(WEB_PATHS)
+        else:
+            ok = not path.startswith("/gate/") and (not cfg.published_internal or port == INTERNAL_PORT or path.startswith(DEVICE_PATHS))
+        if not ok:
             return JSONResponse({"code": "not_found", "message": "Не найдено"}, status_code=404)
         return await call_next(request)
 
@@ -99,6 +112,7 @@ def create_app() -> FastAPI:
     app.include_router(device.router)
     app.include_router(portal.router)
     app.include_router(sso.router)
+    app.include_router(gate.router)
 
     static = Path(cfg.static_dir)
     if static.is_dir():

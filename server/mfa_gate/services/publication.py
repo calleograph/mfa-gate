@@ -48,6 +48,12 @@ def build(cfg: Settings, radius_clients: list[tuple[str, str, str]], directories
                       "address": f"{cfg.vpn_host}:{cfg.vpn_port}", "protocol": f"OpenVPN, {cfg.vpn_proto.upper()} {cfg.vpn_port}", "direction": "входящее из интернета",
                       "access": "сотрудники из любой сети", "proxy": f"нет: пробросьте {cfg.vpn_proto.upper()} {cfg.vpn_port} на этот сервер без изменения порта",
                       "upstream": f"{cfg.vpn_port}/{cfg.vpn_proto}"})
+    if cfg.web_url:
+        items.append({"id": "web", "name": "Веб-шлюз", "purpose": "Вход в кабинет из интернета и внутренние сайты каталога",
+                      "address": cfg.web_url + "/", "protocol": "HTTPS", "direction": "входящее из интернета",
+                      "access": "сотрудники из любой сети: сначала вход со вторым фактором",
+                      "proxy": "HTTPS завершает прокси перед шлюзом" if cfg.web_tls == "off" else "нет: пробросьте TCP 443 и 80 на этот сервер",
+                      "upstream": cfg.published_web})
     for name, hosts, port, enc in directories:
         items.append({"id": "ldap", "name": f"Каталог «{name}»", "purpose": "Проверка доменных учётных записей и групп",
                       "address": ", ".join(f"{h}:{port}" for h in hosts), "protocol": {"ldaps": "LDAPS", "starttls": "LDAP + STARTTLS"}.get(enc, "LDAP без шифрования"),

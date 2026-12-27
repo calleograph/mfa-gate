@@ -20,6 +20,7 @@ load_env() {
   BACKUPS="$(cd "$HERE" && realpath -m "${MFA_GATE_BACKUPS:-./backups}")"
   SERVICES=(api radius worker)
   if [[ -n "${MFA_GATE_VPN_HOST:-}" ]]; then SERVICES+=(vpn); fi
+  if [[ -n "${MFA_GATE_WEB_URL:-}" ]]; then SERVICES+=(web); fi
 }
 
 # compose.override.yml рядом с compose.yml — локальные дополнения экземпляра (файл FCM, переменные HMS), в Git не хранится
@@ -28,6 +29,9 @@ export COMPOSE_PROGRESS="${COMPOSE_PROGRESS:-quiet}"   # без десятков
 dc() {
   local files=(-f "$COMPOSE_FILE"); [[ -f "$OVERRIDE_FILE" ]] && files+=(-f "$OVERRIDE_FILE")
   [[ -n "${MFA_GATE_INTERNAL_PORT:-}" ]] && files+=(-f "$HERE/compose.internal.yml")
+  if [[ -n "${MFA_GATE_WEB_URL:-}" ]]; then
+    files+=(-f "$HERE/compose.web.yml"); [[ "${MFA_GATE_WEB_TLS:-acme}" == off || -n "${MFA_GATE_WEB_NO_80:-}" ]] || files+=(-f "$HERE/compose.web80.yml")
+  fi
   [[ -n "${MFA_GATE_VPN_HOST:-}" ]] && files+=(--profile vpn)
   docker compose --project-directory "$HERE" --env-file "$ENV_FILE" "${files[@]}" -p "$COMPOSE_PROJECT_NAME" "$@"
 }
@@ -266,6 +270,10 @@ cmd_rollback() {   # возврат к версии и копии из посл�
     warn "в версии $previous нет VPN-шлюза — он выключается"
     cmd_vpn off
   fi
+  if [[ -n "${MFA_GATE_WEB_URL:-}" && "$(printf '%s\n' 0.9.0 "$previous" | sort -V | head -n1)" != 0.9.0 ]]; then
+    warn "в версии $previous нет веб-шлюза — он выключается, внутренние сайты из интернета открываться не будут"
+    cmd_web off
+  fi
   (MFA_GATE_VERSION="$previous"; ensure_image) || die "образ $previous недоступен — ничего не изменено"
   dc up -d --no-deps postgres
   cmd_restore "$backup" "$previous"
@@ -302,6 +310,52 @@ cmd_vpn() {   # vpn on <адрес> [порт] [udp|tcp] | off | status — вс
       if [[ -z "${MFA_GATE_VPN_HOST:-}" ]]; then say "VPN-шлюз не включён: sudo mfagatectl vpn on <внешний адрес>"; return 0; fi
       say "$MFA_GATE_VPN_HOST:$MFA_GATE_VPN_PORT/$MFA_GATE_VPN_PROTO"; dc ps vpn --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}' ;;
     *) die "использование: mfagatectl vpn on <адрес> [порт] [udp|tcp] | off | status" ;;
+  esac
+}
+
+cmd_web() {   # web on <адрес кабинета> [порт] [acme|files|internal|off] | off | status — веб-шлюз к внутренним сайтам
+  load_env
+  case "${1:-status}" in
+    on)
+      local url="${2:-${MFA_GATE_WEB_URL:-}}" port="${3:-${MFA_GATE_WEB_PORT:-443}}" tls="${4:-${MFA_GATE_WEB_TLS:-acme}}" free=1
+      [[ -n "$url" ]] || die "укажите внешнее имя кабинета: mfagatectl web on gate.example.org"
+      url="${url#https://}"; url="${url%/}"
+      [[ "$url" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9](:[0-9]{1,5})?$ ]] || die "нужно имя вида gate.example.org строчными буквами, получено: $url"
+      [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( port >= 1 && port <= 65535 )) || die "порт от 1 до 65535, получено: $port"
+      case "$tls" in
+        acme|files|internal|off) ;;
+        *) die "сертификаты: acme (выпустить самим), files (свои, из $DATA/web/certs), internal (свой центр, для проверки) или off (HTTPS завершает другой прокси), получено: $tls" ;;
+      esac
+      mkdir -p "$DATA/web/caddy" "$DATA/web/certs"; chmod 700 "$DATA/web"
+      if [[ "$tls" == files ]] && ! grep -lqs 'PRIVATE KEY' "$DATA"/web/certs/*.pem; then
+        die "положите сертификат и закрытый ключ одним файлом .pem в $DATA/web/certs и повторите"
+      fi
+      # имя без порта при нестандартном порте: порт добавляем сами. При off снаружи отвечает другой прокси, его порт здесь ни при чём
+      [[ "$tls" == off || "$port" == 443 || "$url" == *:* ]] || url="$url:$port"
+      [[ -n "${MFA_GATE_WEB_URL:-}" && "$port" == "${MFA_GATE_WEB_PORT:-443}" ]] && free=0
+      (( ! free )) || port_free "${MFA_GATE_WEB_BIND:-0.0.0.0}" "$port" tcp || die "порт $port/tcp занят другой программой. Свободный порт: mfagatectl web on ${url%:*} 9443; или оставьте прежний прокси впереди: mfagatectl web on ${url%:*} 8090 off"
+      if [[ "$tls" != off && -z "${MFA_GATE_WEB_NO_80:-}" ]] && { [[ -z "${MFA_GATE_WEB_URL:-}" ]] || [[ "${MFA_GATE_WEB_TLS:-}" == off ]]; } && ! port_free "${MFA_GATE_WEB_BIND:-0.0.0.0}" 80 tcp; then
+        warn "порт 80 занят: адреса http:// открываться не будут, сертификат выпустится через порт 443"
+        set_env MFA_GATE_WEB_NO_80 1
+      fi
+      set_env MFA_GATE_WEB_URL "https://$url"; set_env MFA_GATE_WEB_PORT "$port"; set_env MFA_GATE_WEB_TLS "$tls"
+      set_env MFA_GATE_WEB_INNER_PORT "$([[ "$tls" == off ]] && echo 80 || echo 443)"; set_env MFA_GATE_WEB_USER "$(id -u):$(id -g)"
+      load_env
+      dc up -d || die "контейнеры не запустились: mfagatectl logs web"
+      wait_healthy 120 || die "веб-шлюз не запустился: mfagatectl logs web"
+      say "веб-шлюз работает: $MFA_GATE_WEB_URL. Дальше: панель → «Что защищаем» → «Добавить ресурс» → «Внутренний сайт»"
+      say "имя ${url%:*} и имена сайтов должны вести в DNS на этот сервер; за роутером пробросьте порт $port/tcp$([[ "$tls" == acme ]] && echo ' и 80/tcp')" ;;
+    off)
+      [[ -n "${MFA_GATE_WEB_URL:-}" ]] || { say "веб-шлюз не включён"; return 0; }
+      dc rm -sf web >/dev/null
+      set_env MFA_GATE_WEB_URL ""; set_env MFA_GATE_WEB_NO_80 ""
+      load_env
+      dc up -d --remove-orphans
+      say "веб-шлюз выключен; сайты и сертификаты сохранены" ;;
+    status)
+      if [[ -z "${MFA_GATE_WEB_URL:-}" ]]; then say "веб-шлюз не включён: sudo mfagatectl web on <внешнее имя кабинета>"; return 0; fi
+      say "$MFA_GATE_WEB_URL (порт $MFA_GATE_WEB_PORT, сертификаты: $MFA_GATE_WEB_TLS)"; dc ps web --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}' ;;
+    *) die "использование: mfagatectl web on <имя кабинета> [порт] [acme|files|internal|off] | off | status" ;;
   esac
 }
 
@@ -414,8 +468,10 @@ usage() {
   install                 первая установка или повторная (идемпотентно)
   start | stop            запуск / остановка всех сервисов
   vpn on <адрес> [порт] [udp|tcp] | off | status   встроенный VPN-шлюз
+  web on <имя кабинета> [порт] [acme|files|internal|off] | off | status
+                          веб-шлюз: внутренние сайты из интернета после входа со вторым фактором
   internal-port on [порт] [адрес] | off | status   кабинет и панель на отдельном внутреннем порту, основной — только для телефонов
-  restart [сервис]        перезапуск (api, radius, worker, vpn, postgres)
+  restart [сервис]        перезапуск (api, radius, worker, vpn, web, postgres)
   status                  состояние контейнеров и версия
   logs [сервис]           журналы (последние 200 строк, -f для слежения: logs api -f)
   update [версия]         обновить до последней (или указанной) версии: копия → обновление → проверка → откат при сбое
@@ -445,6 +501,7 @@ main() {
     update) cmd_update "$@" ;;
     rollback) cmd_rollback ;;
     vpn) cmd_vpn "$@" ;;
+    web) cmd_web "$@" ;;
     internal-port) cmd_internal_port "$@" ;;
     check-update) cmd_check_update ;;
     backup) cmd_backup "${1:-manual}" ;;

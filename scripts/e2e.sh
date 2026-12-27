@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KEEP=0; [[ "${1:-}" == "--keep" || "${1:-}" == "--stand" ]] && KEEP=1
 WORK="${MFA_GATE_E2E_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/mfa-gate-e2e.XXXXXX")}"
 NAME="mfa-gate-e2e-$(openssl rand -hex 3)"
+IMAGE="${MFA_GATE_E2E_IMAGE:-mfa-gate}"   # своё имя образа, если рядом идёт прогон другой ветки
 RESULTS="$WORK/results.txt"
 CTL="$ROOT/deploy/mfagatectl"
 export MFA_GATE_ENV_FILE="$WORK/.env"
@@ -36,7 +37,7 @@ HTTP_PORT="$(free_port STREAM)"; RADIUS_PORT="$(free_port DGRAM)"
 BOTS="$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'):$(free_port STREAM)"   # поддельные Telegram и MAX (tests/fake_bots.py)
 cp "$ROOT/deploy/.env.example" "$MFA_GATE_ENV_FILE"; chmod 600 "$MFA_GATE_ENV_FILE"
 sed -i -e "s|^COMPOSE_PROJECT_NAME=.*|COMPOSE_PROJECT_NAME=$NAME|" \
-  -e "s|^MFA_GATE_IMAGE=.*|MFA_GATE_IMAGE=mfa-gate|" -e "s|^MFA_GATE_VERSION=.*|MFA_GATE_VERSION=0.1.0|" \
+  -e "s|^MFA_GATE_IMAGE=.*|MFA_GATE_IMAGE=$IMAGE|" -e "s|^MFA_GATE_VERSION=.*|MFA_GATE_VERSION=0.1.0|" \
   -e "s|^MFA_GATE_DATA=.*|MFA_GATE_DATA=$WORK/data|" -e "s|^MFA_GATE_BACKUPS=.*|MFA_GATE_BACKUPS=$WORK/backups|" \
   -e "s|^MFA_GATE_PUBLIC_URL=.*|MFA_GATE_PUBLIC_URL=http://127.0.0.1:$HTTP_PORT|" \
   -e "s|^MFA_GATE_DEVICE_URL=.*|MFA_GATE_DEVICE_URL=http://device.e2e.invalid:$HTTP_PORT|" \
@@ -95,6 +96,16 @@ else bad "internal-port on"; fi
 run "$CTL" internal-port off && [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/admin/")" == 200 ]] \
   && grep -q "^MFA_GATE_PUBLIC_URL=http://127.0.0.1:$HTTP_PORT$" "$MFA_GATE_ENV_FILE" && ok "internal-port off возвращает всё на один порт" || bad "internal-port off"
 
+step "веб-шлюз к внутренним сайтам"
+WEB_PORT="$(free_port STREAM)"
+if MFA_GATE_WEB_NO_80=1 run "$CTL" web on "gate.e2e.invalid" "$WEB_PORT" internal && MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" \
+   MFA_GATE_TEST_KEY="$KEY" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 MFA_GATE_TEST_WEB="127.0.0.1:$WEB_PORT" \
+   MFA_GATE_TEST_WEB_HOST="gate.e2e.invalid:$WEB_PORT" MFA_GATE_TEST_INNER="${BOTS%:*}" \
+   run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_webgate.py"; then
+  ok "веб-шлюз: $(tail -n1 "$WORK/last.log")"
+else bad "веб-шлюз"; fi
+run "$CTL" web off && ! curl -sk -m 3 "https://127.0.0.1:$WEB_PORT/" && ok "web off убирает шлюз" || bad "web off"
+
 step "сохранность данных при пересоздании контейнеров"
 users_before="$(dc exec -T postgres psql -U mfagate -d mfagate -tAc 'SELECT count(*) FROM users')"
 dc down >/dev/null 2>&1 && "$CTL" start >/dev/null
@@ -121,7 +132,7 @@ left="$(cd "$WORK/backups" && ls -d ./*Z-auto | wc -l)"
   && ok "копии по расписанию: хранятся последние 2, ручные не тронуты" || bad "очистка копий: осталось $left"
 
 step "обновление и откат"
-docker tag mfa-gate:0.1.0 mfa-gate:0.1.1
+docker tag "$IMAGE:0.1.0" "$IMAGE:0.1.1"
 if run "$CTL" update 0.1.1; then
   grep -q '^MFA_GATE_VERSION=0.1.1' "$MFA_GATE_ENV_FILE" && ok "обновление 0.1.0 → 0.1.1 (копия, миграции, healthy)" || bad "версия после update"
 else bad "update"; fi
@@ -129,11 +140,11 @@ run "$CTL" update 0.1.1 && grep -q '^previous=0.1.0' "$WORK/backups/last-update"
 if run "$CTL" rollback; then
   grep -q '^MFA_GATE_VERSION=0.1.0' "$MFA_GATE_ENV_FILE" && ok "откат на 0.1.0 с восстановлением базы" || bad "версия после rollback"
 else bad "rollback"; fi
-docker rmi mfa-gate:0.1.1 >/dev/null 2>&1 || true
+docker rmi "$IMAGE:0.1.1" >/dev/null 2>&1 || true
 sed -i "s|^MFA_GATE_IMAGE=.*|MFA_GATE_IMAGE=127.0.0.1:9/absent/mfa-gate|" "$MFA_GATE_ENV_FILE"   # реестр недоступен
 "$CTL" update 9.9.9 >/dev/null 2>&1 && bad "обновление на недоступный образ должно отменяться" \
   || { grep -q '^MFA_GATE_VERSION=0.1.0' "$MFA_GATE_ENV_FILE" && ok "недоступный образ → обновление отменено, версия 0.1.0" || bad "после сбоя обновления версия не возвращена"; }
-sed -i "s|^MFA_GATE_IMAGE=.*|MFA_GATE_IMAGE=mfa-gate|" "$MFA_GATE_ENV_FILE"
+sed -i "s|^MFA_GATE_IMAGE=.*|MFA_GATE_IMAGE=$IMAGE|" "$MFA_GATE_ENV_FILE"
 code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/health/ready")"
 [[ "$code" == 200 ]] && ok "после отменённого обновления сервис работает" || bad "после отменённого обновления /health/ready = $code"
 

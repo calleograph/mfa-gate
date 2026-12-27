@@ -1,0 +1,39 @@
+# Веб-шлюз (docs/adr/0023). Подключается mfagatectl, когда он включён: mfagatectl web on.
+# Caddy принимает HTTPS из интернета, а настройки и решение «пускать ли» берёт у api. Базы данных он не видит: у него своя сеть.
+services:
+  api:
+    networks: [backend, web]
+    environment:
+      MFA_GATE_PUBLISHED_WEB: ${MFA_GATE_WEB_BIND:-0.0.0.0}:${MFA_GATE_WEB_PORT:-443}
+
+  web:
+    image: ${MFA_GATE_WEB_IMAGE:-caddy:2.11.9-alpine}
+    command: ["caddy", "run", "--config", "/bootstrap.json"]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
+    read_only: true
+    tmpfs: [/tmp, /config]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]   # порты 80 и 443 внутри контейнера
+    security_opt: [no-new-privileges:true]
+    user: "${MFA_GATE_WEB_USER:-0:0}"   # владелец каталога data/web: прав root у контейнера нет
+    networks: [web]
+    ports:
+      - "${MFA_GATE_WEB_BIND:-0.0.0.0}:${MFA_GATE_WEB_PORT:-443}:${MFA_GATE_WEB_INNER_PORT:-443}"
+    volumes:
+      - ./web-bootstrap.json:/bootstrap.json:ro
+      - ${MFA_GATE_DATA:?}/web/caddy:/data
+      - ${MFA_GATE_DATA:?}/web/certs:/certs:ro
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2020/"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
+networks:
+  web: {}

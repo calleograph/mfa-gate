@@ -14,7 +14,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 
-from .config import INTERNAL_PORT, settings
+from .config import INTERNAL_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
 
 
 def _logging() -> None:
@@ -53,7 +53,9 @@ def cmd_api(_args) -> None:
     host, ports = os.environ.get("MFA_GATE_HTTP_HOST", "0.0.0.0"), [int(os.environ.get("MFA_GATE_HTTP_PORT", "8080"))]   # noqa: S104 — в контейнере, наружу публикует compose
     if settings().published_internal:
         ports.append(INTERNAL_PORT)
-    server = uvicorn.Server(uvicorn.Config("mfa_gate.api.app:app", proxy_headers=False, log_level=settings().log_level.lower(), access_log=False))
+    if settings().web_url:
+        ports += [WEB_PORT, WEB_CONTROL_PORT]
+    server = uvicorn.Server(uvicorn.Config("mfa_gate.api.app:app", proxy_headers=False, ws="none", log_level=settings().log_level.lower(), access_log=False))
     server.run(sockets=[socket.create_server((host, p)) for p in ports])
     if not server.started:
         sys.exit(3)   # как uvicorn.run: сбой запуска — ненулевой код

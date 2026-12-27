@@ -60,6 +60,8 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
     services = [("radius", "RADIUS-сервер", "./mfagatectl logs radius"), ("worker", "Фоновые задачи и push", "./mfagatectl logs worker")]
     if cfg.vpn_host:
         services.append(("vpn", "VPN-шлюз", "./mfagatectl logs vpn"))
+    if cfg.web_url:
+        services.append(("web", "Веб-шлюз", "./mfagatectl logs web"))
     beats = {h.service: h for h in (await session.scalars(select(Heartbeat))).all()}
     now = datetime.now(UTC)
     for service, label, action in services:
@@ -72,7 +74,8 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         else:
             info = beat.info or {}
             detail = (f"клиентов {info.get('clients', 0)}, запросов {info.get('requests', 0)}, отброшено {info.get('dropped', 0)}"
-                      if service == "radius" else f"подключено: {len(info.get('clients', []))}" if service == "vpn" else "работает")
+                      if service == "radius" else f"подключено: {len(info.get('clients', []))}" if service == "vpn"
+                      else f"{cfg.web_url}, сайтов: {info.get('sites', 0)}" if service == "web" else "работает")
             out.append(_check(label, "ok", detail))
 
     for kind in (await session.execute(select(Setting.value).where(Setting.key == "messengers"))).scalar() or {}:

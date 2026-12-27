@@ -13,7 +13,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..config import settings
+from ..config import WEB_CONTROL_PORT, WEB_PORT, settings
 from ..db import get_session
 from ..models import AdminSession, ApiClient, Device, User
 from ..security.crypto import same_hash, sha256_hex
@@ -69,6 +69,8 @@ PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
 
 
 def _from_trusted(request: Request) -> bool:
+    if (request.scope.get("server") or (None, None))[1] in (WEB_PORT, WEB_CONTROL_PORT):   # эти порты видит только контейнер web
+        return True
     try:
         peer = ipaddress.ip_address(request.client.host if request.client else "")
     except ValueError:
