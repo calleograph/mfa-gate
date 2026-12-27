@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..db import get_session, sessionmaker
 from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, MessengerLink, OneTimeToken, Policy,
-                      RadiusClient, Resource, SsoApp, TotpFactor, User)
+                      RadiusClient, Resource, SecurityKey, SsoApp, TotpFactor, User)
 from ..radius.packet import parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
@@ -81,7 +81,8 @@ class UserPatch(BaseModel):
 # ни активного телефона, ни кода, ни мессенджера
 NO_FACTOR = (~select(Device.id).where(Device.user_id == User.id, Device.status == "active").exists(),
              ~select(TotpFactor.id).where(TotpFactor.user_id == User.id, TotpFactor.status == "active").exists(),
-             ~select(MessengerLink.id).where(MessengerLink.user_id == User.id).exists())
+             ~select(MessengerLink.id).where(MessengerLink.user_id == User.id).exists(),
+             ~select(SecurityKey.id).where(SecurityKey.user_id == User.id).exists())
 
 
 def user_out(u: User, *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
@@ -203,6 +204,8 @@ async def get_user(user_id: uuid.UUID, _: Principal = Depends(need("users:read")
                            "created_at": _dt(f.created_at)} for f in factors],
             "messenger_list": [{"id": str(x.id), "kind": x.kind, "name": x.name, "created_at": _dt(x.created_at), "last_used_at": _dt(x.last_used_at)}
                                for x in links],
+            "key_list": [{"id": str(k.id), "name": k.name, "host": k.rp_id, "created_at": _dt(k.created_at), "last_used_at": _dt(k.last_used_at)}
+                         for k in (await session.scalars(select(SecurityKey).where(SecurityKey.user_id == user.id).order_by(SecurityKey.created_at))).all()],
             "requests": [request_out(r) for r in requests]}
 
 
@@ -300,6 +303,18 @@ async def totp_issue(user_id: uuid.UUID, p: Principal = Depends(need("devices:wr
     audit(session, "totp.issued", actor=p.name, target=user.login, ip=p.ip)
     await session.commit()
     return issued
+
+
+@router.delete("/users/{user_id}/keys/{key_id}", tags=["devices"], status_code=204)
+async def key_delete(user_id: uuid.UUID, key_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
+    """Удалить ключ безопасности сотрудника."""
+    await _admin_target(session, p, user_id)
+    key = await session.get(SecurityKey, key_id)
+    if key is None or key.user_id != user_id:
+        raise HTTPException(404, NOT_FOUND)
+    audit(session, "key.revoked", actor=p.name, target=str(user_id), ip=p.ip, severity="warning")
+    await session.delete(key)
+    await session.commit()
 
 
 class TokenIn(BaseModel):
@@ -931,7 +946,7 @@ class PolicyIn(BaseModel):
     groups: list[str] = []
     exclude_groups: list[str] = []
     action: Literal["mfa", "allow", "deny"] = "mfa"
-    methods: list[Literal["push", "telegram", "max", "totp"]] = ["push", "telegram", "max", "totp"]
+    methods: list[Literal["push", "telegram", "max", "totp", "webauthn"]] = ["push", "telegram", "max", "totp", "webauthn"]
     on_unavailable: Literal["deny", "allow"] = "deny"
 
 

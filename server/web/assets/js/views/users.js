@@ -285,7 +285,7 @@ export async function userCard(ctx) {
   });
 
   const activeDevices = u.device_list.filter((d) => d.status === 'active');
-  const noFactor = !activeDevices.length && !u.messenger_list.length && !u.totp_list.some((t) => t.status === 'active');
+  const noFactor = !activeDevices.length && !u.messenger_list.length && !u.key_list.length && !u.totp_list.some((t) => t.status === 'active');
   const warn = [];
   if (u.status === 'disabled') warn.push(notice('neutral', 'Учётная запись отключена: вход запрещён по всем каналам.'));
   if (u.locked_until) warn.push(notice('warning', `Временно заблокирован после неудачных попыток входа до ${fmtDate(u.locked_until)}.`,
@@ -315,6 +315,15 @@ export async function userCard(ctx) {
       } }) : h('span')))) :
       empty({ iconName: 'key', title: 'TOTP не выпущен', text: 'Запасной способ: коды из приложения-аутентификатора работают без интернета.', compact: true }),
   });
+
+  const keys = u.key_list.length ? panel({
+    title: 'Ключи безопасности', count: u.key_list.length,
+    body: h('ul', { class: 'list-rows' }, u.key_list.map((key) => h('li', null,
+      h('div', { class: 'cell-main' }, h('span', { class: 't1', text: key.name }), h('span', { class: 't2' }, `для ${key.host}, использован `, timeEl(key.last_used_at))),
+      can('devices:write') ? button('Удалить', { kind: 'danger-ghost', size: 'sm', onClick: async () => {
+        if (await confirmDialog({ title: `Удалить ключ «${key.name}»?`, danger: true, confirmLabel: 'Удалить', text: 'Войти с этим ключом больше не получится.', action: () => del(`/users/${u.id}/keys/${key.id}`) })) { toast('Ключ удалён'); reload(); }
+      } }) : h('span')))),
+  }) : null;
 
   const messengers = u.messenger_list.length ? panel({
     title: 'Мессенджеры', count: u.messenger_list.length,
@@ -358,7 +367,7 @@ export async function userCard(ctx) {
 
   clear(main).append(head, h('div', { class: 'grid' },
     warn.length ? h('div', { class: 'c-12 stack' }, warn) : null,
-    h('div', { class: 'c-8 stack' }, h('div', { class: 'grid stretch' }, h('div', { class: 'c-6 stack' }, devices), h('div', { class: 'c-6 stack' }, totps)), messengers, requests),
+    h('div', { class: 'c-8 stack' }, h('div', { class: 'grid stretch' }, h('div', { class: 'c-6 stack' }, devices), h('div', { class: 'c-6 stack' }, totps)), messengers, keys, requests),
     h('div', { class: 'c-4 stack' }, profile)));
 }
 

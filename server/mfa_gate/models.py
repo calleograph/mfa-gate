@@ -95,6 +95,20 @@ class TotpFactor(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class SecurityKey(Base):
+    """Ключ безопасности WebAuthn: services/webauthn.py. Закрытой части здесь нет, поэтому запись не шифруется."""
+    __tablename__ = "security_keys"
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    rp_id: Mapped[str] = mapped_column(String(255))                            # имя сайта, к которому браузер привязал ключ
+    credential_id: Mapped[str] = mapped_column(String(64), unique=True)        # SHA-256: сами идентификаторы бывают до килобайта
+    public_key: Mapped[str] = mapped_column(Text)
+    sign_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+
+
 class MessengerLink(Base):
     """Учётная запись Telegram или MAX, которой сотрудник подтверждает вход. Одна запись мессенджера — один сотрудник."""
     __tablename__ = "messenger_links"

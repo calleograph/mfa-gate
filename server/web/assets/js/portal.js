@@ -1,9 +1,10 @@
 // Портал сотрудника: вход доменной учётной записью, первичная настройка второго фактора, свои способы входа, история и сеансы.
 import { api, get, post, del, setCsrf, onSessionLost } from './api.js';
-import { h, icon, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, modal, panel, table,
+import { h, icon, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, formDialog, modal, panel, table,
   cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait } from './ui.js';
 import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, MESSENGER_ICON } from './labels.js';
 import { openDesk, deskSize } from './desk.js';
+import { createKey, useKey, keysSupported } from './keys.js';
 
 // кабинет открыт на самом телефоне: навести камеру на свой же экран нельзя — вместо QR-кодов кнопки
 const onAndroid = /Android/.test(navigator.userAgent);
@@ -42,7 +43,7 @@ const siteRequest = () => location.hash.match(/^#\/sso\/(.+)$/)?.[1];
 const deskRequest = () => location.hash.match(/^#\/desk\/([0-9a-f-]{36})$/)?.[1];
 const SITE_ERRORS = { unknown_app: 'Этот сайт не подключён к MFA Gate или отключён администратором.', redirect_uri: 'Адрес возврата сайта не совпадает с тем, что записан в MFA Gate. Сообщите администратору.' };
 
-const factorCount = (f) => (f ? f.totp.length + f.devices.length + f.messengers.length : 0);
+const factorCount = (f) => (f ? f.totp.length + f.devices.length + f.messengers.length + f.keys.length : 0);
 // способы, где человек нажимает кнопку, а не вводит код
 const ASK = {
   push: { label: 'Запрос на телефон', icon: 'smartphone', text: 'Возьмите телефон, откройте уведомление MFA Gate и нажмите «Подтвердить».' },
@@ -187,18 +188,22 @@ function authScreen(message, state) {
 
   function mfaStep(st, prefer) {
     const asks = st.login_methods.filter((m) => ASK[m]);
+    if (hasKey(st) && !prefer) { if (asks.length || hasCode(st)) chooseStep(st, asks); else keyStep(st); return; }
     if (asks.length === 1 && prefer !== 'code') askStep(st, asks[0]); else if (asks.length && prefer !== 'code') chooseStep(st, asks); else codeStep(st);
   }
 
-  const hasCode = (st) => st.login_methods.some((m) => !ASK[m]);
+  const hasCode = (st) => st.login_methods.some((m) => !ASK[m] && m !== 'webauthn');
+  const hasKey = (st) => st.login_methods.includes('webauthn') && keysSupported();
   // другие способы под текущим; без повторения уже выбранного
   const others = (st, now) => [
     ...st.login_methods.filter((m) => ASK[m] && m !== now).map((m) => button(ASK[m].label, { kind: 'ghost', iconName: ASK[m].icon, onClick: () => askStep(st, m) })),
+    now !== 'webauthn' && hasKey(st) ? button('Ключ безопасности', { kind: 'ghost', iconName: 'fingerprint', onClick: () => keyStep(st, true) }) : null,
     now !== 'code' && hasCode(st) ? button('Ввести код', { kind: 'ghost', iconName: 'key', onClick: () => codeStep(st) }) : null];
 
   function chooseStep(st, asks) {
     stop();
     fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль верный. Как подтвердить, что это вы?'), h('div', { class: 'auth-panel' }, h('div', { class: 'methods' },
+      hasKey(st) ? methodButton('fingerprint', 'Ключ безопасности', 'USB-ключ, отпечаток или ПИН-код этого компьютера', null, () => keyStep(st, true)) : null,
       asks.map((m) => methodButton(ASK[m].icon, ASK[m].label, m === 'push' ? 'Придёт уведомление, нажмёте одну кнопку' : 'Бот пришлёт сообщение с кнопкой', null, () => askStep(st, m))),
       hasCode(st) ? methodButton('key', 'Ввести код', st.login_methods.includes('totp') ? 'Шесть цифр из приложения или запасной код' : 'Запасной код', null, () => codeStep(st)) : null)));
     stage.querySelector('button').focus();
@@ -235,6 +240,20 @@ function authScreen(message, state) {
     code.focus();
   }
 
+  // chosen: человек сам нажал «Ключ безопасности», второе нажатие ни к чему
+  function keyStep(st, chosen) {
+    stop();
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const go = button('Использовать ключ', { kind: 'primary', iconName: 'fingerprint', onClick: () => busy(go, async () => {
+      clear(errBox);
+      try { next(await post('/portal/mfa/key', await useKey(await post('/portal/mfa/key/begin')))); } catch (err) { if (!handled(err)) errBox.append(notice('error', err.message)); }
+    }) });
+    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль верный. Вставьте USB-ключ и коснитесь его или подтвердите отпечатком, лицом или ПИН-кодом компьютера.'),
+      h('div', { class: 'auth-panel' }, errBox, go, h('div', { class: 'auth-alt' }, others(st, 'webauthn'))));
+    go.focus();
+    if (chosen) go.click();
+  }
+
   function askStep(st, method) {
     stop();
     const w = pushWait({
@@ -255,7 +274,7 @@ function authScreen(message, state) {
     stop();
     document.title = 'Настройка входа — MFA Gate';
     fill(stage, ...head('Как вы будете подтверждать вход?', 'Кроме пароля понадобится телефон. Тогда никто не войдёт вместо вас, даже если узнает пароль.'),
-      h('div', { class: 'auth-panel' }, methodChoice(st, { totp: () => totpSetup(st), push: () => phoneSetup(st), messenger: (k) => messengerSetup(st, k) })));
+      h('div', { class: 'auth-panel' }, methodChoice(st, { totp: () => totpSetup(st), push: () => phoneSetup(st), messenger: (k) => messengerSetup(st, k), key: () => addKey(next) })));
   }
 
   async function totpSetup(st) {
@@ -327,6 +346,7 @@ function methodChoice(st, go) {
   return h('div', { class: 'methods' },
     st.methods.includes('push') ? methodButton('smartphone', 'Телефон Android', 'Придёт уведомление, нажмёте одну кнопку.', 'Удобнее всего', go.push) : null,
     st.methods.includes('totp') ? methodButton('key', st.methods.includes('push') ? 'iPhone или другой телефон' : 'Код из приложения', 'Приложение покажет шесть цифр, введёте их при входе.', null, go.totp) : null,
+    st.methods.includes('webauthn') && st.keys_here && keysSupported() ? methodButton('fingerprint', 'Ключ безопасности', 'USB-ключ, отпечаток или ПИН-код компьютера. Подходит для входа в браузере, но не в VPN.', null, go.key) : null,
     Object.keys(MESSENGER).filter((k) => st.methods.includes(k) && !has(k)).map((k) => methodButton(MESSENGER_ICON[k], `Через ${MESSENGER[k]}`, 'Бот компании пришлёт сообщение с кнопкой.', null, () => go.messenger(k))));
 }
 
@@ -459,7 +479,7 @@ function render(content) {
   const total = factorCount(f);
   const refresh = async (state) => { me = state || await get('/portal/me'); render(content); };
   const add = () => {
-    const m = modal({ title: 'Добавить способ', body: methodChoice(me, { totp: () => { m.close(); addTotp(refresh); }, push: () => { m.close(); addPhone(refresh); }, messenger: (k) => { m.close(); addMessenger(k, refresh); } }) });
+    const m = modal({ title: 'Добавить способ', body: methodChoice(me, { totp: () => { m.close(); addTotp(refresh); }, push: () => { m.close(); addPhone(refresh); }, messenger: (k) => { m.close(); addMessenger(k, refresh); }, key: () => { m.close(); addKey(refresh); } }) });
   };
 
   // одно следующее действие вместо счётчиков: человеку надо знать, всё ли в порядке и что нажать
@@ -473,11 +493,13 @@ function render(content) {
   const DROP = {   // запрос, что сказать потом
     push: [(id) => post(`/portal/devices/${id}/revoke`), 'Телефон отключён'],
     totp: [(id) => del(`/portal/totp/${id}`), 'Приложение отключено'],
+    webauthn: [(id) => del(`/portal/keys/${id}`), 'Ключ отключён'],
     ...Object.fromEntries(Object.entries(MESSENGER).map(([k, t]) => [k, [(id) => del(`/portal/messengers/${id}`), `${t} отключён`]])),
   };
   const rows = [
     ...f.devices.map((d) => ({ kind: 'push', id: d.id, title: d.name, sub: 'Телефон: уведомление с кнопкой', used: d.last_seen_at })),
     ...f.totp.map((t) => ({ kind: 'totp', id: t.id, title: t.name, sub: 'Код из шести цифр', used: t.last_used_at })),
+    ...f.keys.map((key) => ({ kind: 'webauthn', id: key.id, title: key.name, sub: `Ключ безопасности для ${key.host}`, used: key.last_used_at })),
     ...f.messengers.map((x) => ({ kind: x.kind, id: x.id, title: MESSENGER[x.kind], sub: x.name || 'Сообщение бота с кнопкой', used: x.last_used_at })),
   ];
   const drop = (r) => confirmDialog({
@@ -488,7 +510,7 @@ function render(content) {
   const factorsPanel = panel({
     title: 'Чем вы подтверждаете вход',
     body: rows.length ? h('ul', { class: 'sessions' }, rows.map((r) => h('li', null,
-      h('div', { class: 'factor' }, h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon(ASK[r.kind]?.icon || 'key')), h('div', { class: 'cell-main' }, h('span', { class: 't1', text: r.title }), h('span', { class: 't2' }, r.sub, r.used ? [', последний раз ', timeEl(r.used)] : null))),
+      h('div', { class: 'factor' }, h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon(ASK[r.kind]?.icon || (r.kind === 'webauthn' ? 'fingerprint' : 'key'))), h('div', { class: 'cell-main' }, h('span', { class: 't1', text: r.title }), h('span', { class: 't2' }, r.sub, r.used ? [', последний раз ', timeEl(r.used)] : null))),
       total > 1 ? button('Отключить', { kind: 'ghost', size: 'sm', ariaLabel: `Отключить ${r.title}`, onClick: () => drop(r) }) : null)))
       : h('div', { class: 'panel-body' }, h('p', { class: 'muted', text: 'Пока ничем. Вы вошли по запасному коду.' })),
     foot: button('Добавить ещё', { kind: 'ghost', size: 'sm', iconName: 'plus', onClick: add }),
@@ -527,7 +549,7 @@ function render(content) {
     columns: [
       { label: 'Когда', primary: true, render: (x) => cellMain(fmtDate(x.at), x.source_ip || '') },
       { label: 'Куда', render: (x) => x.resource || CHANNEL[x.channel] || x.channel },
-      { label: 'Чем подтверждён', opt: 1, render: (x) => ({ push: 'Телефон', totp: 'Код' })[x.method] || METHOD[x.method] || '—' },
+      { label: 'Чем подтверждён', opt: 1, render: (x) => ({ push: 'Телефон', totp: 'Код', webauthn: 'Ключ' })[x.method] || METHOD[x.method] || '—' },
       { label: 'Результат', render: (x) => { const [s, t] = REQUEST_STATUS[x.status] || ['neutral', x.status]; return h('div', { class: 'cell-main' }, statusBadge(s, t), x.reason ? h('span', { class: 't2', text: x.reason }) : null); } },
     ],
     rows: r.items,
@@ -547,6 +569,18 @@ function render(content) {
       codesLeft ? more('Запасные коды', null, h('div', { class: 'stack-s' }, h('p', { class: 'muted', text: `Осталось ${num(codesLeft)} ${plural(codesLeft, ['код', 'кода', 'кодов'])}. Каждый открывает этот кабинет один раз, если телефона нет под рукой.` }),
         h('div', { class: 'btn-row' }, button('Создать новые', { kind: 'secondary', size: 'sm', onClick: () => newBackupCodes(refresh, codesLeft) })))) : null,
       more('История входов', loadHistory), more('Где открыт мой кабинет', loadSessions)) })));
+}
+
+// Название спрашиваем заранее: окно браузера откроется сразу после нажатия
+function addKey(done) {
+  formDialog({ title: 'Ключ безопасности', subtitle: 'Дальше браузер попросит вставить ключ или подтвердить отпечатком, лицом или ПИН-кодом', submitLabel: 'Подключить',
+    fields: [{ name: 'name', label: 'Название', required: true, default: onPhone ? 'Этот телефон' : 'Рабочий компьютер', hint: 'Чтобы отличать один ключ от другого.' }],
+    async onSubmit(v, f) {
+      let st;
+      try { st = await post('/portal/keys', { ...await createKey(await post('/portal/keys/begin')), name: v.name }); } catch (err) { f.setErrors([{ field: 'name', message: err.message }]); return false; }
+      toast('Ключ подключён');
+      setTimeout(() => done(st));
+    } });
 }
 
 async function addTotp(refresh) {

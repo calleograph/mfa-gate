@@ -217,7 +217,7 @@ def parse_sp_metadata(raw: bytes) -> dict:
 
 
 def logout_response(sign: Signer, app: SsoApp, request_id: str, state: str | None) -> str:
-    """Адрес, на который браузер относит сайту ответ «выход выполнен»: HTTP-Redirect, подписана строка запроса (SAML Bindings 3.4.4.1)."""
+    """Адрес, на который браузер относит сайту ответ «выход выполнен»: HTTP-Redirect, подписана строка запроса (SAML Bindings, раздел о подписи запроса)."""
     at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     xml = (f'<samlp:LogoutResponse xmlns:samlp="{SAMLP}" Destination="{_attr(app.logout_url)}" ID="_{uuid.uuid4().hex}" InResponseTo="{_attr(request_id)}" '
            f'IssueInstant="{at}" Version="2.0"><saml:Issuer xmlns:saml="{SAML}">{_text(issuer())}</saml:Issuer><samlp:Status>'

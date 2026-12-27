@@ -33,11 +33,12 @@ export function policiesPage(ctx) {
         { value: 'deny', label: 'Запретить', icon: 'ban', hint: 'Вход отклоняется даже с верным паролем.' },
         { value: 'allow', label: 'Только пароль', icon: 'shield-alert', risk: true, hint: 'Риск: достаточно одного пароля. Только для служебных сценариев.' },
       ] },
-      { name: 'methods', type: 'checks', label: 'Разрешённые способы', default: ['push', 'telegram', 'max', 'totp'], options: [
+      { name: 'methods', type: 'checks', label: 'Разрешённые способы', default: ['push', 'telegram', 'max', 'totp', 'webauthn'], options: [
         { value: 'push', label: 'Уведомление на телефон', hint: 'Подтверждение одним нажатием в приложении MFA Gate.' },
         { value: 'totp', label: 'Код из приложения', hint: 'Шесть цифр из приложения на телефоне, работает без интернета.' },
         { value: 'telegram', label: 'Telegram', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Telegram и MAX».' },
         { value: 'max', label: 'MAX', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Telegram и MAX».' },
+        { value: 'webauthn', label: 'Ключ безопасности', hint: 'USB-ключ, отпечаток или ПИН-код компьютера. Только там, где вход идёт в браузере: кабинет, сайты, панель.' },
       ] },
       { type: 'more', label: 'Дополнительно' },
       { name: 'exclude_groups', type: 'tags', label: 'Кроме групп', placeholder: 'Contractors', hint: 'На участников этих групп правило не действует.' },
@@ -56,7 +57,7 @@ export function policiesPage(ctx) {
     toBody(v, row, f) {
       if (v.action === 'mfa' && !v.methods?.length) { f.setErrors([{ field: 'methods', message: 'Выберите хотя бы один способ' }]); return false; }
       return { name: v.name, priority: v.priority ?? 100, enabled: v.enabled, resource_ids: v.resource_ids, groups: v.groups, exclude_groups: v.exclude_groups, action: v.action,
-        methods: v.methods || row?.methods || ['push', 'telegram', 'max', 'totp'], on_unavailable: v.on_unavailable || row?.on_unavailable || 'deny' };
+        methods: v.methods || row?.methods || ['push', 'telegram', 'max', 'totp', 'webauthn'], on_unavailable: v.on_unavailable || row?.on_unavailable || 'deny' };
     },
   });
 }

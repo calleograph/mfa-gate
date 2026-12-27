@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..models import AuthRequest, Device, Group, LdapDirectory, MessengerLink, OneTimeToken, Policy, PushOutbox, Resource, Setting, TotpFactor, User
+from ..models import AuthRequest, Device, Group, LdapDirectory, MessengerLink, OneTimeToken, Policy, PushOutbox, Resource, SecurityKey, Setting, TotpFactor, User
 from ..security import totp
 from ..security.crypto import b64url, box, decision_message, verify_decision, verify_password
 from . import events
@@ -311,8 +311,8 @@ async def start_push(session: AsyncSession, user: User, req: AuthRequest, device
 WAITING = {"push": "Подтвердите вход в приложении MFA Gate", "telegram": "Подтвердите вход в Telegram", "max": "Подтвердите вход в MAX"}
 
 
-async def user_methods(session: AsyncSession, user: User, allowed) -> list[str]:
-    """Способы, которые у сотрудника подключены и разрешены, по порядку предпочтения."""
+async def user_methods(session: AsyncSession, user: User, allowed, rp: str | None = None) -> list[str]:
+    """Способы, которые у сотрудника подключены и разрешены, по порядку предпочтения. rp — вход в браузере: годятся и ключи для этого имени."""
     ready = set((await session.scalars(select(MessengerLink.kind).where(MessengerLink.user_id == user.id))).all())
     if ready:
         row = await session.get(Setting, "messengers", populate_existing=True)
@@ -321,6 +321,8 @@ async def user_methods(session: AsyncSession, user: User, allowed) -> list[str]:
         ready.add("push")
     if await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1)):
         ready.add("totp")
+    if rp and await session.scalar(select(SecurityKey.id).where(SecurityKey.user_id == user.id, SecurityKey.rp_id == rp).limit(1)):
+        ready.add("webauthn")
     return [m for m in METHODS if m in ready and m in allowed]
 
 

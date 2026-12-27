@@ -1,5 +1,6 @@
 // Вход администратора: пароль → второй фактор (push с живым ожиданием, TOTP-код) или первичное подключение TOTP.
 import { api, post, setCsrf } from '../api.js';
+import { useKey, keysSupported } from '../keys.js';
 import { h, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, form, pushWait, PASSWORD_FIELDS, passwordErrors, changePassword } from '../ui.js';
 
 export function renderLogin(root, { onDone, message, themeSwitch }) {
@@ -99,6 +100,7 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
   // -------------------------------------------------------------- шаг 2: второй фактор
   function mfaStep(methods, prefer) {
     setStep(2);
+    if (methods.includes('webauthn') && keysSupported() && !prefer) { keyStep(methods); return; }
     const usePush = methods.includes('push') && prefer !== 'totp';
     if (usePush) pushStep(methods); else codeStep(methods);
   }
@@ -130,6 +132,22 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
     });
     fill(stage, ...head('Подтвердите вход', 'Пароль принят. Остался второй фактор.'), frm);
     code.focus();
+  }
+
+  function keyStep(methods) {
+    stop();
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const go = button('Использовать ключ', { kind: 'primary', iconName: 'fingerprint', onClick: () => busy(go, async () => {
+      clear(errBox);
+      try { finish(await post('/auth/mfa/key', await useKey(await post('/auth/mfa/key/begin')))); } catch (err) {
+        if (err.status === 401) return sessionLost(err);
+        errBox.append(notice('error', err.message));
+      }
+    }) });
+    fill(stage, ...head('Подтвердите вход', 'Вставьте USB-ключ и коснитесь его или подтвердите отпечатком, лицом или ПИН-кодом компьютера.'), h('div', { class: 'auth-panel' }, errBox, go,
+      h('div', { class: 'auth-alt' }, methods.includes('push') ? button('Отправить запрос на телефон', { kind: 'ghost', iconName: 'smartphone', onClick: () => pushStep(methods) }) : null,
+        button('Ввести код', { kind: 'ghost', iconName: 'key', onClick: () => codeStep(methods) }))));
+    go.focus();
   }
 
   function pushStep(methods) {

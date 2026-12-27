@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from ..models import Group, Policy
 
-METHODS = ("push", "telegram", "max", "totp")   # порядок — предпочтение, когда шлюз не умеет спросить сотрудника
+METHODS = ("push", "telegram", "max", "totp", "webauthn")   # порядок — предпочтение, когда шлюз не умеет спросить сотрудника; webauthn — только в браузере
 DEFAULT_METHODS = list(METHODS)   # мессенджеры доступны, только когда администратор подключил бота
 
 

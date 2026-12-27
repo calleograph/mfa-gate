@@ -11,7 +11,7 @@ export const REQUEST_STATUS = {
 export const CHANNEL = { radius: 'RADIUS', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет', sso: 'Сайт' };
 export const MESSENGER = { telegram: 'Telegram', max: 'MAX' };
 export const MESSENGER_ICON = { telegram: 'send', max: 'message-circle' };
-export const METHOD = { push: 'Телефон', ...MESSENGER, totp: 'Код', choice: 'Выбирает сотрудник', policy: 'Правило', emergency: 'Аварийный код', backup_code: 'Запасной код' };
+export const METHOD = { push: 'Телефон', ...MESSENGER, totp: 'Код', webauthn: 'Ключ безопасности', choice: 'Выбирает сотрудник', policy: 'Правило', emergency: 'Аварийный код', backup_code: 'Запасной код' };
 // Совпадает с authflow.REASONS на сервере: нужен для фильтра (в ответе списка есть reason_text)
 export const REASONS = {
   local_password: 'Неверный пароль (локальная запись)',
@@ -74,6 +74,7 @@ export const AUDIT_EVENT = {
   'user.backup_codes_reset': 'Сброшены запасные коды',
   'messenger.enabled': 'Подключён бот мессенджера', 'messenger.disabled': 'Отключён бот мессенджера', 'messenger.link_issued': 'Выдана ссылка на бота',
   'messenger.linked': 'Подключён мессенджер', 'messenger.unlinked': 'Отвязан мессенджер',
+  'key.enrolled': 'Подключён ключ безопасности', 'key.revoked': 'Удалён ключ безопасности',
   'totp.issued': 'Выпущен TOTP',
   'totp.enrolled': 'Подключён TOTP',
   'totp.revoked': 'Удалён TOTP',
@@ -87,7 +88,7 @@ export const AUDIT_EVENT = {
   'ldap.created': 'Добавлен каталог', 'ldap.updated': 'Изменён каталог', 'ldap.deleted': 'Удалён каталог', 'ldap.diagnosed': 'Диагностика каталога',
 };
 export const AUDIT_GROUPS = [
-  ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['messenger.', 'Мессенджеры'],
+  ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['key.', 'Ключи безопасности'], ['messenger.', 'Мессенджеры'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
   ['policy.', 'Правила входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'], ['site.', 'Внутренние сайты'], ['desk.', 'Удалённые компьютеры'],
 ];

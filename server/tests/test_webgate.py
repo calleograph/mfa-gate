@@ -17,8 +17,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from fido2 import cbor
+from fido2.utils import websafe_encode
 from test_stack import RUN, URL, Ctx, Portal, _signed_in, ctx  # noqa: F401 — ctx: фикстура стенда
 
+from mfa_gate.security import totp
 from mfa_gate.services import webgate
 
 WEB = os.environ.get("MFA_GATE_TEST_WEB")
@@ -272,3 +277,70 @@ class TestGateway:
             assert field in json.dumps(r, ensure_ascii=False)
         _publish(ctx, "https://x", "http://192.0.2.1", 422)
         _publish(ctx, GATE.split(":")[0], "http://192.0.2.1", 409)
+
+
+class SoftKey:
+    """Ключ безопасности в программе: отвечает так, как ответил бы браузер на указанном адресе."""
+
+    def __init__(self) -> None:
+        self.key, self.id, self.count = ec.generate_private_key(ec.SECP256R1()), os.urandom(32), 0
+
+    def _answer(self, begin: dict, kind: str, origin: str, rp: str, extra: bytes = b"", flags: int = 0x01) -> dict:
+        client = json.dumps({"type": f"webauthn.{kind}", "challenge": begin["options"]["challenge"], "origin": origin, "crossOrigin": False}).encode()
+        data = hashlib.sha256(rp.encode()).digest() + bytes([flags]) + self.count.to_bytes(4, "big") + extra
+        body = {"clientDataJSON": websafe_encode(client)}
+        if kind == "create":
+            body["attestationObject"] = websafe_encode(cbor.encode({"fmt": "none", "attStmt": {}, "authData": data}))
+        else:
+            sign = self.key.sign(data + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+            body |= {"authenticatorData": websafe_encode(data), "signature": websafe_encode(sign)}
+        ident = websafe_encode(self.id)
+        return {"ticket": begin["ticket"], "response": {"id": ident, "rawId": ident, "type": "public-key", "clientExtensionResults": {}, "response": body}}
+
+    def create(self, begin: dict, origin: str, rp: str) -> dict:
+        n = self.key.public_key().public_numbers()
+        public = {1: 2, 3: -7, -1: 1, -2: n.x.to_bytes(32, "big"), -3: n.y.to_bytes(32, "big")}
+        return self._answer(begin, "create", origin, rp, bytes(16) + len(self.id).to_bytes(2, "big") + self.id + cbor.encode(public), 0x41)
+
+    def get(self, begin: dict, origin: str, rp: str, step: int = 1) -> dict:
+        self.count += step
+        return self._answer(begin, "get", origin, rp)
+
+
+@pytest.mark.stack
+@pytest.mark.skipif(not (URL and WEB), reason="стенд с веб-шлюзом не поднят")
+def test_security_key(ctx):
+    """Ключ подключают в кабинете и входят с ним; чужая страница, чужой сеанс, повтор и копия ключа отвергаются."""
+    host = GATE.split(":")[0]
+    origin, login = f"https://{GATE}", {"login": f"key-olga-{RUN}", "password": "Correct-Horse-Battery-1"}
+    _, secret = _signed_in(ctx, "key-olga")
+    key = SoftKey()
+
+    def enter() -> tuple:
+        b = Browser()
+        _wait(b, host)
+        me = ctx.ok(b.go(host, "/api/v1/portal/login", "POST", page=False, json=login))
+        return (lambda path, body=None, method="POST": b.go(host, "/api/v1/portal" + path, method, page=False, headers={"X-CSRF-Token": me["csrf"]}, json=body or {})), me
+
+    call, me = enter()
+    assert "webauthn" not in me["login_methods"] and call("/keys/begin").status_code in (401, 403), "пароля мало, чтобы добавить ключ"
+    ctx.ok(call("/mfa", {"code": totp.code_at(secret, time.time() + 30)}))
+    begin = ctx.ok(call("/keys/begin"))
+    assert call("/keys", key.create(begin, "https://evil.example.org", host)).status_code == 400
+    assert call("/keys", key.create(begin, origin, host)).status_code == 400, "вызов гаснет после первого ответа"
+    state = ctx.ok(call("/keys", key.create(ctx.ok(call("/keys/begin")), origin, host) | {"name": "USB"}))
+    assert [k["name"] for k in state["factors"]["keys"]] == ["USB"]
+
+    call, me = enter()
+    assert "webauthn" in me["login_methods"]
+    begin = ctx.ok(call("/mfa/key/begin"))
+    other, _ = enter()
+    assert other("/mfa/key", key.get(begin, origin, host)).status_code == 400, "ответ из другого сеанса"
+    assert call("/mfa/key", key.get(ctx.ok(call("/mfa/key/begin")), origin, "evil.example.org")).status_code == 400
+    assert ctx.ok(call("/mfa/key", key.get(ctx.ok(call("/mfa/key/begin")), origin, host)))["stage"] == "ready"
+    copy, _ = enter()
+    assert copy("/mfa/key", key.get(ctx.ok(copy("/mfa/key/begin")), origin, host, step=0)).status_code == 400, "счётчик не вырос — это копия"
+    uid = ctx.users["key-olga"]["id"]
+    kid = ctx.ok(ctx.api.get(f"/api/v1/users/{uid}"))["key_list"][0]["id"]
+    ctx.ok(ctx.api.delete(f"/api/v1/users/{uid}/keys/{kid}"), 204)
+    assert "webauthn" not in enter()[1]["login_methods"]

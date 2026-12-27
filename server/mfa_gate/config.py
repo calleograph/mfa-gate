@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     vpn_proto: Literal["udp", "tcp"] = "udp"
 
     # веб-шлюз к внутренним сайтам (docs/adr/0023); пустой адрес — выключен
+    key_domain: str = ""          # общий домен ключей безопасности для внутреннего и внешнего адресов: example.org; пусто — у каждого адреса свои
     web_url: str = ""             # внешний адрес кабинета, куда сайты отправляют сотрудника входить: https://gate.example.org
     web_tls: Literal["acme", "files", "internal", "off"] = "acme"   # off — HTTPS завершает прокси перед шлюзом
 

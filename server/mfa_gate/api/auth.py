@@ -13,10 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session, sessionmaker
-from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Resource, TotpFactor, User
+from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Resource, SecurityKey, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, hash_password, new_token, sha256_hex, verify_password
-from ..services import authflow
+from ..services import authflow, webauthn
 from ..services.audit import audit
 from .deps import ROLE_LABELS, ROLES, SESSION_COOKIE, Principal, admin_session, check_login_rate, client_ip, cookie_secure, in_networks, need, network_ip
 
@@ -38,7 +38,7 @@ def _me(user: User, row: AdminSession) -> dict:
             "must_change_password": user.must_change_password, "source": user.source, "portal_url": settings().public_url}
 
 
-PANEL_METHODS = ("push", "totp")   # мессенджер слабее телефона с ключом: в панель не пускает
+PANEL_METHODS = ("push", "totp", "webauthn")   # мессенджер слабее телефона с ключом: в панель не пускает
 
 
 async def _pending_session(request: Request, session: AsyncSession) -> tuple[AdminSession, User]:
@@ -66,7 +66,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
     row = AdminSession(id=sha256_hex(token), user_id=user.id, csrf=new_token(16), ip=ip,
                        expires_at=datetime.now(UTC) + timedelta(minutes=10))   # до прохождения MFA — короткая сессия
     session.add(row)
-    methods = await authflow.user_methods(session, user, PANEL_METHODS)
+    methods = await authflow.user_methods(session, user, PANEL_METHODS, _rp(request))
     await session.commit()
     response.set_cookie(SESSION_COOKIE, token, httponly=True, secure=cookie_secure(request), samesite="strict", path="/")
     nxt = "password_change" if user.must_change_password else ("mfa" if methods else "totp_setup")
@@ -107,7 +107,7 @@ async def change_password(body: PasswordIn, request: Request, session: AsyncSess
     await session.commit()
     if row.mfa_passed:
         return {"ok": True}
-    methods = await authflow.user_methods(session, user, PANEL_METHODS)
+    methods = await authflow.user_methods(session, user, PANEL_METHODS, _rp(request))
     return {"next": "mfa" if methods else "totp_setup", "methods": methods, "csrf": row.csrf}
 
 
@@ -180,6 +180,51 @@ async def session_push_result(session: AsyncSession, row: AdminSession, user: Us
     return req.status
 
 
+def _rp(request: Request) -> str | None:
+    return webauthn.rp_id(request.headers.get("host", ""))
+
+
+class KeyAnswer(BaseModel):
+    ticket: str = Field(max_length=64)
+    response: dict = Field(description="Ответ navigator.credentials в виде JSON")
+
+
+async def key_login_begin(session: AsyncSession, row: AdminSession, user: User, request: Request) -> dict:
+    try:
+        out = await webauthn.login_begin(session, user, row.id, _rp(request) or "")
+    except webauthn.KeyRejected:
+        raise HTTPException(400, {"code": "no_factor", "message": "Для этого адреса ключ безопасности не подключён"}) from None
+    await session.commit()
+    return out
+
+
+async def key_login_finish(session: AsyncSession, row: AdminSession, user: User, body: KeyAnswer, ip: str, event: str) -> None:
+    try:
+        await webauthn.login_finish(session, user, row.id, body.ticket, body.response)
+    except webauthn.KeyRejected:
+        audit(session, event, actor=user.login, ip=ip, result="fail", severity="warning", reason="key_rejected")
+        await session.commit()
+        raise HTTPException(400, {"code": "key_rejected", "message": "Ключ не подошёл. Попробуйте ещё раз или выберите другой способ"}) from None
+
+
+@router.post("/auth/mfa/key/begin")
+async def mfa_key_begin(request: Request, session: AsyncSession = Depends(get_session)):
+    row, user = await _pending_session(request, session)
+    await check_login_rate(session, client_ip(request), user.login)
+    _require_password_changed(user)
+    await check_lock(session, user)
+    return await key_login_begin(session, row, user, request)
+
+
+@router.post("/auth/mfa/key")
+async def mfa_key(body: KeyAnswer, request: Request, session: AsyncSession = Depends(get_session)):
+    row, user = await _pending_session(request, session)
+    _require_password_changed(user)
+    await check_lock(session, user)
+    await key_login_finish(session, row, user, body, client_ip(request), "admin.mfa")
+    return await _mfa_ok(session, row, user, client_ip(request), "webauthn")
+
+
 @router.post("/auth/mfa/push")
 async def mfa_push(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _pending_session(request, session)
@@ -205,6 +250,7 @@ async def _require_no_factor(session: AsyncSession, user: User) -> None:
     # учитываются и отозванные устройства: иначе отвязка телефона по device_secret + пароль открыли бы подмену фактора
     if (await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
             or await session.scalar(select(Device.id).where(Device.user_id == user.id).limit(1))
+            or await session.scalar(select(SecurityKey.id).where(SecurityKey.user_id == user.id).limit(1))
             or await session.scalar(select(MessengerLink.id).where(MessengerLink.user_id == user.id).limit(1))):
         # мессенджер слабее телефона с ключом, поэтому панель его не принимает, а кабинет с ним не даёт добавить более сильный способ
         raise HTTPException(409, {"code": "already_enrolled", "message": "Второй фактор уже подключался — войдите с ним; "
