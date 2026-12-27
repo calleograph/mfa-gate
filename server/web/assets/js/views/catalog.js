@@ -24,18 +24,18 @@ const gateway = (title, text, guide = VPN_GUIDE) => ({ icon: 'router', title, te
 const VPN = [
   { icon: 'globe-lock', title: 'VPN этого сервера', text: 'Своя программа для Windows, macOS, Linux и Android. Отдельный шлюз не нужен.', open: () => { location.hash = '#/vpn'; } },
   gateway('MikroTik', 'L2TP, SSTP и OpenVPN на RouterOS 7.', 'Подключение-MikroTik'),
-  gateway('Cisco ASA', 'AnyConnect и IPsec.'),
-  gateway('FortiGate', 'SSL VPN и IPsec.'),
-  gateway('Check Point', 'Remote Access VPN.'),
-  gateway('UserGate', 'VPN и портал.'),
-  gateway('NGate', 'TLS VPN.'),
-  gateway('С-Терра', 'IPsec-шлюз.'),
-  gateway('Huawei USG', 'SSL VPN и L2TP.'),
+  gateway('Cisco ASA', 'AnyConnect и IPsec.', 'VPN-Cisco-ASA'),
+  gateway('FortiGate', 'SSL VPN и IPsec.', 'VPN-FortiGate'),
+  gateway('Check Point', 'Remote Access VPN.', 'VPN-Check-Point'),
+  gateway('UserGate', 'VPN и портал.', 'VPN-UserGate'),
+  gateway('NGate', 'TLS VPN.', 'VPN-NGate'),
+  gateway('С-Терра', 'IPsec-шлюз.', 'VPN-С-Терра'),
+  gateway('Huawei USG', 'SSL VPN и L2TP.', 'VPN-Huawei-USG'),
   { icon: 'terminal', title: 'OpenVPN', text: 'Готовый скрипт для своего сервера OpenVPN.', perm: 'apiclients:write', open: (d) => apiForm(d, 'OpenVPN', 'Подключение-OpenVPN', 'vpn') },
-  gateway('Windows Server', 'Служба RRAS, если клиенты передают пароль по PAP.'),
-  gateway('VMware Horizon', 'Виртуальные рабочие столы.'),
-  gateway('Citrix Gateway', 'Приложения и рабочие столы.'),
-  gateway('Другой шлюз', 'Любое устройство с RADIUS и способом PAP.'),
+  gateway('Windows Server', 'VPN службы маршрутизации и удалённого доступа (RRAS).', 'VPN-Windows-Server-RRAS'),
+  gateway('VMware Horizon', 'Виртуальные рабочие столы.', 'VPN-VMware-Horizon'),
+  gateway('Citrix Gateway', 'Приложения и рабочие столы.', 'VPN-Citrix-Gateway'),
+  gateway('Другой шлюз', 'Любое устройство с RADIUS.', 'VPN-Другой-шлюз'),
 ];
 const SERVERS = [
   { icon: 'terminal', title: 'Linux', text: 'Вход по SSH.', perm: 'apiclients:write', open: (d) => connectServer(d.reload, 'linux') },
@@ -89,7 +89,8 @@ function apiForm({ reload }, preset = '', guide = 'Интеграция-по-RES
       const res = await post('/resources', { name: v.name, kind, description: '', enabled: true });
       const key = await post('/api-clients', { name: v.name, scopes: ['auth:write'], resource_id: res.id, allowed_cidrs: [], enabled: true });
       secretDialog({ title: `Ключ для «${v.name}»`, intro: 'Ключ разрешает только проверять вход и привязан к этому ресурсу.', items: [
-        { label: 'Адрес API', value: `${await publicUrl()}/api/v1` }, { label: 'Идентификатор ключа (key_id)', value: key.key_id }, { label: 'Секрет', value: key.secret }] });
+        // скрипту OpenVPN нужен адрес без /api/v1: путь он добавляет сам
+        preset === 'OpenVPN' ? { label: 'MFA_GATE_URL', value: await publicUrl() } : { label: 'Адрес API', value: `${await publicUrl()}/api/v1` }, { label: 'Идентификатор ключа (key_id)', value: key.key_id }, { label: 'Секрет', value: key.secret }] });
       reload();
     },
   });

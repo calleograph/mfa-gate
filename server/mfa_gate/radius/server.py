@@ -255,7 +255,8 @@ class RadiusProtocol(asyncio.DatagramProtocol):
         # на свой запрос кода шлюз отвечает паролем PAP; всё остальное — разговор с другим сервером
         asking = client.upstream is not None and (state is None or state.startswith(relay.MARK))
         if not login or (raw_password is None and not gateway and not asking):
-            return reply(rp.ACCESS_REJECT, "Поддерживается только PAP" if pkt.get(rp.CHAP_PASSWORD) else "Нет имени или пароля")
+            # имя есть, а пароля PAP нет — это CHAP, MS-CHAP или EAP
+            return reply(rp.ACCESS_REJECT, "Поддерживается только PAP" if login else "Нет имени")
         try:
             typed = rp.decrypt_password_bytes(raw_password, client.secret, pkt.authenticator) if raw_password is not None else b""
             password = typed.decode("utf-8", "replace")

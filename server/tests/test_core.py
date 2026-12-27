@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import os
+import subprocess
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -218,8 +219,7 @@ async def test_unifiedpush_rejects_bad_and_foreign_urls():
 
 def test_env_example_is_valid_shell():
     """deploy/.env.example читают и docker compose, и bash (install.sh, mfagatectl): значения с пробелами — только в кавычках."""
-    import subprocess
-    from pathlib import Path
+        from pathlib import Path
     env = Path(__file__).resolve().parents[2] / "deploy" / ".env.example"
     res = subprocess.run(["bash", "-c", f'set -euo pipefail; set -a; . "{env}"; echo "$MFA_GATE_SERVER_NAME"'], capture_output=True, text=True)
     assert res.returncode == 0 and res.stderr == "", res.stderr
@@ -526,3 +526,11 @@ def test_hardware_token_vectors():
     for bad in ("", "short", "0189", "A" * 200):
         with pytest.raises(ValueError):
             totp.normalize_secret(bad)
+
+
+@pytest.mark.parametrize("state,code", [("Authenticated", 0), ("Invalid", 1), ("Expired", 1), ("AuthenticatedEmptyUser", 1)])
+def test_openvpn_script_token_states(state, code, tmp_path):
+    """Смена ключей OpenVPN: вместо пароля приходит токен, и в MFA Gate он уходить не должен."""
+    script = Path(__file__).resolve().parents[2] / "integrations" / "openvpn" / "mfa-gate-openvpn.sh"
+    env = {"PATH": os.environ["PATH"], "session_state": state, "MFA_GATE_OPENVPN_CONF": str(tmp_path / "none")}
+    assert subprocess.run(["bash", str(script), "creds"], env=env, timeout=10).returncode == code
