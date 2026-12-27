@@ -688,7 +688,7 @@ async def mfa_key(body: KeyAnswer, request: Request, session: AsyncSession = Dep
 async def key_begin(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
     _need_strong(row, user)
-    await _need_method(session, user, "webauthn")
+    await _need_method(session, user, "webauthn", network_ip(request))
     if (rp := _rp(request)) is None:
         raise HTTPException(409, {"code": "keys_need_https", "message": "Ключи безопасности работают только на адресе кабинета с HTTPS"})
     out = await webauthn.register_begin(session, user, row.id, rp)
