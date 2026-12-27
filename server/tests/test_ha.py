@@ -85,12 +85,15 @@ def test_code_is_accepted_once(ctx, two):
 
 
 def test_limits_are_shared(ctx, two):
-    login, _ = _totp_user(ctx, "shared")
-    body = {"login": login, "password": "wrong", "resource_id": ctx.resource["id"]}
+    login, secret = _totp_user(ctx, "shared")
+    now = time.time()
+    bad = next(c for c in ("000000", "111111", "222222", "333333", "444444") if c not in {totp.code_at(secret, now + d * 30) for d in range(-2, 4)})
+    body = {"login": login, "password": PASSWORD, "otp": bad, "resource_id": ctx.resource["id"]}
     with ThreadPoolExecutor(20) as pool:
         list(pool.map(lambda i: [ctx.api, two][i % 2].post("/api/v1/access-requests", json=body), range(20)))
-    total = {r: ctx.ok(two.get("/api/v1/auth-requests", params={"login": login, "reason": r}))["total"] for r in ("local_password", "locked")}
-    assert total == {"local_password": 8, "locked": 12}
+    total = {r: ctx.ok(two.get("/api/v1/auth-requests", params={"login": login, "reason": r}))["total"] for r in ("invalid_otp", "locked")}
+    assert total == {"invalid_otp": 8, "locked": 12}
+    assert [radius(login, PASSWORD, ctx.radius_secret, addr=a)[0].code for a in NODES] == [rp.ACCESS_REJECT] * 2, "блокировка действует на обоих узлах"
     user = ctx.user("flood")
     ctx.enroll("flood")
     with ThreadPoolExecutor(20) as pool:
@@ -111,7 +114,8 @@ def test_nothing_is_sent_twice(ctx, two, smtp, bots):
         ctx.ok([ctx.api, two][n % 2].post("/api/v1/access-requests", json={"login": user["login"], "resource_id": ctx.resource["id"]}))
         ctx.enroll(f"once-{n}")
     for user in people:
-        bots.wait("telegram", chats[user["id"]], lambda m: m["buttons"])
+        bots.wait("telegram", chats[user["id"]], lambda _m: True)   # не кнопки: через 10 с запрос истечёт, и они исчезнут
+    for user in people:
         smtp.wait(to(user["login"], "новый способ"))
     fake = FakeSms(HOST)
     ctx.ok(ctx.api.put("/api/v1/sms", json={"enabled": True, "url": fake.url, "ca_cert": fake.pem, "secret": "x-secret-1", "headers": "X-Key: {secret}"}))
