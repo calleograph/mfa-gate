@@ -22,6 +22,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 from ldap3 import (
     BASE,
@@ -87,6 +88,7 @@ class DirectoryUser:
     email: str | None
     phone: str | None
     groups: list[str]   # CN и DN групп (оба), включая вложенные
+    password_changed_at: datetime | None = None
 
 
 # ------------------------------------------------------------------------------------------------ чистые функции (юнит-тесты)
@@ -346,7 +348,9 @@ def _first(entry: dict, attr: str) -> str | None:
 def _attrs(cfg: _Cfg) -> list[str]:
     names = [cfg.login_attr, cfg.id_attr, cfg.name_attr, cfg.email_attr, cfg.phone_attr, "memberOf"]
     if cfg.kind == "ad":
-        names += ["userAccountControl", "userPrincipalName", "accountExpires"]
+        names += ["userAccountControl", "userPrincipalName", "accountExpires", "pwdLastSet"]
+    else:
+        names.append("pwdChangedTime")   # служебный атрибут: сам по себе в ответ не попадает
     return list(dict.fromkeys(names))
 
 
@@ -473,10 +477,22 @@ def external_id(cfg: _Cfg, entry: dict) -> str:
     raise LdapError("config_error", f"у записи нет атрибута-идентификатора {cfg.id_attr}")
 
 
+def password_changed_at(cfg: _Cfg, entry: dict) -> datetime | None:
+    """Когда сменили пароль. Каталог не отдаёт или значение не разобрать — None: на сам вход это не влияет."""
+    raw = ((entry.get("raw_attributes") or {}).get("pwdLastSet" if cfg.kind == "ad" else "pwdChangedTime") or [b""])[0]
+    try:
+        if cfg.kind == "ad":   # сотни наносекунд с 1601 года; 0 — «сменить при следующем входе»
+            return datetime(1601, 1, 1, tzinfo=UTC) + timedelta(microseconds=int(raw) // 10) if int(raw) > 0 else None
+        return datetime.strptime(raw.decode()[:14], "%Y%m%d%H%M%S").replace(tzinfo=UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
 def _user(cfg: _Cfg, entry: dict, groups: list[str], login: str) -> DirectoryUser:
     name = _first(entry, cfg.login_attr) or parse_login(login)[0]
     return DirectoryUser(dn=str(entry["dn"]), external_id=external_id(cfg, entry), login=name, display_name=_first(entry, cfg.name_attr) or name,
-                         email=_first(entry, cfg.email_attr), phone=_first(entry, cfg.phone_attr), groups=groups)
+                         email=_first(entry, cfg.email_attr), phone=_first(entry, cfg.phone_attr), groups=groups,
+                         password_changed_at=password_changed_at(cfg, entry))
 
 
 def _finish(conn: Connection, cfg: _Cfg, entry: dict, login: str) -> DirectoryUser:

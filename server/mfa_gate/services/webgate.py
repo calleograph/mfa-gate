@@ -18,11 +18,11 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import WEB_CONTROL_PORT, WEB_PORT, settings
-from ..models import AdminSession, OneTimeToken, Policy, Resource, SsoApp, User
+from ..models import AdminSession, OneTimeToken, Resource, SsoApp, User
 from ..security.crypto import new_token, same_hash, sha256_hex
 from . import authflow, sso
 from .audit import audit
-from .policy import evaluate, norm_name
+from .policy import norm_name
 
 PULL_SECONDS = 5
 CACHE_SECONDS = 10            # столько живёт решение «пускать» без повторного чтения базы: страница — это сотни запросов
@@ -184,11 +184,11 @@ def _set_cookie(name: str, value: str, seconds: int) -> tuple[str, str]:
     return "set-cookie", f"{_cookie(name)}={value}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Lax{secure}"
 
 
-# сеанс → (до какого момента верить, заголовки). shortcut: память процесса; отозванный доступ действует ещё до CACHE_SECONDS
-_passes: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
+# сайт, сеанс и адрес → (до какого момента верить, заголовки). shortcut: память процесса; отозванный доступ действует ещё до CACHE_SECONDS
+_passes: dict[tuple[str, str, str], tuple[float, dict[str, str]]] = {}
 
 
-async def _pass(session: AsyncSession, app: SsoApp, token: str) -> dict[str, str] | None:
+async def _pass(session: AsyncSession, app: SsoApp, token: str, ip: str) -> dict[str, str] | None:
     """Заголовки с именем сотрудника, если его сеанс на этом сайте действует и правила по-прежнему пускают."""
     row = await session.get(AdminSession, sha256_hex(token))
     if row is None or row.kind != "site" or row.resource_id != app.resource_id or row.expires_at <= datetime.now(UTC):
@@ -196,9 +196,10 @@ async def _pass(session: AsyncSession, app: SsoApp, token: str) -> dict[str, str
     user = await session.get(User, row.user_id)
     if user is None or user.status != "active":
         return None
-    groups = await authflow._groups(session, user)
-    policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-    if not visible(app, groups) or evaluate(policies, app.resource_id, groups).action == "deny":
+    groups, decide = await authflow.rules(session, user, ip)
+    decision = decide(app.resource_id)
+    # с другого адреса или в другое время сайт может требовать другой способ: кабинет спросит его заново
+    if not visible(app, groups) or decision.action == "deny" or (decision.action == "mfa" and row.method not in decision.methods):
         return None
     if not app.gateway.get("send_user"):
         return {}
@@ -211,7 +212,7 @@ Reply = tuple[int, list[tuple[str, str]], str]
 
 async def check(session: AsyncSession, site: str, uri: str, method: str, cookies: dict[str, str], navigation: bool, ip: str) -> Reply:
     token = cookies.get(_cookie("mfa_gate_site"), "")
-    key = (site, sha256_hex(token))
+    key = (site, sha256_hex(token), ip)
     known = _passes.get(key)
     if known and known[0] > time.monotonic() and not uri.startswith(PREFIX):
         return 200, list(known[1].items()), ""
@@ -224,17 +225,19 @@ async def check(session: AsyncSession, site: str, uri: str, method: str, cookies
     if uri.startswith(ENTER + "?"):
         return await _enter(session, app, uri, cookies, ip)
     if uri.split("?")[0] == PREFIX + "/logout":
-        _passes.pop(key, None)
+        for known_key in [k for k in _passes if k[:2] == key[:2]]:   # и для других адресов этого сеанса
+            del _passes[known_key]
         row = await session.get(AdminSession, sha256_hex(token)) if token else None
         if row is not None and row.kind == "site":
             await session.delete(row)
             await session.commit()
         return 303, [("location", settings().web_url + "/"), _set_cookie("mfa_gate_site", "", 0)], ""
-    headers = await _pass(session, app, token) if token else None
+    headers = await _pass(session, app, token, ip) if token else None
     if headers is not None:
         if len(_passes) > 5000:
             _passes.clear()
-        _passes[key] = (time.monotonic() + CACHE_SECONDS, headers)
+        # часы в правилах заданы с точностью до минуты: решение не переживает её конец
+        _passes[key] = (time.monotonic() + min(CACHE_SECONDS, 60 - time.time() % 60), headers)
         return 200, list(headers.items()), ""
     if not navigation:
         return 401, [], "Сеанс закончился: обновите страницу"
@@ -260,7 +263,7 @@ async def _enter(session: AsyncSession, app: SsoApp, uri: str, cookies: dict[str
         return 303, [("location", home + "/")], ""   # код устарел или чужой: вход начнётся заново
     token, hours = new_token(), app.gateway.get("session_hours", 8)
     session.add(AdminSession(id=sha256_hex(token), kind="site", user_id=row.user_id, resource_id=app.resource_id, parent_id=data.get("parent"), mfa_passed=True,
-                             csrf="", ip=ip, expires_at=datetime.now(UTC) + timedelta(hours=hours)))
+                             method=data.get("method"), csrf="", ip=ip, expires_at=datetime.now(UTC) + timedelta(hours=hours)))
     audit(session, "site.opened", actor=row.created_by, target=app.resource.name, ip=ip)
     await session.commit()
     return 303, [("location", home + data.get("state", "/")), _set_cookie("mfa_gate_site", token, hours * 3600), _set_cookie("mfa_gate_try", "", 0)], ""

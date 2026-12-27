@@ -16,10 +16,15 @@ CALLING_STATION_ID, NAS_IDENTIFIER, PROXY_STATE, MESSAGE_AUTHENTICATOR = 31, 32,
 MAX_PACKET = 4096
 
 # атрибуты, которые группа может передать шлюзу: имя → (тип, код производителя, повторяется ли в одном ответе)
+# номера сверены со словарями FreeRADIUS; только строковые атрибуты
 VENDOR_SPECIFIC, MIKROTIK = 26, 14988
 REPLY_ATTRIBUTES: dict[str, tuple[int, int | None, bool]] = {
     "Filter-Id": (11, None, True), "Class": (CLASS, None, True), "Framed-Pool": (88, None, False),
     "Mikrotik-Group": (3, MIKROTIK, False), "Mikrotik-Address-List": (19, MIKROTIK, True),
+    "Fortinet-Group-Name": (1, 12356, True), "Cisco-AVPair": (1, 9, True), "ASA-Group-Policy": (25, 3076, False),
+    "PaloAlto-User-Group": (5, 25461, True), "PaloAlto-Admin-Role": (1, 25461, False), "SonicWall-User-Group": (3, 8741, True),
+    "CP-Gaia-User-Role": (229, 2620, False), "Juniper-Local-User-Name": (1, 2636, False), "NS-User-Group": (3, 3224, True),
+    "Aruba-User-Role": (1, 14823, False), "Citrix-User-Groups": (16, 66, True),
 }
 
 

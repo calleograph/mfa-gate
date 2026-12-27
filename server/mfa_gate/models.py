@@ -41,6 +41,8 @@ class User(Base):
     failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # отозван фактор, сменён пароль, отключена запись: более ранние подтверждения «не спрашивать повторно» не учитывает
+    remember_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
 
     groups: Mapped[list[Group]] = relationship(secondary="user_groups", back_populates="users", lazy="selectin")
@@ -162,6 +164,8 @@ class RadiusClient(Base):
     nas_identifier: Mapped[str | None] = mapped_column(String(255))            # если задан — обязан совпасть
     # mfa_gate — пароль проверяет MFA Gate; gateway — шлюз уже проверил пароль сам и присылает пустой пароль или OTP
     first_factor: Mapped[str] = mapped_column(String(16), default="mfa_gate")
+    # предлагать выбор способа через Access-Challenge; шлюз должен уметь показать запрос
+    ask_method: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
@@ -222,6 +226,11 @@ class Policy(Base):
     methods: Mapped[list] = mapped_column(JSONB, default=lambda: ["push", "totp"])
     # поведение при невозможности проверить второй фактор (нет push-канала, сбой доставки): deny (умолчание) | allow (журналируется)
     on_unavailable: Mapped[str] = mapped_column(String(16), default="deny")
+    networks: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # сети сотрудника, CIDR; пусто — любые
+    weekdays: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # 1 — понедельник … 7; пусто — любые
+    time_from: Mapped[str | None] = mapped_column(String(5))                   # «09:00», часовой пояс организации; пусто — круглосуточно
+    time_to: Mapped[str | None] = mapped_column(String(5))                     # не включая; меньше начала — до утра следующего дня
+    remember_hours: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))   # не спрашивать второй фактор повторно; 0 — всегда
     created_at: Mapped[datetime] = _created()
 
 

@@ -190,6 +190,27 @@ class TestGateway:
         time.sleep(webgate.CACHE_SECONDS + 1)
         assert b.go(host, "/x").status_code == 303, "убрали из группы — открытый сайт закрывается"
 
+    def test_rules_are_checked_on_open_site(self, ctx, inner):
+        """Адрес и время проверяются не только при входе: правило закрывает уже открытый сайт, а другой способ спрашивается заново."""
+        host = f"rules-{RUN}.e2e.invalid"
+        site = _publish(ctx, host, f"http://{inner.address}")
+        b = Browser()
+        _wait(b, host)
+        portal, _ = _signed_in(ctx, "web-rules")
+        _enter(b, portal, host)
+        assert b.go(host, "/x").status_code == 200
+        body = {"name": f"web {RUN}", "priority": 1, "resource_ids": [site["id"]]}
+        rule = ctx.ok(ctx.api.post("/api/v1/policies", json={**body, "action": "deny", "networks": ["203.0.113.0/24"]}), 201)
+        url = f"/api/v1/policies/{rule['id']}"
+        try:
+            for change, code in (({"action": "deny", "networks": ["203.0.113.0/24"]}, 200), ({"action": "deny", "networks": ["0.0.0.0/0"]}, 303),
+                                 ({"methods": ["totp"]}, 200), ({"methods": ["push"]}, 303)):
+                ctx.ok(ctx.api.put(url, json={**body, **change}))
+                time.sleep(webgate.CACHE_SECONDS + 1)
+                assert b.go(host, "/x").status_code == code, change
+        finally:
+            ctx.ok(ctx.api.delete(url), 204)
+
     def test_foreign_code_and_foreign_site(self, ctx, inner):
         one, two = f"one-{RUN}.e2e.invalid", f"two-{RUN}.e2e.invalid"
         for host in (one, two):

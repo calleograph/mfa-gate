@@ -1,30 +1,57 @@
 // Правила входа, история входов, проблемы входа, журнал, диагностика.
-import { get } from '../api.js';
+import { get, put } from '../api.js';
 import {
   h, icon, pageHead, panel, button, busy, statusBadge, statusIcon, chip, risk, table, cellMain, timeEl, empty, errorState, loadingRegion,
-  pager, segmented, notice, num, fmtDate, plural, fill } from '../ui.js';
+  pager, segmented, notice, num, fmtDate, plural, fill, formDialog, toast, toastError } from '../ui.js';
 import { crudPage } from './crud.js';
-import { REQUEST_STATUS, CHANNEL, METHOD, REASONS, POLICY_ACTION, SEVERITY, DIAG, AUDIT_EVENT, AUDIT_GROUPS } from '../labels.js';
+import { skipButton } from './users.js';
+import { WEEKDAYS, REQUEST_STATUS, CHANNEL, METHOD, REASONS, POLICY_ACTION, SEVERITY, DIAG, AUDIT_EVENT, AUDIT_GROUPS } from '../labels.js';
 
 // ------------------------------------------------------------------ политики
+// «пн–пт, 09:00–18:00 · из 2 сетей» — одной строкой под названием правила
+export function conditionText(p) {
+  const days = p.weekdays.map((d) => WEEKDAYS[d - 1]).join(', ');
+  const hours = p.time_from ? `${p.time_from}–${p.time_to}` : '';
+  const nets = p.networks.length > 2 ? `сетей: ${p.networks.length}` : p.networks.length ? `из ${p.networks.join(', ')}` : '';
+  return [[days, hours].filter(Boolean).join(' '), nets, p.action === 'mfa' && p.remember_hours ? `не спрашивать повторно ${p.remember_hours} ч` : ''].filter(Boolean).join(' · ');
+}
+
+async function timezoneDialog(ctx) {
+  let o;
+  try { o = await get('/organization'); } catch (err) { toastError(err); return; }
+  const mine = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  formDialog({
+    title: 'Часовой пояс', subtitle: `Сейчас ${o.now.slice(11, 16)} — по этим часам действуют правила с днями и временем и считаются даты в журналах.`,
+    fields: [{ name: 'timezone', type: 'select', label: 'Часовой пояс организации', options: o.timezones.map((z) => ({ value: z, label: z.replaceAll('_', ' ') })),
+      hint: mine && mine !== o.timezone ? `На этом компьютере — ${mine}.` : 'Совпадает с поясом этого компьютера.' }],
+    values: { timezone: o.timezone },
+    async onSubmit(v) { await put('/organization', v); toast('Часовой пояс сохранён'); ctx.reload(); },
+  });
+}
+
 export function policiesPage(ctx) {
   return crudPage(ctx, {
     area: 'policies', endpoint: '/policies', title: 'Правила входа',
     desc: 'Кому, куда и как можно входить. Правила проверяются по порядку номеров, действует первое подходящее. Если ни одно не подошло, нужно подтверждение входа.',
     createLabel: 'Добавить правило', createTitle: 'Новое правило', createdText: 'Правило добавлено', formSize: 'lg',
     name: (p) => p.name,
-    extras: async (c) => ({ resources: c.can('resources:read') ? (await get('/resources')).items : [] }),
+    headActions: (c) => (c.can('policies:write') ? [button('Часовой пояс', { iconName: 'clock', onClick: () => timezoneDialog(c) })] : []),
+    extras: async (c) => {
+      const [res, org] = await Promise.all([c.can('resources:read') ? get('/resources') : { items: [] }, get('/organization')]);
+      return { resources: res.items, zone: org.timezone };
+    },
+    toForm: (p) => ({ ...p, weekdays: p.weekdays.map(String) }),
     empty: { iconName: 'shield', title: 'Правил пока нет — и это нормально', text: 'Сейчас подтверждать вход нужно всем. Правила нужны только для исключений: запретить вход группе, ограничить способы, пропускать служебные записи по паролю.' },
     columns: ({ resources }) => [
       { label: '№', cls: 'num', render: (p) => h('span', { class: 'td-mono', text: String(p.priority) }) },
-      { label: 'Правило', primary: true, render: (p) => h('div', { class: 'cell-main' }, h('span', { class: 't1', text: p.name }), p.enabled ? null : h('span', { class: 't2', text: 'выключено — не применяется' })) },
+      { label: 'Правило', primary: true, render: (p) => h('div', { class: 'cell-main' }, h('span', { class: 't1', text: p.name }), conditionText(p) ? h('span', { class: 't2', text: conditionText(p) }) : null, p.enabled ? null : h('span', { class: 't2', text: 'выключено — не применяется' })) },
       { label: 'Кому', render: (p) => h('div', { class: 'cell-main' },
         h('span', { text: p.resource_ids.length ? p.resource_ids.map((id) => resources.find((r) => r.id === id)?.name || 'ресурс').join(', ') : 'Все ресурсы' }),
         h('span', { class: 't2', text: [p.groups.length ? `группы: ${p.groups.join(', ')}` : 'все пользователи', p.exclude_groups.length ? `кроме: ${p.exclude_groups.join(', ')}` : ''].filter(Boolean).join('; ') })) },
       { label: 'Действие', render: (p) => { const [s, t] = POLICY_ACTION[p.action]; return h('div', { class: 'cell-main' }, statusBadge(p.enabled ? s : 'neutral', t), p.action === 'mfa' ? h('span', { class: 't2', text: p.methods.map((m) => METHOD[m] || m).join(', ') }) : null); } },
       { label: 'Если способ не подключён', opt: true, render: (p) => (p.action !== 'mfa' ? h('span', { class: 'faint', text: 'не применяется' }) : p.on_unavailable === 'allow' ? risk('Пропустить по паролю') : 'Запретить вход') },
     ],
-    fields: ({ resources }) => [
+    fields: ({ resources, zone }) => [
       { name: 'name', label: 'Название', required: true, placeholder: 'Подрядчики — только код' },
       { name: 'resource_ids', type: 'checks', label: 'Ресурсы', options: resources.map((r) => ({ value: r.id, label: r.name })), hint: 'Ничего не выбрано — правило действует для всех.', emptyText: 'Ресурсов пока нет — правило будет действовать для всех.' },
       { name: 'groups', type: 'tags', label: 'Только для групп', placeholder: 'VPN Users', hint: 'Пусто — для всех. Группы MFA Gate или каталога (CN либо DN).' },
@@ -39,6 +66,12 @@ export function policiesPage(ctx) {
         { value: 'telegram', label: 'Telegram', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Telegram и MAX».' },
         { value: 'max', label: 'MAX', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Telegram и MAX».' },
       ] },
+      { type: 'more', label: 'Когда и откуда действует правило' },
+      { name: 'networks', type: 'tags', mono: true, label: 'Только из сетей', placeholder: '192.0.2.0/24', hint: 'Адреса, с которых входит сотрудник. Пусто — любые. Если адрес неизвестен (шлюз его не прислал), выбирается более строгий вариант: запрет сработает, а вход по одному паролю — нет.' },
+      { name: 'weekdays', type: 'checks', label: 'Дни недели', options: WEEKDAYS.map((label, i) => ({ value: String(i + 1), label })), hint: 'Ничего не выбрано — каждый день.' },
+      { name: 'time_from', type: 'time', label: 'С', half: true, hint: `Часовой пояс: ${zone}.` },
+      { name: 'time_to', type: 'time', label: 'До', half: true, hint: 'Можно через полночь: с 22:00 до 06:00. Оба поля пустые — круглосуточно.' },
+      { name: 'remember_hours', type: 'number', label: 'Не спрашивать повторно, часов', half: true, min: 0, max: 720, default: 0, hint: '0 — подтверждать каждый вход. Иначе после подтверждения вход на тот же ресурс с того же адреса — только по паролю. На кабинет и сайты не действует.' },
       { type: 'more', label: 'Дополнительно' },
       { name: 'exclude_groups', type: 'tags', label: 'Кроме групп', placeholder: 'Contractors', hint: 'На участников этих групп правило не действует.' },
       { name: 'on_unavailable', type: 'choices', label: 'Если у сотрудника не подключён ни один способ', default: 'deny', options: [
@@ -49,25 +82,28 @@ export function policiesPage(ctx) {
       { name: 'enabled', type: 'switch', label: 'Правило включено', default: true },
     ],
     onFormReady(f) {
-      const sync = () => { const mfa = f.controls.action.getValue() === 'mfa'; f.show('methods', mfa); f.show('on_unavailable', mfa); };
+      const sync = () => { const mfa = f.controls.action.getValue() === 'mfa'; f.show('methods', mfa); f.show('on_unavailable', mfa); f.show('remember_hours', mfa); };
       f.controls.action.addEventListener('change', sync);
       sync();
     },
     toBody(v, row, f) {
       if (v.action === 'mfa' && !v.methods?.length) { f.setErrors([{ field: 'methods', message: 'Выберите хотя бы один способ' }]); return false; }
       return { name: v.name, priority: v.priority ?? 100, enabled: v.enabled, resource_ids: v.resource_ids, groups: v.groups, exclude_groups: v.exclude_groups, action: v.action,
-        methods: v.methods || row?.methods || ['push', 'telegram', 'max', 'totp'], on_unavailable: v.on_unavailable || row?.on_unavailable || 'deny' };
+        methods: v.methods || row?.methods || ['push', 'telegram', 'max', 'totp'], on_unavailable: v.on_unavailable || row?.on_unavailable || 'deny',
+        networks: v.networks, weekdays: v.weekdays.map(Number), time_from: v.time_from || null, time_to: v.time_to || null, remember_hours: v.remember_hours ?? row?.remember_hours ?? 0 };
     },
   });
 }
 
 // ------------------------------------------------------------------ общий список с фильтрами и пагинацией
-async function filteredList(ctx, { title, desc, endpoint, filters, columns, emptyState, headActions, caption }) {
+async function filteredList(ctx, { title, desc, endpoint, filters, columns, emptyState, caption }) {
   const { main, query, setQuery, signal } = ctx;
   const SIZE = 50;
   const st = { page: Number(query.get('page')) || 1 };
   for (const f of filters) st[f.name] = query.get(f.name) || '';
-  const head = pageHead({ title, desc, actions: headActions?.(st) });
+  const exportBtn = button('Скачать CSV', { iconName: 'download', href: '#' });
+  exportBtn.setAttribute('download', '');
+  const head = pageHead({ title, desc, actions: [exportBtn] });
   const results = h('div', { 'aria-live': 'polite' });
   const bar = h('form', { class: 'toolbar', role: 'search', novalidate: true });
   for (const f of filters) {
@@ -78,6 +114,10 @@ async function filteredList(ctx, { title, desc, endpoint, filters, columns, empt
       c.value = st[f.name];
       c.addEventListener('change', () => { st[f.name] = c.value; st.page = 1; load(); });
       bar.append(h('div', { class: `field ${f.span}` }, h('label', { for: id, text: f.label }), h('div', { class: 'select-wrap' }, c, icon('chevron-down'))));
+    } else if (f.type === 'date') {
+      c = h('input', { class: 'input', id, type: 'date', value: st[f.name] });
+      c.addEventListener('change', () => { st[f.name] = c.value; st.page = 1; load(); });
+      bar.append(h('div', { class: `field ${f.span}` }, h('label', { for: id, text: f.label }), c));
     } else {
       c = h('input', { class: 'input' + (f.mono ? ' mono' : ''), id, type: 'search', value: st[f.name], placeholder: f.placeholder || '', autocomplete: 'off' });
       let t = 0;
@@ -97,15 +137,15 @@ async function filteredList(ctx, { title, desc, endpoint, filters, columns, empt
   bar.classList.add('is-collapsed');
   toggle.addEventListener('click', () => { const open = bar.classList.toggle('is-collapsed') === false; toggle.setAttribute('aria-expanded', String(open)); });
   syncToggle();
-  head.addEventListener('filters', syncToggle);
   main.append(head, h('section', { class: 'panel' }, toggle, bar, results));
 
   async function load() {
     setQuery(st);
-    head.dispatchEvent(new CustomEvent('filters', { detail: st }));
+    syncToggle();
+    const chosen = Object.fromEntries(filters.map((f) => [f.name, st[f.name]]).filter(([, v]) => v));
+    exportBtn.href = `/api/v1${endpoint}/export.csv?${new URLSearchParams(chosen)}`;   // выгрузка повторяет фильтры
     fill(results, loadingRegion(6));
-    const q = { page: st.page, size: SIZE };
-    for (const f of filters) q[f.name] = st[f.name];
+    const q = { page: st.page, size: SIZE, ...chosen };
     let data;
     try { data = await get(endpoint, q, signal); } catch (err) {
       if (err.name === 'AbortError') return;
@@ -124,8 +164,9 @@ async function filteredList(ctx, { title, desc, endpoint, filters, columns, empt
       data.total > SIZE ? pager({ page: st.page, size: SIZE, total: data.total, onPage: (p) => { st.page = p; load(); window.scrollTo(0, 0); } }) : null);
   }
   await load();
-  return head;
 }
+const PERIOD = [{ name: 'date_from', label: 'С даты', type: 'date', span: 'tb-3' }, { name: 'date_to', label: 'По дату', type: 'date', span: 'tb-3' }];
+const METHOD_FILTER = { name: 'method', label: 'Способ', span: 'tb-3', options: [['', 'Любой'], ...Object.entries(METHOD)] };
 
 const reqStatus = (r) => { const [s, t] = REQUEST_STATUS[r.status] || ['neutral', r.status]; return h('div', { class: 'cell-main' }, statusBadge(s, t), r.reason_text ? h('span', { class: 't2', text: r.reason_text }) : null, r.policy ? h('span', { class: 't2', text: `Правило: ${r.policy}` }) : null); };
 
@@ -137,12 +178,13 @@ export function historyPage(ctx) {
       { name: 'login', label: 'Пользователь', placeholder: 'Логин', span: 'tb-3', mono: true },
       { name: 'status', label: 'Результат', span: 'tb-3', options: [['', 'Любой'], ...Object.entries(REQUEST_STATUS).map(([k, [, l]]) => [k, l])] },
       { name: 'channel', label: 'Канал', span: 'tb-3', options: [['', 'Любой'], ...Object.entries(CHANNEL)] },
-      { name: 'reason', label: 'Причина отказа', span: 'tb-3', options: [['', 'Любая'], ...Object.entries(REASONS)] },
+      { name: 'reason', label: 'Причина', span: 'tb-3', options: [['', 'Любая'], ...Object.entries(REASONS)] },
+      { name: 'resource', label: 'Ресурс', placeholder: 'Часть названия', span: 'tb-3' }, METHOD_FILTER, ...PERIOD,
     ],
     emptyState: { iconName: 'history', title: 'Входов пока не было', text: 'Здесь появятся запросы от VPN-шлюзов, интеграций и входы в панель.' },
     columns: [
       { label: 'Пользователь', primary: true, render: (r) => cellMain(r.login, r.resource || r.client || '') },
-      { label: 'Результат', render: reqStatus },
+      { label: 'Результат', render: (r) => [reqStatus(r), skipButton(ctx, r, ctx.reload)] },
       { label: 'Канал', render: (r) => [CHANNEL[r.channel] || r.channel, r.method ? METHOD[r.method] || r.method : null].filter(Boolean).join(', ') },
       { label: 'Адрес', opt: true, render: (r) => (r.source_ip ? h('span', { class: 'td-mono', text: r.source_ip }) : null) },
       { label: 'Время', render: (r) => h('div', { class: 'cell-main' }, h('span', { class: 't1 nowrap', text: fmtDate(r.created_at) }), r.latency_ms !== null ? h('span', { class: 't2', text: `ответ за ${num(r.latency_ms)} мс` }) : null) },
@@ -206,17 +248,15 @@ export async function problemsPage(ctx) {
 
 // ------------------------------------------------------------------ журнал
 export async function auditPage(ctx) {
-  const exportBtn = button('Скачать CSV', { iconName: 'download', href: '/api/v1/audit/export.csv' });
-  exportBtn.setAttribute('download', 'mfa-gate-audit.csv');
-  const head = await filteredList(ctx, {
+  await filteredList(ctx, {
     title: 'Действия администраторов', caption: 'Журнал событий', endpoint: '/audit',
     desc: 'Все действия администраторов и важные события системы. Записи не редактируются и не удаляются из панели; по истечении срока хранения (по умолчанию 365 дней) удаляются автоматически.',
-    headActions: () => [exportBtn],
     filters: [
       { name: 'event', label: 'Событие', span: 'tb-3', options: AUDIT_GROUPS },
       { name: 'actor', label: 'Кто', placeholder: 'Логин или ключ', span: 'tb-3', mono: true },
       { name: 'severity', label: 'Важность', span: 'tb-3', options: [['', 'Любая'], ...Object.entries(SEVERITY).map(([k, [, l]]) => [k, l])] },
       { name: 'result', label: 'Результат', span: 'tb-3', options: [['', 'Любой'], ['ok', 'Успешно'], ['fail', 'Ошибка']] },
+      { name: 'resource', label: 'Объект или ресурс', placeholder: 'Часть названия', span: 'tb-3' }, METHOD_FILTER, ...PERIOD,
     ],
     emptyState: { iconName: 'scroll-text', title: 'Записей пока нет', text: 'Журнал заполняется при входах в панель и изменениях настроек.' },
     columns: [
@@ -229,13 +269,6 @@ export async function auditPage(ctx) {
       { label: 'Время', render: (a) => { const [d, t] = fmtDate(a.at).split(', '); return h('div', { class: 'cell-main' }, h('span', { class: 'nowrap', text: d }), h('span', { class: 't2', text: t })); } },
     ],
   });
-  // ссылка выгрузки повторяет текущие фильтры
-  head.addEventListener('filters', (e) => {
-    const qs = new URLSearchParams(Object.entries(e.detail).filter(([k, v]) => v && k !== 'page'));
-    exportBtn.href = '/api/v1/audit/export.csv' + ([...qs].length ? '?' + qs : '');
-  });
-  const qs = new URLSearchParams(Object.entries(Object.fromEntries(ctx.query)).filter(([k, v]) => v && k !== 'page'));
-  exportBtn.href = '/api/v1/audit/export.csv' + ([...qs].length ? '?' + qs : '');
 }
 function details(d) {
   if (!d || typeof d !== 'object') return null;

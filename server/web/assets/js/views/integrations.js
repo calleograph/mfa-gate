@@ -76,10 +76,12 @@ export const radiusFields = ({ resources }, row) => [
   { name: 'secret', label: row ? 'Новый общий секрет' : 'Общий секрет', type: 'password', autocomplete: 'new-password', mono: true, trim: false,
     hint: row ? 'Оставьте пустым, чтобы не менять. Или используйте «Сменить секрет» в меню — MFA Gate сгенерирует новый.' : 'Оставьте пустым — MFA Gate сгенерирует надёжный секрет и покажет его один раз. Свой — от 16 символов.' },
   { name: 'resource_id', type: 'select', label: 'Ресурс', half: true, options: resourceOptions(resources, 'Создать автоматически'), hint: 'Для правил входа. Не выбран — ресурс с названием шлюза создастся сам.' },
+  { name: 'ask_method', type: 'switch', label: 'Спрашивать способ подтверждения', default: false,
+    hint: 'Если у сотрудника есть и телефон, и код, шлюз спросит, чем подтвердить вход. Включайте, только если шлюз умеет показывать дополнительный запрос (Access-Challenge): иначе такие сотрудники не войдут.' },
   { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе.' },
   { name: 'enabled', type: 'switch', label: 'Шлюз включён', default: true },
 ];
-export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, secret: v.secret || null, enabled: v.enabled });
+export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), secret: v.secret || null, enabled: v.enabled });
 
 export function radiusPage(ctx) {
   const showSecret = (c, secret) => secretDialog({
@@ -95,7 +97,7 @@ export function radiusPage(ctx) {
     extras: async (c) => ({ resources: await loadResources(c) }),
     empty: { iconName: 'router', title: 'Шлюзов пока нет', text: 'Добавьте VPN-шлюз: укажите его название и адрес. Общий секрет MFA Gate придумает сам и покажет после создания.' },
     columns: ({ resources }) => [
-      { label: 'Шлюз', primary: true, render: (c) => cellMain(c.name, [c.first_factor === 'gateway' ? 'пароль проверяет шлюз' : null, c.nas_identifier ? `NAS-Identifier: ${c.nas_identifier}` : null].filter(Boolean).join(' · ') || null) },
+      { label: 'Шлюз', primary: true, render: (c) => cellMain(c.name, [c.first_factor === 'gateway' ? 'пароль проверяет шлюз' : null, c.ask_method ? 'спрашивает способ' : null, c.nas_identifier ? `NAS-Identifier: ${c.nas_identifier}` : null].filter(Boolean).join(' · ') || null) },
       { label: 'Адрес', render: (c) => h('span', { class: 'td-mono', text: c.address }) },
       { label: 'Ресурс', render: (c) => resources.find((r) => r.id === c.resource_id)?.name || h('span', { class: 'faint', text: 'нет доступа' }) },
       { label: 'Статус', render: (c) => switchBadge(c.enabled) },
@@ -109,7 +111,7 @@ export function radiusPage(ctx) {
       const res = await confirmDialog({
         title: `Сменить секрет «${c.name}»?`, confirmLabel: 'Сменить секрет', danger: true,
         text: 'Старый секрет перестанет действовать сразу. Пока вы не укажете новый на шлюзе, MFA Gate будет молча отбрасывать его запросы: шлюз увидит таймаут, в истории входов записей не будет.',
-        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, enabled: c.enabled, secret }),
+        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, ask_method: c.ask_method, enabled: c.enabled, secret }),
       });
       if (res) { showSecret(c, secret); reload(); }
     } }] : []),

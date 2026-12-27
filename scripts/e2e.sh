@@ -60,21 +60,21 @@ SUBNET="$(docker network inspect "${NAME}_backend" -f '{{(index .IPAM.Config 0).
 if [[ "${1:-}" == "--stand" ]]; then
   printf '%s\n' "MFA_GATE_TEST_URL=http://127.0.0.1:$HTTP_PORT" "MFA_GATE_TEST_RADIUS=127.0.0.1:$RADIUS_PORT" "MFA_GATE_TEST_KEY=$KEY" \
     "MFA_GATE_TEST_ADMIN=e2e-root:$ADMIN_PW" "MFA_GATE_TEST_CLIENT_CIDR=$SUBNET" "MFA_GATE_TEST_PUSH_TIMEOUT=10" \
-    "MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid" "MFA_GATE_TEST_VPN_PROJECT=$NAME" "MFA_GATE_TEST_BOTS=$BOTS" > "$WORK/test.env"
+    "MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid" "MFA_GATE_TEST_VPN_PROJECT=$NAME" "MFA_GATE_TEST_PROJECT=$NAME" "MFA_GATE_TEST_BOTS=$BOTS" > "$WORK/test.env"
   exit 0
 fi
 
 step "сквозные тесты (RADIUS → push → подтверждение)"
 if MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" \
    MFA_GATE_TEST_ADMIN="e2e-root:$ADMIN_PW" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 \
-   MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid MFA_GATE_TEST_BOTS="$BOTS" \
-   "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_stack.py" > "$WORK/pytest.txt" 2>&1; then
+   MFA_GATE_TEST_DEVICE_HOST=device.e2e.invalid MFA_GATE_TEST_BOTS="$BOTS" MFA_GATE_TEST_PROJECT="$NAME" \
+   "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_stack.py" "$ROOT/server/tests/test_policies.py" > "$WORK/pytest.txt" 2>&1; then
   tail -n 3 "$WORK/pytest.txt"
 else
   sed -n '/= FAILURES =/,$p' "$WORK/pytest.txt" | tail -n 80   # в журнал CI — имя теста и место отказа
 fi
 summary="$(grep -E '[0-9]+ (passed|failed)' "$WORK/pytest.txt" | tail -n1)"
-[[ "$summary" == *passed* && "$summary" != *failed* ]] && ok "сквозные тесты: $summary" || bad "сквозные тесты: $summary"
+[[ "$summary" == *passed* && "$summary" != *failed* && "$summary" != *error* ]] && ok "сквозные тесты: $summary" || bad "сквозные тесты: $summary"
 
 step "VPN-шлюз на настоящем клиенте OpenVPN"
 if run "$CTL" vpn on 127.0.0.1 "$(free_port DGRAM)" && MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" \

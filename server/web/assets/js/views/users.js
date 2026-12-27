@@ -38,7 +38,11 @@ export async function usersList(ctx) {
   const head = pageHead({
     title: 'Пользователи',
     actions: [button('Пригласить', { kind: 'secondary', iconName: 'send', onClick: () => inviteDialog(ctx.me) }),
-      can('users:write') ? button('Добавить пользователя', { kind: 'primary', iconName: 'user-plus', onClick: () => createUser(ctx) }) : null],
+      can('users:write') ? button('Добавить пользователя', { kind: 'primary', iconName: 'user-plus', onClick: () => createUser(ctx) }) : null,
+      actionMenu([
+        { label: 'Скачать список (CSV)', icon: 'download', onSelect: () => { location.href = '/api/v1/users/export.csv'; } },
+        can('users:write') ? { label: 'Загрузить из файла (CSV)', icon: 'users', onSelect: () => importDialog(ctx) } : null,
+      ], 'Список файлом')],
   });
   const searchInput = h('input', { class: 'input', type: 'search', id: 'u-q', placeholder: 'Логин, имя или почта', value: st.q, autocomplete: 'off' });
   const toolbar = h('div', { class: 'toolbar' },
@@ -103,6 +107,128 @@ function rowMenu(ctx, u, reload) {
       ? { label: 'Отключить учётную запись', icon: 'ban', danger: true, onSelect: () => setStatus(u, 'disabled', reload) }
       : { label: 'Включить учётную запись', icon: 'circle-check', onSelect: () => setStatus(u, 'active', reload) }) : null,
   ], `Действия: ${u.login}`);
+}
+
+// ------------------------------------------------------------------ загрузка из файла
+const FIELD = { display_name: 'имя', email: 'почта', phone: 'телефон', groups: 'группы', status: 'состояние' };
+const IMPORT_ACTION = { create: ['ok', 'Создать'], update: ['ok', 'Изменить'], same: ['neutral', 'Без изменений'], error: ['error', 'Ошибка'] };
+// Excel в русской Windows сохраняет CSV в windows-1251
+const decode = (buf) => { try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { return new TextDecoder('windows-1251').decode(buf); } };
+
+function importDialog(ctx) {
+  const value = (v) => (Array.isArray(v) ? v.join(', ') : v === 'active' ? 'активен' : v === 'disabled' ? 'отключён' : v) || '—';
+  const file = h('input', { type: 'file', class: 'input', id: 'csv-file', accept: '.csv,text/csv,text/plain' });
+  const out = h('div', { class: 'stack-s', 'aria-live': 'polite' });
+  const apply = button('Применить', { kind: 'primary', disabled: true });
+  const cancel = button('Отмена', { kind: 'ghost' });
+  let text = '';
+  const m = modal({
+    title: 'Загрузка пользователей из файла', size: 'lg', actions: [cancel, apply],
+    body: h('div', { class: 'stack' },
+      h('div', { class: 'stack-s' },
+        h('p', { class: 'muted', text: 'Таблица в формате CSV, до 500 строк. В первой строке — названия столбцов:' }),
+        h('p', { class: 'mono break', text: 'login;display_name;email;phone;groups;status;password' }),
+        h('ul', { class: 'hint' },
+          h('li', { text: 'Обязателен только login. Пароль (от 12 символов) нужен новым пользователям; у существующих он не меняется.' }),
+          h('li', { text: 'Несколько групп пишите через черту: Бухгалтерия|VPN. Группы из файла заменяют прежние. Подойдёт название в MFA Gate или связанная с ним группа каталога.' }),
+          h('li', { text: 'Пустая ячейка ничего не меняет. Доменных пользователей файл не заводит, но группы им назначить может.' }))),
+      h('div', { class: 'field' }, h('label', { for: 'csv-file', text: 'Файл' }), file), out),
+  });
+  const send = async (applyNow) => {
+    fill(out, loadingRegion(3));
+    apply.disabled = true;
+    let r;
+    try { r = await post('/users/import', { csv: text, apply: applyNow }); } catch (err) { fill(out, notice('error', err.message)); return; }
+    const c = r.count;
+    if (r.applied) { m.close(); toast(`Создано: ${num(c.create)}, изменено: ${num(c.update)}`); ctx.reload(); return; }
+    const rows = r.rows.filter((x) => x.action !== 'same').sort((a, b) => (b.action === 'error') - (a.action === 'error'));
+    apply.disabled = Boolean(c.error) || !rows.length;
+    fill(out,
+      notice(c.error ? 'error' : rows.length ? 'info' : 'ok', c.error ? `Строк с ошибками: ${num(c.error)}. Исправьте их и выберите файл снова — пока ничего не изменено.`
+        : rows.length ? `Будет создано: ${num(c.create)}, изменено: ${num(c.update)}, без изменений: ${num(c.same)}. Проверьте и нажмите «Применить».` : 'Всё уже совпадает с файлом, менять нечего.'),
+      r.ignored.length ? h('p', { class: 'hint', text: `Эти столбцы не используются: ${r.ignored.join(', ')}.` }) : null,
+      rows.length ? table({ caption: 'Что изменится', rows, columns: [
+        { label: 'Пользователь', primary: true, render: (x) => cellMain(x.login || '—', `строка ${x.line}`) },
+        { label: 'Действие', render: (x) => statusBadge(...IMPORT_ACTION[x.action]) },
+        { label: 'Подробности', render: (x) => h('div', { class: 'cell-main' }, x.errors.length ? x.errors.map((e) => h('span', { class: 't1', text: e }))
+          : Object.entries(x.changes).map(([k, [was, now]]) => h('span', { class: 't2', text: x.action === 'create' ? `${FIELD[k]}: ${value(now)}` : `${FIELD[k]}: ${value(was)} → ${value(now)}` }))) },
+      ] }) : null);
+  };
+  file.addEventListener('change', async () => {
+    if (!file.files[0]) return;
+    text = decode(await file.files[0].arrayBuffer());
+    file.value = '';   // тот же исправленный файл можно выбрать ещё раз
+    send(false);
+  });
+  cancel.addEventListener('click', () => m.close());
+  apply.addEventListener('click', () => busy(apply, () => send(true)));
+}
+
+// ------------------------------------------------------------------ пропуск одного входа
+const canSkip = (ctx, r) => r.status === 'pending' && ['push', 'telegram', 'max'].includes(r.method) && !['admin', 'portal'].includes(r.channel)
+  && ctx.can('requests:write') && r.login !== ctx.me.login;
+export const skipButton = (ctx, r, done) => (canSkip(ctx, r) ? button('Пропустить этот вход', { size: 'sm', iconName: 'lock-open', ariaLabel: `Пропустить вход: ${r.login}`, onClick: () => skipDialog(r, done) }) : null);
+function skipDialog(r, done) {
+  formDialog({
+    title: 'Пропустить этот вход?', subtitle: `${r.login} → ${r.resource || r.client}`, submitLabel: 'Пропустить без подтверждения',
+    fields: [
+      { type: 'node', node: notice('warning', `Сотрудник войдёт один раз без второго фактора${r.source_ip ? `, адрес ${r.source_ip}` : ''}. Сначала убедитесь, что это он: позвоните по известному вам номеру.`) },
+      { name: 'reason', label: 'Причина', type: 'textarea', rows: 2, required: true, placeholder: 'Телефон в ремонте, личность проверена звонком', hint: 'Попадёт в журнал вместе с вашим именем.' },
+    ],
+    async onSubmit(v) { await post(`/auth-requests/${r.id}/skip`, v); toast('Вход пропущен', 'warning'); done(); },
+  });
+}
+// Запрос живёт меньше минуты: пока карточка открыта, спрашиваем сервер сами
+function pendingWatch(ctx, u) {
+  const slot = h('div', { class: 'c-12 stack', 'aria-live': 'polite', hidden: true });
+  let shown = '';
+  const tick = async () => {
+    if (ctx.signal.aborted) return;
+    try {
+      const { items } = await get('/auth-requests', { login: u.login, status: 'pending', size: 20 }, ctx.signal);
+      const mine = items.filter((r) => r.login === u.login && canSkip(ctx, r));
+      const key = mine.map((r) => r.id).join();
+      if (key !== shown) {
+        shown = key;
+        slot.hidden = !mine.length;
+        fill(slot, mine.map((r) => notice('warning', `Сейчас ждёт подтверждения: ${r.resource || r.client}${r.source_ip ? `, адрес ${r.source_ip}` : ''}.`, skipButton(ctx, r, ctx.reload))));
+      }
+    } catch { /* нет связи — следующая попытка через 5 секунд */ }
+    if (!ctx.signal.aborted) setTimeout(tick, 5000);
+  };
+  tick();
+  return slot;
+}
+
+// ------------------------------------------------------------------ что разрешено
+const WHY = { resource_disabled: 'Ресурс отключён', site_groups: 'Сайт не открыт группам сотрудника', no_factor: 'Нет подходящего способа подтверждения', no_factor_allowed: 'Подходящего способа нет, правило пускает по паролю' };
+function accessPanel(ctx, u) {
+  const ip = h('input', { class: 'input mono', id: 'acc-ip', type: 'text', placeholder: 'неизвестен', autocomplete: 'off', spellcheck: 'false', value: u.requests.find((r) => r.source_ip)?.source_ip || '' });
+  const at = h('input', { class: 'input', id: 'acc-at', type: 'datetime-local' });
+  const go = button('Проверить', { type: 'submit' });
+  const out = h('div', { 'aria-live': 'polite' }, loadingRegion(3));
+  const bar = h('form', { class: 'toolbar', novalidate: true },
+    h('div', { class: 'field tb-3' }, h('label', { for: 'acc-ip', text: 'Адрес сотрудника' }), ip),
+    h('div', { class: 'field tb-6' }, h('label', { for: 'acc-at', text: 'Когда (пусто — сейчас)' }), at),
+    h('div', { class: 'field tb-3' }, go));
+  const load = async () => {
+    let r;
+    try { r = await get(`/users/${u.id}/access`, { ip: ip.value.trim(), at: at.value }, ctx.signal); } catch (err) {
+      if (err.name !== 'AbortError') fill(out, notice('error', err.message));
+      return;
+    }
+    fill(out, table({ caption: 'Что разрешено сотруднику', rows: r.items, columns: [
+      { label: 'Ресурс', primary: true, render: (x) => cellMain(x.resource, x.policy ? `Правило: ${x.policy}` : 'Правила не заданы: нужен второй фактор') },
+      { label: 'Итог', render: (x) => h('div', { class: 'cell-main' },
+        x.action === 'deny' ? statusBadge('error', 'Не войдёт') : x.action === 'allow' ? statusBadge('warning', 'По одному паролю') : statusBadge('ok', 'Со вторым фактором'),
+        x.why ? h('span', { class: 't2', text: WHY[x.why] }) : null,
+        x.remember_hours ? h('span', { class: 't2', text: `повторно не спросит ${x.remember_hours} ч с этого адреса` }) : null) },
+      { label: 'Чем подтвердит', render: (x) => (x.action === 'mfa' ? x.ready.map((k) => METHOD[k]).join(', ') : x.why?.startsWith('no_factor') ? h('span', { class: 't2', text: `подошло бы: ${x.methods.map((k) => METHOD[k]).join(', ')}` }) : null) },
+    ] }), h('p', { class: 'panel-body hint', text: `Расчёт на ${r.at.slice(0, 16).replace('T', ' ')}, часовой пояс ${r.timezone}. Пароль считается верным.` }));
+  };
+  bar.addEventListener('submit', (e) => { e.preventDefault(); busy(go, load); });
+  load();
+  return panel({ title: 'Что разрешено', body: [bar, out] });
 }
 
 // ------------------------------------------------------------------ действия
@@ -337,7 +463,8 @@ export async function userCard(ctx) {
 
   clear(main).append(head, h('div', { class: 'grid' },
     warn.length ? h('div', { class: 'c-12 stack' }, warn) : null,
-    h('div', { class: 'c-8 stack' }, h('div', { class: 'grid stretch' }, h('div', { class: 'c-6 stack' }, devices), h('div', { class: 'c-6 stack' }, totps)), messengers, requests),
+    can('requests:read') && can('requests:write') ? pendingWatch(ctx, u) : null,
+    h('div', { class: 'c-8 stack' }, h('div', { class: 'grid stretch' }, h('div', { class: 'c-6 stack' }, devices), h('div', { class: 'c-6 stack' }, totps)), messengers, can('policies:read') ? accessPanel(ctx, u) : null, requests),
     h('div', { class: 'c-4 stack' }, profile)));
 }
 

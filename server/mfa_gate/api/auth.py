@@ -101,6 +101,7 @@ async def change_password(body: PasswordIn, request: Request, session: AsyncSess
     if body.new_password == body.current_password:
         raise HTTPException(422, {"code": "same_password", "message": "Новый пароль должен отличаться от текущего"})
     user.password_hash, user.must_change_password = await asyncio.to_thread(hash_password, body.new_password), False
+    authflow.forget(user)
     # остальные сессии этого пользователя закрываются: старый пароль мог быть известен
     await session.execute(delete(AdminSession).where(AdminSession.user_id == user.id, AdminSession.id != row.id))
     audit(session, "admin.password_changed", actor=user.login, ip=client_ip(request), temporary=not row.mfa_passed)

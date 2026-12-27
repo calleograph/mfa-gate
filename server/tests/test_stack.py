@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import itertools
 import json
@@ -135,6 +136,11 @@ def in_thread(fn, *args, **kwargs):
 
 @pytest.fixture(scope="module")
 def ctx() -> Ctx:
+    return _stand()
+
+
+@functools.cache   # один на процесс: другие файлы тестов берут ту же фикстуру, а имена на стенде уже заняты
+def _stand() -> Ctx:
     c = Ctx()
     for old in c.ok(c.api.get("/api/v1/radius-clients"))["items"]:   # клиенты прошлых прогонов на том же адресе
         if old["address"] == str(__import__("ipaddress").ip_network(CIDR, strict=False)) and old["name"].startswith("gw-"):

@@ -12,6 +12,7 @@ import re
 import secrets
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -24,7 +25,7 @@ from ..security import totp
 from ..security.crypto import b64url, box, decision_message, verify_decision, verify_password
 from . import events
 from .audit import audit
-from .policy import METHODS, effective_groups, evaluate, norm_name
+from .policy import METHODS, Decision, effective_groups, evaluate, norm_name, parse_ip, timezone
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,9 @@ REASONS = {
     "push_limited": "Слишком много неподтверждённых запросов на телефон. Повторите через 10 минут.",
     "messenger_failed": "Мессенджер не доставил запрос: бот заблокирован или отключён. Выберите другой способ.",
     "resource_disabled": "Ресурс отключён.",
+    # вход разрешён, но без нового подтверждения сотрудником
+    "remembered": "Второй фактор не спрашивали: недавно подтверждён с этого же адреса.",
+    "admin_skip": "Вход без второго фактора пропустил администратор.",
 }
 
 
@@ -135,6 +139,8 @@ async def _provision(session: AsyncSession, directory: LdapDirectory, found) -> 
     user.display_name = found.display_name or user.display_name
     user.email, user.phone = found.email or user.email, found.phone or user.phone
     user.directory_groups = list(found.groups)
+    if found.password_changed_at and (user.remember_from is None or found.password_changed_at > user.remember_from):
+        user.remember_from = found.password_changed_at
     await session.flush()
     return user
 
@@ -245,6 +251,30 @@ async def _groups(session: AsyncSession, user: User) -> set[str]:
     return effective_groups(user.groups, user.directory_groups or [], mapped)
 
 
+async def rules(session: AsyncSession, user: User, ip: str | None, at: datetime | None = None) -> tuple[set[str], Callable[[uuid.UUID | None], Decision]]:
+    """Группы сотрудника и решение правил по каждому ресурсу. ip — адрес сотрудника; пусто или не адрес — неизвестен. at — местное время организации."""
+    policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
+    groups, at = await _groups(session, user), at or datetime.now(await timezone(session))
+    return groups, lambda resource_id: evaluate(policies, resource_id, groups, ip, at)
+
+
+def forget(user: User) -> None:
+    """Прежние подтверждения больше не избавляют от второго фактора."""
+    user.remember_from = _now()
+
+
+async def _remembered(session: AsyncSession, user: User, req: AuthRequest, decision: Decision) -> bool:
+    """Сотрудник недавно сам подтвердил вход на этот же ресурс с этого же адреса. Пропуски (allowed, admin_skip) срок не продлевают."""
+    hours = decision.policy.remember_hours if decision.policy else 0
+    if not hours or req.resource_id is None or parse_ip(req.source_ip) is None:
+        return False
+    since = max(filter(None, (_now() - timedelta(hours=hours), user.remember_from)))
+    return bool(await session.scalar(select(AuthRequest.id).where(
+        AuthRequest.user_id == user.id, AuthRequest.resource_id == req.resource_id, AuthRequest.source_ip == req.source_ip,
+        AuthRequest.status == "approved", AuthRequest.reason.is_(None), AuthRequest.method.in_(decision.methods),
+        AuthRequest.channel != "sso", AuthRequest.decided_at > since).limit(1)))   # sso — запись о входе сеансом, а не новое подтверждение
+
+
 async def radius_attributes(session: AsyncSession, request_id: uuid.UUID) -> list[str]:
     """Атрибуты групп пользователя для ответа шлюзу, группы — по имени: порядок в ответе постоянный."""
     req = await session.get(AuthRequest, request_id)
@@ -311,6 +341,15 @@ async def start_push(session: AsyncSession, user: User, req: AuthRequest, device
 WAITING = {"push": "Подтвердите вход в приложении MFA Gate", "telegram": "Подтвердите вход в Telegram", "max": "Подтвердите вход в MAX"}
 
 
+WAYS = {"push": "запрос на телефон", "telegram": "Telegram", "max": "MAX"}
+
+
+def choice_text(methods: tuple[str, ...]) -> str:
+    """Вопрос «как подтвердить» текстом; номера понимает answer_challenge. Без способов, кроме кода, — просьба ввести код."""
+    ways = [f"{n} — {label}" for n, label in enumerate((WAYS[m] for m in methods if m != "totp"), 1)]
+    return " или ".join((["Введите код из приложения"] if "totp" in methods else []) + [", ".join(ways)] if ways else ["Введите код из приложения-аутентификатора"])
+
+
 async def user_methods(session: AsyncSession, user: User, allowed) -> list[str]:
     """Способы, которые у сотрудника подключены и разрешены, по порядку предпочтения."""
     ready = set((await session.scalars(select(MessengerLink.kind).where(MessengerLink.user_id == user.id))).all())
@@ -364,10 +403,11 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
     if user is not None:
         req.user_id = user.id
     if reason:
+        if user is not None and reason in ("user_disabled", "directory_denied"):
+            forget(user)
         return reject(reason)
 
-    policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-    decision = evaluate(policies, resource.id if resource else None, await _groups(session, user))
+    decision = (await rules(session, user, source_ip))[1](resource.id if resource else None)
     req.policy_id = decision.policy.id if decision.policy else None
     if decision.action == "deny":
         return reject("policy_deny")
@@ -385,6 +425,12 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
             return Outcome("accept", None, req.id)
         await _record_failure(session, user)
         return reject("invalid_otp")
+
+    if await _remembered(session, user, req, decision):
+        session.add(req)
+        _finish(session, req, "allowed", "remembered", "policy")
+        await _login_ok(session, user)
+        return Outcome("accept", None, req.id)
 
     methods = await user_methods(session, user, decision.methods)
     if choose and len(methods) > 1:
@@ -517,9 +563,18 @@ async def decide_messenger(session: AsyncSession, request_id: str, challenge: st
     return await _settle(session, req, approve)
 
 
-async def _settle(session: AsyncSession, req: AuthRequest, approve: bool, device_id: uuid.UUID | None = None) -> str:
+async def admin_skip(session: AsyncSession, req: AuthRequest, admin: str, ip: str, comment: str) -> str:
+    """Администратор пропускает один ожидающий вход без второго фактора; права и чужая ли это запись, проверяет вызывающий."""
+    status = await _settle(session, req, True, admin=admin)
+    if status == "approved":
+        audit(session, "auth.admin_skip", actor=admin, target=req.login, ip=ip, severity="warning", resource=req.resource_name,
+              source_ip=req.source_ip, request_id=str(req.id), comment=comment)
+    return status
+
+
+async def _settle(session: AsyncSession, req: AuthRequest, approve: bool, device_id: uuid.UUID | None = None, admin: str | None = None) -> str:
     """Атомарно закрывает открытый запрос: повтор и позднее решение ничего не меняют."""
-    status, reason = ("approved", None) if approve else ("denied", "push_denied")
+    status, reason = ("approved", "admin_skip" if admin else None) if approve else ("denied", "push_denied")
     res = await session.execute(update(AuthRequest)
                                 .where(AuthRequest.id == req.id, AuthRequest.status == "pending", AuthRequest.expires_at > _now())
                                 .values(status=status, reason=reason, decided_at=_now(), device_id=device_id)
@@ -528,7 +583,7 @@ async def _settle(session: AsyncSession, req: AuthRequest, approve: bool, device
         return "already_decided"
     await session.refresh(req)
     audit(session, "auth.accept" if status == "approved" else "auth.reject", actor=req.login, target=req.resource_name, ip=req.source_ip,
-          result="ok" if status == "approved" else "fail", severity="info" if status == "approved" else "warning",
+          result="ok" if status == "approved" else "fail", severity="info" if status == "approved" and not admin else "warning",
           request_id=str(req.id), channel=req.channel, method=req.method, reason=reason, **({"device": str(device_id)} if device_id else {}))
     if status == "approved" and req.user_id:
         user = await session.get(User, req.user_id)

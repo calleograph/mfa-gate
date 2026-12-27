@@ -7,8 +7,10 @@ import io
 import ipaddress
 import re
 import uuid
-from datetime import UTC, datetime, timedelta
-from typing import Literal
+from collections.abc import AsyncIterator, Callable, Iterable
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Annotated, Literal
+from zoneinfo import available_timezones
 
 from cryptography import x509
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -20,13 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..db import get_session, sessionmaker
 from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, MessengerLink, OneTimeToken, Policy,
-                      RadiusClient, Resource, SsoApp, TotpFactor, User)
-from ..radius.packet import parse_reply_attribute
+                      RadiusClient, Resource, Setting, SsoApp, TotpFactor, User)
+from ..radius.packet import REPLY_ATTRIBUTES, parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
 from ..services import authflow, events, messenger, sso, vpn, webgate
 from ..services.audit import audit
-from ..services.policy import norm_name
+from ..services.policy import METHODS, Decision, norm_name, parse_ip
+from ..services.policy import timezone as organization_timezone
 from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
 
 router = APIRouter(prefix="/api/v1")
@@ -54,6 +57,42 @@ def _cidr(value: str) -> str:
         return str(ipaddress.ip_network(value.strip(), strict=False))
     except ValueError:
         raise ValueError(f"не IP-адрес и не сеть: {value}") from None
+
+
+async def _period(session: AsyncSession, column, date_from: date | None, date_to: date | None) -> list:
+    """Условия «с … по …» включительно; день начинается в полночь по часовому поясу организации."""
+    zone = await organization_timezone(session)
+    return ([column >= datetime.combine(date_from, time.min, zone)] if date_from else []) + \
+        ([column < datetime.combine(date_to + timedelta(days=1), time.min, zone)] if date_to and date_to < date.max else [])
+
+
+FORMULA = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(v):
+    """Excel выполнил бы значение, похожее на формулу: такие получают апостроф в начале."""
+    return "'" + v if isinstance(v, str) and v.startswith(FORMULA) else v
+
+
+def csv_download(name: str, header: list[str], stmt: Select, row: Callable[..., Iterable], excel: bool = True) -> StreamingResponse:
+    """Порциями: журнал за год — сотни тысяч строк, целиком он останавливал бы api на секунды.
+    excel — с BOM и точкой с запятой: так русский Excel открывает файл двойным щелчком."""
+    async def lines() -> AsyncIterator[str]:
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=";" if excel else ",")
+        if excel:
+            buf.write("\ufeff")
+        writer.writerow(header)
+        async with sessionmaker()() as session:
+            found = await session.stream_scalars(stmt.execution_options(yield_per=500))
+            async for part in found.partitions():
+                for item in part:
+                    writer.writerow([csv_cell(v) for v in row(item)])
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+        yield buf.getvalue()   # ничего не нашлось — только заголовок
+    return StreamingResponse(lines(), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename={name}"})
 
 
 # ------------------------------------------------------------------------------------------------ пользователи
@@ -221,6 +260,8 @@ async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depend
     for f in ("display_name", "email", "phone", "status"):
         if f in changes and changes[f] is not None:
             setattr(user, f, changes[f])
+    if body.password or changes.get("status") == "disabled":
+        authflow.forget(user)
     if body.password:
         if user.source != "local":
             raise HTTPException(422, {"code": "not_local", "message": "Пароль доменного пользователя меняется в каталоге"})
@@ -250,6 +291,7 @@ async def allow_reenroll(user_id: uuid.UUID, p: Principal = Depends(need("device
     (по-прежнему только из сетей регистрации). Разрешение гаснет при подтверждении нового фактора."""
     user = await _admin_target(session, p, user_id)
     expires = datetime.now(UTC) + timedelta(hours=24)
+    authflow.forget(user)
     session.add(OneTimeToken(user_id=user.id, purpose="reenroll", token_hash=sha256_hex(new_token()), expires_at=expires, created_by=p.name))
     audit(session, "user.reenroll_allowed", actor=p.name, target=user.login, ip=p.ip, severity="warning")
     await session.commit()
@@ -327,25 +369,62 @@ async def totp_confirm(user_id: uuid.UUID, factor_id: uuid.UUID, body: TotpConfi
 @router.delete("/users/{user_id}/totp/{factor_id}", tags=["devices"], status_code=204)
 async def totp_delete(user_id: uuid.UUID, factor_id: uuid.UUID, p: Principal = Depends(need("devices:write")),
                       session: AsyncSession = Depends(get_session)):
-    await _admin_target(session, p, user_id)
+    user = await _admin_target(session, p, user_id)
     factor = await session.get(TotpFactor, factor_id)
     if factor is None or factor.user_id != user_id:
         raise HTTPException(404, NOT_FOUND)
     audit(session, "totp.revoked", actor=p.name, target=str(user_id), ip=p.ip, severity="warning")
     await session.delete(factor)
+    authflow.forget(user)
     await session.commit()
 
 
 @router.delete("/users/{user_id}/messengers/{link_id}", tags=["devices"], status_code=204)
 async def messenger_unlink(user_id: uuid.UUID, link_id: uuid.UUID, p: Principal = Depends(need("devices:write")),
                            session: AsyncSession = Depends(get_session)):
-    await _admin_target(session, p, user_id)
+    user = await _admin_target(session, p, user_id)
     link = await session.get(MessengerLink, link_id)
     if link is None or link.user_id != user_id:
         raise HTTPException(404, NOT_FOUND)
     audit(session, "messenger.unlinked", actor=p.name, target=str(user_id), ip=p.ip, severity="warning", kind=link.kind)
     await session.delete(link)
+    authflow.forget(user)
     await session.commit()
+
+
+@router.get("/users/{user_id}/access", tags=["users"])
+async def user_access(user_id: uuid.UUID, ip: str = Query("", max_length=64, description="Адрес сотрудника; пусто — неизвестен"),
+                      at: datetime | None = Query(None, description="Когда; без пояса — местное время организации, пусто — сейчас"),
+                      _: Principal = Depends(need("users:read")), __: Principal = Depends(need("policies:read")),
+                      session: AsyncSession = Depends(get_session)):
+    """Что получится, если сотрудник с верным паролем войдёт на каждый ресурс с этого адреса в это время."""
+    user = _404(await session.get(User, user_id))
+    if ip.strip() and parse_ip(ip) is None:
+        raise HTTPException(422, {"code": "validation", "message": "Нужен IP-адрес", "fields": [{"field": "ip", "message": "Нужен IP-адрес"}]})
+    zone = await organization_timezone(session)
+    at = datetime.now(zone) if at is None else at.replace(tzinfo=zone) if at.tzinfo is None else at.astimezone(zone)
+    groups, decide = await authflow.rules(session, user, ip, at)
+    ready = await authflow.user_methods(session, user, METHODS)
+    sites = {a.resource_id: a for a in (await session.scalars(select(SsoApp))).all()}
+
+    def verdict(name: str, res: Resource | None) -> dict:
+        d, portal = decide(res.id if res else None), res is None or res.id in sites
+        if portal and d.action == "allow":   # кабинет, через который входят и на сайты, без второго фактора не пускает никого
+            d = Decision("mfa", policy=d.policy)
+        ways = [m for m in ready if m in d.methods]
+        if res and not res.enabled:
+            action, why = "deny", "resource_disabled"
+        elif res and res.id in sites and not webgate.visible(sites[res.id], groups):
+            action, why = "deny", "site_groups"
+        elif d.action == "mfa" and not ways:
+            action, why = ("allow", "no_factor_allowed") if d.on_unavailable == "allow" and not portal else ("deny", "no_factor")
+        else:
+            action, why = d.action, None
+        return {"resource_id": str(res.id) if res else None, "resource": name, "action": action, "why": why, "policy": d.policy.name if d.policy else None,
+                "methods": d.methods if d.action == "mfa" else [], "ready": ways if d.action == "mfa" else [],
+                "remember_hours": d.policy.remember_hours if d.policy and action == "mfa" and ip.strip() and not portal else 0}
+    resources = (await session.scalars(select(Resource).order_by(Resource.name))).all()
+    return {"at": at.isoformat(), "timezone": zone.key, "items": [verdict("Личный кабинет", None), *(verdict(r.name, r) for r in resources)]}
 
 
 # ---------------------------------------------------------------------------------------------------- устройства
@@ -366,7 +445,7 @@ async def list_devices(page: int = Query(1, ge=1), size: int = Query(50, ge=1, l
 @router.post("/devices/{device_id}/revoke", tags=["devices"])
 async def revoke_device(device_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
     device = _404(await session.get(Device, device_id))
-    await _admin_target(session, p, device.user_id)
+    authflow.forget(await _admin_target(session, p, device.user_id))
     device.status, device.push_token_enc = "revoked", None
     audit(session, "device.revoked", actor=p.name, target=str(device.id), ip=p.ip, severity="warning")
     await session.commit()
@@ -407,7 +486,7 @@ async def list_groups(_: Principal = Depends(need("groups:read")), session: Asyn
     from ..models import UserGroup  # noqa: PLC0415
     counts = dict((await session.execute(select(UserGroup.group_id, func.count()).group_by(UserGroup.group_id))).all())
     rows = (await session.scalars(select(Group).order_by(Group.name))).all()
-    return {"items": [group_out(g, counts.get(g.id, 0)) for g in rows], "total": len(rows)}
+    return {"items": [group_out(g, counts.get(g.id, 0)) for g in rows], "total": len(rows), "radius_attributes": list(REPLY_ATTRIBUTES)}
 
 
 @router.post("/groups", tags=["groups"], status_code=201)
@@ -637,6 +716,7 @@ class RadiusClientIn(BaseModel):
     secret: str | None = Field(None, min_length=16, max_length=128, description="Пусто — сгенерировать; показывается один раз")
     nas_identifier: str | None = Field(None, max_length=255)
     first_factor: Literal["mfa_gate", "gateway"] = "mfa_gate"
+    ask_method: bool = Field(False, description="Предлагать выбор способа через Access-Challenge, если у сотрудника их несколько")
     enabled: bool = True
 
     @field_validator("address")
@@ -647,7 +727,7 @@ class RadiusClientIn(BaseModel):
 
 def radius_out(c: RadiusClient) -> dict:
     return {"id": str(c.id), "resource_id": str(c.resource_id), "name": c.name, "address": c.address, "nas_identifier": c.nas_identifier,
-            "first_factor": c.first_factor, "enabled": c.enabled, "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
+            "first_factor": c.first_factor, "ask_method": c.ask_method, "enabled": c.enabled, "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
 
 
 @router.get("/radius-clients", tags=["radius"])
@@ -670,7 +750,7 @@ async def _save_radius(session: AsyncSession, client: RadiusClient, body: Radius
     # один адрес — один клиент: иначе неясно, каким секретом проверять пакет (разные по размеру сети допустимы — выигрывает более узкая)
     if await session.scalar(select(RadiusClient.id).where(RadiusClient.address == body.address, RadiusClient.id != client.id)):
         raise HTTPException(409, {"code": "address_in_use", "message": f"Адрес {body.address} уже назначен другому RADIUS-клиенту"})
-    for k in ("resource_id", "name", "address", "nas_identifier", "first_factor", "enabled"):
+    for k in ("resource_id", "name", "address", "nas_identifier", "first_factor", "ask_method", "enabled"):
         setattr(client, k, getattr(body, k))
     if body.secret or not client.secret_enc:
         secret = body.secret or new_token(24)
@@ -794,12 +874,45 @@ class PolicyIn(BaseModel):
     action: Literal["mfa", "allow", "deny"] = "mfa"
     methods: list[Literal["push", "telegram", "max", "totp"]] = ["push", "telegram", "max", "totp"]
     on_unavailable: Literal["deny", "allow"] = "deny"
+    networks: list[str] = Field([], max_length=100, description="Сети сотрудника, CIDR; пусто — любые")
+    weekdays: list[Annotated[int, Field(ge=1, le=7)]] = Field([], description="1 — понедельник … 7 — воскресенье; пусто — любые")
+    time_from: str | None = Field(None, description="«09:00» по часовому поясу организации; пусто — круглосуточно")
+    time_to: str | None = Field(None, validate_default=True, description="Не включая. Меньше начала — до утра следующего дня")
+    remember_hours: int = Field(0, ge=0, le=720, description="Не спрашивать второй фактор повторно на том же ресурсе с того же адреса; 0 — всегда спрашивать")
+
+    @field_validator("networks")
+    @classmethod
+    def _networks(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(_cidr(n) for n in v if n.strip()))
+
+    @field_validator("weekdays")
+    @classmethod
+    def _weekdays(cls, v: list[int]) -> list[int]:
+        return sorted(set(v))
+
+    @field_validator("time_from", "time_to")
+    @classmethod
+    def _clock(cls, v: str | None) -> str | None:
+        if v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v, re.ASCII):
+            raise ValueError("нужно время вида 09:00")
+        return v or None
+
+    @field_validator("time_to")
+    @classmethod
+    def _interval(cls, v: str | None, info) -> str | None:
+        start = info.data.get("time_from")
+        if bool(v) != bool(start) and "time_from" in info.data:
+            raise ValueError("укажите и начало, и конец или оставьте оба поля пустыми")
+        if v and v == start:
+            raise ValueError("начало и конец совпадают; для круглосуточного правила оставьте оба поля пустыми")
+        return v
 
 
 def policy_out(x: Policy) -> dict:
     return {"id": str(x.id), "name": x.name, "priority": x.priority, "enabled": x.enabled, "resource_ids": [str(r) for r in x.resource_ids],
             "groups": x.groups, "exclude_groups": x.exclude_groups, "action": x.action, "methods": x.methods,
-            "on_unavailable": x.on_unavailable, "created_at": _dt(x.created_at)}
+            "on_unavailable": x.on_unavailable, "networks": x.networks, "weekdays": x.weekdays, "time_from": x.time_from, "time_to": x.time_to,
+            "remember_hours": x.remember_hours, "created_at": _dt(x.created_at)}
 
 
 def _policy_values(body: PolicyIn) -> dict:
@@ -808,6 +921,37 @@ def _policy_values(body: PolicyIn) -> dict:
     data["groups"] = [g.strip() for g in body.groups if g.strip()]
     data["exclude_groups"] = [g.strip() for g in body.exclude_groups if g.strip()]
     return data
+
+
+class OrganizationIn(BaseModel):
+    timezone: str = Field(max_length=64)
+
+    @field_validator("timezone")
+    @classmethod
+    def _zone(cls, v: str) -> str:
+        if v not in available_timezones():
+            raise ValueError("нет такого часового пояса")
+        return v
+
+
+@router.get("/organization", tags=["policies"])
+async def get_organization(_: Principal = Depends(need("policies:read")), session: AsyncSession = Depends(get_session)):
+    """Часовой пояс организации: по нему считаются дни и часы в правилах входа и даты в журналах."""
+    zone = await organization_timezone(session)
+    return {"timezone": zone.key, "now": datetime.now(zone).isoformat(),
+            "timezones": sorted({zone.key, "UTC"} | {z for z in available_timezones() if "/" in z and not z.startswith("Etc/")})}
+
+
+@router.put("/organization", tags=["policies"])
+async def put_organization(body: OrganizationIn, p: Principal = Depends(need("policies:write")), session: AsyncSession = Depends(get_session)):
+    row = await session.get(Setting, "organization")
+    if row is None:
+        session.add(Setting(key="organization", value=body.model_dump()))
+    else:
+        row.value = {**row.value, **body.model_dump()}
+    audit(session, "organization.updated", actor=p.name, ip=p.ip, severity="warning", timezone=body.timezone)
+    await session.commit()
+    return {"timezone": body.timezone}
 
 
 @router.get("/policies", tags=["policies"])
@@ -821,7 +965,7 @@ async def create_policy(body: PolicyIn, p: Principal = Depends(need("policies:wr
     policy = Policy(**_policy_values(body))
     session.add(policy)
     audit(session, "policy.created", actor=p.name, target=body.name, ip=p.ip, action=body.action, on_unavailable=body.on_unavailable,
-          severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
+          remember_hours=body.remember_hours, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
     await session.commit()
     return policy_out(policy)
 
@@ -833,7 +977,7 @@ async def update_policy(policy_id: uuid.UUID, body: PolicyIn, p: Principal = Dep
     for k, v in _policy_values(body).items():
         setattr(policy, k, v)
     audit(session, "policy.updated", actor=p.name, target=policy.name, ip=p.ip, action=body.action, on_unavailable=body.on_unavailable,
-          severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
+          remember_hours=body.remember_hours, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
     await session.commit()
     return policy_out(policy)
 
@@ -962,19 +1106,70 @@ def request_out(r: AuthRequest) -> dict:
             "latency_ms": int((r.decided_at - r.created_at).total_seconds() * 1000) if r.decided_at and r.created_at else None}
 
 
-@router.get("/auth-requests", tags=["requests"])
-async def list_requests(login: str = "", status: str = "", channel: str = "", reason: str = "", page: int = Query(1, ge=1),
-                        size: int = Query(50, ge=1, le=200), _: Principal = Depends(need("requests:read")),
-                        session: AsyncSession = Depends(get_session)):
-    stmt = select(AuthRequest).order_by(AuthRequest.created_at.desc())
+async def _requests_stmt(login: str = "", status: str = "", channel: str = "", reason: str = "", method: str = "",
+                         resource: str = Query("", description="Часть названия ресурса"), date_from: date | None = None, date_to: date | None = None,
+                         session: AsyncSession = Depends(get_session)) -> Select:
+    stmt = select(AuthRequest).order_by(AuthRequest.created_at.desc()).where(*await _period(session, AuthRequest.created_at, date_from, date_to))
     if login:
         stmt = stmt.where(AuthRequest.login.like(f"%{login.lower()}%"))
-    for col, val in ((AuthRequest.status, status), (AuthRequest.channel, channel), (AuthRequest.reason, reason)):
+    if resource:
+        stmt = stmt.where(AuthRequest.resource_name.icontains(resource, autoescape=True))
+    for col, val in ((AuthRequest.status, status), (AuthRequest.channel, channel), (AuthRequest.reason, reason), (AuthRequest.method, method)):
         if val:
             stmt = stmt.where(col == val)
+    return stmt
+
+
+@router.get("/auth-requests", tags=["requests"])
+async def list_requests(stmt: Annotated[Select, Depends(_requests_stmt)], page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+                        _: Principal = Depends(need("requests:read")), session: AsyncSession = Depends(get_session)):
     rows, total = await _page(session, stmt, page, size)
     names = dict((await session.execute(select(Policy.id, Policy.name).where(Policy.id.in_({r.policy_id for r in rows if r.policy_id})))).all())
     return {"items": [{**request_out(r), "policy": names.get(r.policy_id)} for r in rows], "total": total}
+
+
+@router.get("/auth-requests/export.csv", tags=["requests"])
+async def export_requests(stmt: Annotated[Select, Depends(_requests_stmt)], _: Principal = Depends(need("requests:read")),
+                          session: AsyncSession = Depends(get_session)):
+    names = dict((await session.execute(select(Policy.id, Policy.name))).all())
+    await session.commit()   # не держать соединение из пула, пока файл скачивается
+    fields = ("created_at", "decided_at", "login", "resource", "channel", "client", "source_ip", "nas_ip", "status", "method", "reason", "reason_text")
+
+    def row(r: AuthRequest) -> list:
+        out = request_out(r)
+        return [*(out[f] for f in fields), names.get(r.policy_id)]
+    return csv_download("mfa-gate-logins.csv", [*fields, "policy"], stmt, row)
+
+
+class SkipIn(BaseModel):
+    reason: str = Field(min_length=5, max_length=500, description="Почему вход пропущен; попадает в журнал")
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _strip(cls, v):
+        return v.strip() if isinstance(v, str) else v
+
+
+@router.post("/auth-requests/{request_id}/skip", tags=["requests"])
+async def skip_request(request_id: uuid.UUID, body: SkipIn, p: Principal = Depends(need("requests:write")), session: AsyncSession = Depends(get_session)):
+    """Пропустить один ожидающий вход без второго фактора: сотрудник без телефона, личность проверена иначе."""
+    if p.user is None:   # у ключа нет человека, который отвечает за решение и не должен пропускать сам себя
+        raise HTTPException(403, {"code": "forbidden", "message": "Пропустить вход может только администратор в панели"})
+    req = _404(await session.get(AuthRequest, request_id))
+    if req.user_id == p.user.id:
+        raise HTTPException(403, {"code": "own_request", "message": "Свой вход пропустить нельзя: попросите другого администратора"})
+    if req.user_id:
+        _guard_admin_target(p, _404(await session.get(User, req.user_id)))
+    if req.channel in ("admin", "portal"):   # такой сеанс сам выдаёт новые способы входа
+        raise HTTPException(409, {"code": "not_skippable", "message": "Вход в панель и личный кабинет так не пропускают. "
+                                  "Если телефон потерян, разрешите повторную настройку"})
+    if req.status == "pending" and req.method not in authflow.WAITING:
+        raise HTTPException(409, {"code": "not_skippable", "message": "Сотрудник сейчас вводит код или выбирает способ: "
+                                  "пропустить можно только запрос на телефон или в мессенджер"})
+    if await authflow.admin_skip(session, req, p.name, p.ip, body.reason) != "approved":
+        raise HTTPException(409, {"code": "already_decided", "message": "Запрос уже закрыт или его время вышло. Пусть сотрудник войдёт ещё раз"})
+    await session.commit()
+    return request_out(req)
 
 
 @router.get("/auth-requests/problems", tags=["requests"])
@@ -989,16 +1184,19 @@ async def problems(days: int = Query(7, ge=1, le=90), _: Principal = Depends(nee
 
 
 # ------------------------------------------------------------------------------------------------------- аудит
-def _audit_stmt(event: str, actor: str, severity: str, result: str) -> Select:
-    stmt = select(AuditEvent).order_by(AuditEvent.at.desc())
+async def _audit_stmt(event: str = "", actor: str = "", severity: str = "", result: str = "", method: str = "",
+                      resource: str = Query("", description="Часть названия ресурса или другого объекта"), date_from: date | None = None,
+                      date_to: date | None = None, session: AsyncSession = Depends(get_session)) -> Select:
+    stmt = select(AuditEvent).order_by(AuditEvent.at.desc()).where(*await _period(session, AuditEvent.at, date_from, date_to))
     if event:
         stmt = stmt.where(AuditEvent.event.like(f"{event}%"))
     if actor:
         stmt = stmt.where(AuditEvent.actor.ilike(f"%{actor}%"))
-    if severity:
-        stmt = stmt.where(AuditEvent.severity == severity)
-    if result:
-        stmt = stmt.where(AuditEvent.result == result)
+    if resource:
+        stmt = stmt.where(or_(AuditEvent.target.icontains(resource, autoescape=True), AuditEvent.details["resource"].astext.icontains(resource, autoescape=True)))
+    for col, val in ((AuditEvent.severity, severity), (AuditEvent.result, result), (AuditEvent.details["method"].astext, method)):
+        if val:
+            stmt = stmt.where(col == val)
     return stmt
 
 
@@ -1008,30 +1206,17 @@ def audit_out(a: AuditEvent) -> dict:
 
 
 @router.get("/audit", tags=["audit"])
-async def list_audit(event: str = "", actor: str = "", severity: str = "", result: str = "", page: int = Query(1, ge=1),
-                     size: int = Query(50, ge=1, le=200), _: Principal = Depends(need("audit:read")), session: AsyncSession = Depends(get_session)):
-    rows, total = await _page(session, _audit_stmt(event, actor, severity, result), page, size)
+async def list_audit(stmt: Annotated[Select, Depends(_audit_stmt)], page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+                     _: Principal = Depends(need("audit:read")), session: AsyncSession = Depends(get_session)):
+    rows, total = await _page(session, stmt, page, size)
     return {"items": [audit_out(a) for a in rows], "total": total}
 
 
 @router.get("/audit/export.csv", tags=["audit"])
-async def export_audit(event: str = "", actor: str = "", severity: str = "", result: str = "", _: Principal = Depends(need("audit:read"))):
-    async def rows():   # порциями: журнал за год — сотни тысяч строк, целиком он останавливал бы api на секунды
-        buf = io.StringIO()
-        writer = csv.writer(buf)
-        writer.writerow(["at", "event", "severity", "actor", "target", "ip", "result", "details"])
-        async with sessionmaker()() as session:
-            found = await session.stream_scalars(_audit_stmt(event, actor, severity, result).execution_options(yield_per=500))
-            async for part in found.partitions():
-                for a in part:   # защита от CSV-инъекции: значения, начинающиеся с формульных символов, экранируются
-                    writer.writerow([("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v)
-                                     for v in (_dt(a.at), a.event, a.severity, a.actor, a.target, a.ip, a.result, str(a.details))])
-                yield buf.getvalue()
-                buf.seek(0)
-                buf.truncate()
-        yield buf.getvalue()   # пустой журнал — только заголовок
-    return StreamingResponse(rows(), media_type="text/csv",
-                             headers={"Content-Disposition": "attachment; filename=mfa-gate-audit.csv"})
+async def export_audit(stmt: Annotated[Select, Depends(_audit_stmt)], _: Principal = Depends(need("audit:read")), session: AsyncSession = Depends(get_session)):
+    await session.commit()   # не держать соединение из пула, пока файл скачивается
+    return csv_download("mfa-gate-audit.csv", ["at", "event", "severity", "actor", "target", "ip", "result", "details"], stmt,
+                        lambda a: (_dt(a.at), a.event, a.severity, a.actor, a.target, a.ip, a.result, str(a.details)), excel=False)
 
 
 # ----------------------------------------------------------------------------------------------- VPN-шлюз

@@ -1,11 +1,17 @@
 """Выбор политики доступа. Правила по возрастанию priority, первое совпавшее применяется. Нет совпадений — MFA обязателен."""
 from __future__ import annotations
 
+import ipaddress
+import os
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo, available_timezones
 
-from ..models import Group, Policy
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models import Group, Policy, Setting
 
 METHODS = ("push", "telegram", "max", "totp")   # порядок — предпочтение, когда шлюз не умеет спросить сотрудника
 DEFAULT_METHODS = list(METHODS)   # мессенджеры доступны, только когда администратор подключил бота
@@ -37,7 +43,39 @@ def effective_groups(local: Iterable[Group], directory_groups: Iterable[str], ma
     return names
 
 
-def evaluate(policies: Iterable[Policy], resource_id: uuid.UUID | None, groups: set[str]) -> Decision:
+def parse_ip(text: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Адрес человека или None: в RADIUS вместо него (Calling-Station-Id) бывает MAC или номер телефона."""
+    try:
+        ip = ipaddress.ip_address((text or "").strip())
+    except ValueError:
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def in_hours(policy: Policy, at: datetime) -> bool:
+    """at — местное время организации. Начало входит, конец — нет; после полуночи ночной интервал относится к дню, в который начался."""
+    day = at
+    if policy.time_from and policy.time_to:
+        now, start, end = at.time(), time.fromisoformat(policy.time_from), time.fromisoformat(policy.time_to)
+        if start < end:
+            if not start <= now < end:
+                return False
+        elif now < end:
+            day = at - timedelta(days=1)
+        elif now < start:
+            return False
+    return not policy.weekdays or day.isoweekday() in policy.weekdays
+
+
+def _strictness(d: Decision) -> tuple:
+    return ("allow", "mfa", "deny").index(d.action), d.on_unavailable == "deny", -len(d.methods)
+
+
+def evaluate(policies: Iterable[Policy], resource_id: uuid.UUID | None, groups: set[str], ip: str | None, at: datetime) -> Decision:
+    """Адрес неизвестен, а правило задано для сетей: подошло бы оно или нет — не узнать, поэтому действует более строгое из двух решений.
+    Послабление (allow) так не получить никогда, запрет (deny) действует, второй фактор не пропадает."""
+    address, doubtful = parse_ip(ip), []
+    decision = Decision("mfa")
     for policy in sorted((p for p in policies if p.enabled), key=lambda p: (p.priority, str(p.id))):
         if policy.resource_ids and (resource_id is None or str(resource_id) not in {str(r) for r in policy.resource_ids}):
             continue
@@ -45,6 +83,23 @@ def evaluate(policies: Iterable[Policy], resource_id: uuid.UUID | None, groups: 
             continue
         if policy.exclude_groups and (_norm(policy.exclude_groups) & groups):
             continue
+        if not in_hours(policy, at):
+            continue
+        if policy.networks and address and not any(address in ipaddress.ip_network(n) for n in policy.networks):
+            continue
         methods = [m for m in (policy.methods or DEFAULT_METHODS) if m in METHODS] or list(DEFAULT_METHODS)
-        return Decision(policy.action, methods, policy.on_unavailable or "deny", policy)
-    return Decision("mfa")
+        found = Decision(policy.action, methods, policy.on_unavailable or "deny", policy)
+        if policy.networks and address is None:
+            if policy.action != "allow":
+                doubtful.append(found)
+            continue
+        decision = found
+        break
+    return max([decision, *doubtful], key=_strictness)
+
+
+async def timezone(session: AsyncSession) -> ZoneInfo:
+    """Часовой пояс организации: по нему считаются дни и часы в правилах и даты в журналах. Не задан — пояс сервера (TZ) или UTC."""
+    row = await session.get(Setting, "organization", populate_existing=True)
+    name = (row.value.get("timezone") if row else None) or os.environ.get("TZ")
+    return ZoneInfo(name if name in available_timezones() else "UTC")

@@ -19,12 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session
-from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Policy, SsoApp, TotpFactor, User
+from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, SsoApp, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
 from ..services import authflow, messenger, sso, vpn, webgate
 from ..services.audit import audit
-from ..services.policy import DEFAULT_METHODS, METHODS, evaluate
+from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import CodeIn, LoginIn, check_lock, session_push, session_push_result
 from .deps import PORTAL_COOKIE, check_login_rate, client_ip, cookie_secure, in_networks, network_ip, portal_session
 from .manage import issue_enrollment, vpn_profile_response
@@ -49,10 +49,9 @@ def new_backup_codes() -> list[str]:
     return [f"{c[:5]}-{c[5:]}" for c in raw]
 
 
-async def _methods(session: AsyncSession, user: User) -> list[str]:
+async def _methods(session: AsyncSession, user: User, ip: str) -> list[str]:
     """Способы, которые политика разрешает пользователю вне привязки к ресурсу."""
-    policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-    decision = evaluate(policies, None, await authflow._groups(session, user))
+    decision = (await authflow.rules(session, user, ip))[1](None)
     bots = await messenger.bots(session)
     return [m for m in (decision.methods if decision.action == "mfa" else DEFAULT_METHODS) if m in bots or m not in messenger.TITLES]
 
@@ -103,7 +102,7 @@ async def _state(session: AsyncSession, row: AdminSession, user: User, ip: str) 
         denied = await _enroll_denied(session, user, ip)
         stage = "enroll_denied" if denied else "enroll"
     out = {"login": user.login, "display_name": user.display_name, "source": user.source, "csrf": row.csrf, "stage": stage,
-           "login_methods": login_methods, "methods": await _methods(session, user), "enroll_denied": denied,
+           "login_methods": login_methods, "methods": await _methods(session, user, ip), "enroll_denied": denied,
            "expires_at": row.expires_at.isoformat()}
     if stage in ("ready", "enroll"):
         out["factors"] = factors
@@ -131,13 +130,13 @@ async def _session(request: Request, session: AsyncSession, *, stages: tuple[str
     return row, user
 
 
-async def _confirmed(session: AsyncSession, row: AdminSession, user: User, ip: str, method: str) -> dict:
+async def _confirmed(session: AsyncSession, row: AdminSession, user: User, request: Request, method: str) -> dict:
     row.mfa_passed, row.method, row.confirmed_at = True, "totp" if method == "totp_setup" else method, datetime.now(UTC)
     row.expires_at = datetime.now(UTC) + timedelta(minutes=settings().admin_session_minutes)
     user.last_login_at, user.failed_attempts, user.locked_until = datetime.now(UTC), 0, None
-    audit(session, "portal.login", actor=user.login, ip=ip, method=method)
+    audit(session, "portal.login", actor=user.login, ip=client_ip(request), method=method)
     await session.commit()
-    return await _state(session, row, user, ip)
+    return await _state(session, row, user, network_ip(request))
 
 
 # ------------------------------------------------------------------------------------------------------- вход
@@ -175,8 +174,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
     await check_login_rate(session, ip, body.login)
     user, reason = await authflow.primary(session, body.login, body.password)
     if not reason and user is not None:
-        policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-        if evaluate(policies, None, await authflow._groups(session, user)).action == "deny":
+        if (await authflow.rules(session, user, network_ip(request)))[1](None).action == "deny":
             reason = "policy_deny"
     if not reason and user is not None and user.must_change_password:
         reason = "password_change_required"
@@ -224,7 +222,7 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
     await check_login_rate(session, ip, user.login)
     await check_lock(session, user)
     if await authflow.verify_totp(session, user, body.code):
-        return await _confirmed(session, row, user, ip, "totp")
+        return await _confirmed(session, row, user, request, "totp")
     now = datetime.now(UTC)
     used = await session.scalar(update(OneTimeToken).where(
         OneTimeToken.user_id == user.id, OneTimeToken.purpose == "backup_code", # shortcut: принимаем и sha256 кодов 0.3.0; убрать, когда они выйдут из оборота
@@ -232,7 +230,7 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
         OneTimeToken.used_at.is_(None)).values(used_at=now).returning(OneTimeToken.id))
     if used:
         audit(session, "portal.backup_code_used", actor=user.login, ip=ip, severity="warning")
-        return await _confirmed(session, row, user, ip, "backup_code")
+        return await _confirmed(session, row, user, request, "backup_code")
     await authflow._record_failure(session, user)
     audit(session, "portal.mfa", actor=user.login, ip=ip, result="fail", severity="warning")
     await session.commit()
@@ -254,7 +252,7 @@ async def mfa_push_status(request_id: uuid.UUID, request: Request, wait: int = Q
     status = await session_push_result(session, row, user, request_id, "portal", wait)
     if status == "approved":
         method = await session.scalar(select(AuthRequest.method).where(AuthRequest.id == request_id))
-        return {"status": "approved", "me": await _confirmed(session, row, user, client_ip(request), method)}
+        return {"status": "approved", "me": await _confirmed(session, row, user, request, method)}
     return {"status": status}
 
 
@@ -294,14 +292,13 @@ async def sso_info(request: str = Query(max_length=30_000), session: AsyncSessio
 async def my_apps(request: Request, session: AsyncSession = Depends(get_session)):
     """Сайты, которые сотруднику разрешены и открываются из кабинета."""
     _, user = await _session(request, session, stages=("ready",))
-    policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-    groups = await authflow._groups(session, user)
+    groups, decide = await authflow.rules(session, user, network_ip(request))
     apps = sorted((await session.scalars(select(SsoApp))).all(), key=lambda a: a.resource.name.lower())
     return {"items": [{"id": str(a.resource_id), "name": a.resource.name, "description": a.resource.description, "category": a.category,
                        "url": webgate.origin(a.client_id) + a.launch_url if a.protocol == "web" else a.launch_url or None}
                       for a in apps if a.resource.enabled and (a.launch_url or a.protocol == "saml") and webgate.visible(a, groups)
                       and (a.protocol != "web" or webgate.enabled())
-                      and evaluate(policies, a.resource_id, groups).action != "deny"]}
+                      and decide(a.resource_id).action != "deny"]}
 
 
 @router.post("/sso")
@@ -317,9 +314,8 @@ async def sso_enter(body: SsoIn, request: Request, session: AsyncSession = Depen
         target = data.get("to") or app.redirect_uris[0]
         if target not in app.redirect_uris:   # адрес убрали из настроек, пока сотрудник входил
             raise sso.SsoError("bad_request")
-        policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-        groups = await authflow._groups(session, user)
-        decision = evaluate(policies, app.resource_id, groups)
+        groups, decide = await authflow.rules(session, user, network_ip(request))
+        decision = decide(app.resource_id)
         req = AuthRequest(login=user.login, user_id=user.id, channel="sso", client_name=app.resource.name, source_ip=ip, resource_id=app.resource_id,
                           resource_name=app.resource.name, method=row.method, policy_id=decision.policy.id if decision.policy else None,
                           decided_at=datetime.now(UTC))
@@ -344,7 +340,7 @@ async def sso_enter(body: SsoIn, request: Request, session: AsyncSession = Depen
             code = new_token()
             session.add(OneTimeToken(user_id=user.id, purpose="sso_code", token_hash=sha256_hex(code), created_by=user.login,
                                      expires_at=datetime.now(UTC) + timedelta(seconds=sso.CODE_SECONDS),
-                                     data=data | {"auth_time": int(row.confirmed_at.timestamp()), "parent": row.id}))
+                                     data=data | {"auth_time": int(row.confirmed_at.timestamp()), "parent": row.id, "method": row.method}))
             out = {"redirect": sso.with_query(webgate.origin(app.client_id) + target, code=code) if app.protocol == "web"
                    else sso.with_query(target, code=code, state=data.get("state"), iss=sso.issuer())}
     except sso.SsoError as exc:
@@ -369,8 +365,8 @@ def _need_strong(row: AdminSession, user: User) -> None:
                                   "с кодом или телефоном. Если их нет — обратитесь к главному администратору."})
 
 
-async def _need_method(session: AsyncSession, user: User, method: str) -> None:
-    if method not in await _methods(session, user):
+async def _need_method(session: AsyncSession, user: User, method: str, ip: str) -> None:
+    if method not in await _methods(session, user, ip):
         raise HTTPException(403, {"code": "method_not_allowed", "message": "Этот способ запрещён политикой для вашей группы"})
 
 
@@ -378,7 +374,7 @@ async def _need_method(session: AsyncSession, user: User, method: str) -> None:
 async def totp_start(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
     _need_strong(row, user)
-    await _need_method(session, user, "totp")
+    await _need_method(session, user, "totp", network_ip(request))
     issued = await authflow.issue_totp(session, user, "Приложение-аутентификатор")
     await session.commit()
     return issued
@@ -398,9 +394,9 @@ async def totp_confirm(factor_id: uuid.UUID, body: TotpConfirmIn, request: Reque
     await authflow.factor_activated(session, user)
     audit(session, "totp.enrolled", actor=user.login, target=str(factor.id), ip=client_ip(request), via="portal")
     if not row.mfa_passed:   # первый фактор: код только что подтверждён — это и есть второй фактор этой сессии
-        return await _confirmed(session, row, user, client_ip(request), "totp_setup")
+        return await _confirmed(session, row, user, request, "totp_setup")
     await session.commit()
-    return await _state(session, row, user, client_ip(request))
+    return await _state(session, row, user, network_ip(request))
 
 
 async def _not_last(session: AsyncSession, user: User) -> None:
@@ -417,16 +413,17 @@ async def totp_delete(factor_id: uuid.UUID, request: Request, session: AsyncSess
         raise HTTPException(404, {"code": "not_found", "message": "Способ не найден"})
     await _not_last(session, user)
     await session.delete(factor)
+    authflow.forget(user)
     audit(session, "totp.revoked", actor=user.login, target=str(factor_id), ip=client_ip(request), severity="warning", via="portal")
     await session.commit()
-    return await _state(session, row, user, client_ip(request))
+    return await _state(session, row, user, network_ip(request))
 
 
 @router.post("/messengers/{kind}/link")
 async def messenger_link(kind: Literal["telegram", "max"], request: Request, session: AsyncSession = Depends(get_session)):
     """Ссылка на бота организации: открыв её в мессенджере и нажав «Старт», сотрудник подключает его как второй фактор."""
     row, user = await _session(request, session, stages=("ready", "enroll"))
-    await _need_method(session, user, kind)
+    await _need_method(session, user, kind, network_ip(request))
     url = await messenger.issue_link(session, user, (await messenger.bots(session))[kind], user.login)
     audit(session, "messenger.link_issued", actor=user.login, target=kind, ip=client_ip(request))
     await session.commit()
@@ -442,16 +439,17 @@ async def messenger_delete(link_id: uuid.UUID, request: Request, session: AsyncS
     if link.kind in await messenger.bots(session):   # выключенный бот входа уже не даёт — убрать его можно всегда
         await _not_last(session, user)
     await session.delete(link)
+    authflow.forget(user)
     audit(session, "messenger.unlinked", actor=user.login, target=f"{link.kind}:{link.external_id}", ip=client_ip(request), severity="warning")
     await session.commit()
-    return await _state(session, row, user, client_ip(request))
+    return await _state(session, row, user, network_ip(request))
 
 
 @router.post("/devices/enrollment")
 async def device_enrollment(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
     _need_strong(row, user)
-    await _need_method(session, user, "push")
+    await _need_method(session, user, "push", network_ip(request))
     return await issue_enrollment(session, user, user.login, client_ip(request), timedelta(minutes=PENDING_MINUTES))
 
 
@@ -463,9 +461,10 @@ async def device_revoke(device_id: uuid.UUID, request: Request, session: AsyncSe
         raise HTTPException(404, {"code": "not_found", "message": "Устройство не найдено"})
     await _not_last(session, user)
     device.status, device.push_token_enc = "revoked", None
+    authflow.forget(user)
     audit(session, "device.revoked", actor=user.login, target=str(device.id), ip=client_ip(request), severity="warning", via="portal")
     await session.commit()
-    return await _state(session, row, user, client_ip(request))
+    return await _state(session, row, user, network_ip(request))
 
 
 @router.post("/backup-codes")

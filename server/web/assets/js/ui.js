@@ -405,7 +405,7 @@ export function form(fields, values = {}) {
         break;
       }
       case 'tags':
-        control = tagsInput({ id, values: v || [], placeholder: f.placeholder, mono: f.mono, describedBy, validate: f.validate });
+        control = tagsInput({ id, values: v || [], placeholder: f.placeholder, mono: f.mono, describedBy, validate: f.validate, suggest: f.suggest });
         labelEl = h('label', { for: id }, labelText);
         break;
       case 'select': {
@@ -475,13 +475,15 @@ export function form(fields, values = {}) {
   return api;
 }
 
-export function tagsInput({ id, values = [], placeholder = 'Введите и нажмите Enter', mono = false, describedBy, validate }) {
+export function tagsInput({ id, values = [], placeholder = 'Введите и нажмите Enter', mono = false, describedBy, validate, suggest }) {
   const list = [...values];
   const input = h('input', { id, type: 'text', placeholder, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': describedBy || null });
   const box = h('div', { class: 'tags' + (mono ? ' mono' : '') });
+  if (suggest) input.setAttribute('list', id + '-s');
+  const hints = suggest ? h('datalist', { id: id + '-s' }, suggest.map((value) => h('option', { value }))) : null;
   const render = () => {
     fill(box, ...list.map((t, i) => h('span', { class: 'tag' }, h('span', { class: 't-text', text: t, title: t }),
-      iconButton('x', `Убрать ${t}`, () => { list.splice(i, 1); render(); input.focus(); }))), input);
+      iconButton('x', `Убрать ${t}`, () => { list.splice(i, 1); render(); input.focus(); }))), input, hints);
   };
   const commit = () => {
     const parts = input.value.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
