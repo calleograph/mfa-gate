@@ -4,6 +4,8 @@
 
 ## [Не выпущено]
 
+## [0.9.0] — 2026-12-27
+
 ### Добавлено
 - **Внутренние сайты из интернета без VPN.** Веб-шлюз публикует почту Outlook в браузере, вики, 1С, админки: сотрудник сначала входит в личный кабинет с подтверждением. Включается командой `sudo mfagatectl web on <имя>`, сертификаты получает сам. В кабинете появился каталог «Мои сервисы»: каждый видит только разрешённое его группам.
 - **Рабочий стол Windows и терминал Linux в браузере**, без программ и VPN: `sudo mfagatectl desktops on`.
@@ -360,7 +362,8 @@
 - RADIUS Accounting, атрибуты ответа (Class, Filter-Id, VSA).
 - Режим «только второй фактор» по RADIUS.
 
-[Не выпущено]: https://github.com/calleograph/mfa-gate/compare/v0.3.3...HEAD
+[Не выпущено]: https://github.com/calleograph/mfa-gate/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/calleograph/mfa-gate/releases/tag/v0.9.0
 [0.3.3]: https://github.com/calleograph/mfa-gate/releases/tag/v0.3.3
 [0.3.2]: https://github.com/calleograph/mfa-gate/releases/tag/v0.3.2
 [0.3.1]: https://github.com/calleograph/mfa-gate/releases/tag/v0.3.1

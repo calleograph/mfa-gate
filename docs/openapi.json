@@ -3,7 +3,7 @@
  "info": {
   "title": "MFA Gate API",
   "description": "REST API MFA Gate. Интеграции: Basic-аутентификация `key_id:secret` API-клиента, права — scopes. Панель управления использует те же методы с сессией администратора.",
-  "version": "0.8.2"
+  "version": "0.9.0"
  },
  "paths": {
   "/health/live": {
@@ -5365,6 +5365,26 @@
     }
    }
   },
+  "/api/v1/portal/password/unlock": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Password Unlock",
+    "description": "Пароль помнят, но домен заблокировал запись: после подтверждения телефоном или кодом снимается только блокировка.",
+    "operationId": "password_unlock_api_v1_portal_password_unlock_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/portal/password": {
    "get": {
     "tags": [
@@ -6853,6 +6873,20 @@
       "maxItems": 16,
       "title": "Radius Attributes",
       "default": []
+     },
+     "session_minutes": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 1440.0,
+        "minimum": 5.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Session Minutes",
+      "description": "Сколько минут бездействия живёт сеанс кабинета; из групп сотрудника действует меньшее"
      }
     },
     "type": "object",
@@ -7375,6 +7409,18 @@
       ],
       "title": "Number Match",
       "description": "Телефон спрашивает двузначное число с экрана входа"
+     },
+     "hide_login": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Hide Login",
+      "description": "Не писать логин сотрудника в запросах Telegram и MAX"
      }
     },
     "type": "object",
@@ -8350,10 +8396,12 @@
      "period": {
       "type": "integer",
       "enum": [
+       0,
        30,
        60
       ],
       "title": "Period",
+      "description": "0 — токен по счётчику (HOTP), код меняется по кнопке",
       "default": 30
      },
      "algorithm": {
@@ -8559,6 +8607,21 @@
       "type": "array",
       "title": "Group Ids",
       "default": []
+     },
+     "extra": {
+      "additionalProperties": {
+       "type": "string",
+       "maxLength": 256
+      },
+      "propertyNames": {
+       "maxLength": 64,
+       "minLength": 1
+      },
+      "type": "object",
+      "maxProperties": 20,
+      "title": "Extra",
+      "description": "Свои поля организации: табельный номер, подразделение и подобное",
+      "default": {}
      }
     },
     "type": "object",
@@ -8660,6 +8723,27 @@
        }
       ],
       "title": "Password"
+     },
+     "extra": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "string",
+         "maxLength": 256
+        },
+        "propertyNames": {
+         "maxLength": 64,
+         "minLength": 1
+        },
+        "type": "object",
+        "maxProperties": 20,
+        "description": "Свои поля организации: табельный номер, подразделение и подобное"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Extra"
      }
     },
     "type": "object",
