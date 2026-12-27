@@ -79,7 +79,7 @@ class Browser:
     """Браузер вне сети компании: имена сайтов ведут на веб-шлюз, cookie — у каждого имени свои."""
 
     def __init__(self) -> None:
-        self.c = httpx.Client(verify=False, timeout=30)   # noqa: S501 — у стенда свой центр сертификации
+        self.c = httpx.Client(verify=False, timeout=30)
         self.jar: dict[str, dict[str, str]] = {}
 
     def go(self, host: str, path: str, method: str = "GET", *, page: bool = True, headers: dict | None = None, **kw) -> httpx.Response:
