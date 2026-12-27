@@ -453,7 +453,7 @@ export async function userCard(ctx) {
   if (u.status === 'disabled') warn.push(notice('neutral', 'Учётная запись отключена: вход запрещён по всем каналам.'));
   if (u.locked_until) warn.push(notice('warning', `Временно заблокирован после неудачных попыток входа до ${fmtDate(u.locked_until)}.`,
     can('users:write') ? button('Снять блокировку', { size: 'sm', iconName: 'lock-open', onClick: () => unlock(u, reload) }) : null));
-  if (noFactor) warn.push(notice('warning', 'Нет второго фактора: пользователь не сможет войти, пока не привяжет телефон, мессенджер или TOTP.'));
+  if (noFactor) warn.push(notice('warning', 'Нет второго фактора: пользователь не сможет войти, пока не привяжет телефон, мессенджер или TOTP. Исключение — код по SMS, если он разрешён правилом и номер записан в карточке.'));
   if (u.reenroll_until) warn.push(notice('info', `Разрешена самостоятельная повторная настройка в личном кабинете до ${fmtDate(u.reenroll_until)}.`));
 
   const devices = panel({

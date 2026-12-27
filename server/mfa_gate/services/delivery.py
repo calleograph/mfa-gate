@@ -43,6 +43,15 @@ def check_email(value: str) -> str:
     return value
 
 
+def check_ca(value: str) -> str:
+    try:
+        if value.strip():
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=value.strip())
+    except (ssl.SSLError, ValueError, TypeError):   # TypeError — в тексте есть кириллица
+        raise ValueError("Нужен сертификат в виде текста: -----BEGIN CERTIFICATE-----…") from None
+    return value.strip()
+
+
 class Endpoint(BaseModel):
     """Общее для почты и syslog: куда подключаться и чему доверять."""
     enabled: bool = False
@@ -62,12 +71,7 @@ class Endpoint(BaseModel):
     @field_validator("ca_cert")
     @classmethod
     def _ca(cls, v: str) -> str:
-        try:
-            if v.strip():
-                ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=v.strip())
-        except (ssl.SSLError, ValueError):
-            raise ValueError("Нужен сертификат в виде текста: -----BEGIN CERTIFICATE-----…") from None
-        return v.strip()
+        return check_ca(v)
 
     @model_validator(mode="after")
     def _required(self):

@@ -1,9 +1,11 @@
-"""Поддельные почтовый сервер и приёмник syslog на сокетах стандартной библиотеки."""
+"""Поддельные почтовый сервер, приёмник syslog и SMS-шлюз на средствах стандартной библиотеки."""
 from __future__ import annotations
 
 import base64
 import datetime
 import ipaddress
+import json
+import re
 import socket
 import socketserver
 import ssl
@@ -11,7 +13,9 @@ import tempfile
 import threading
 import time
 from email import message_from_bytes, policy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -161,3 +165,52 @@ class FakeSyslog(_Sink):
         self.port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.stop = lambda: (server.shutdown(), server.server_close())
+
+
+class FakeSms(_Sink):
+    """HTTPS-шлюз SMS. В items — (номер, текст) по полям to и text; reply — (код, заголовки, тело) ответа, None — молчать."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
+        super().__init__()
+        self.pem, context = certificate(host)
+        self.reply, self.requests = (200, {}, '{"status":"ok"}'), []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _serve(self) -> None:
+                raw = self.rfile.read(int(self.headers.get("content-length") or 0)).decode()
+                url = urlsplit(self.path)
+                data = json.loads(raw) if "json" in self.headers.get("content-type", "") else dict(parse_qsl(raw or url.query))
+                fake.requests.append({"method": self.command, "path": url.path, "headers": dict(self.headers), "data": data})
+                fake.add((data.get("to"), data.get("text")))
+                if fake.reply is None:
+                    time.sleep(15)
+                    return
+                status, headers, body = fake.reply
+                self.send_response(status)
+                for k, v in {"content-length": str(len(body.encode())), **headers}.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            do_GET = do_POST = do_PUT = _serve
+
+            def log_message(self, *_args) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server.daemon_threads = True
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self.url = f"https://{host}:{self.server.server_port}/send"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def code(self, phone: str, timeout: float = 15) -> str:
+        """Код из последнего ещё не прочитанного сообщения на номер."""
+        text = self.wait(lambda m: m[0] == phone and m[1] and "Код" in m[1], timeout)[1]
+        with self.lock:
+            self.items[:] = [m for m in self.items if m[0] != phone]
+        return re.search(r"\d{6}", text)[0]
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()

@@ -14,7 +14,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 
-from .config import DESK_PORT, INTERNAL_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
+from .config import DESK_PORT, INTERNAL_PORT, METRICS_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
 
 
 def _logging() -> None:
@@ -42,15 +42,58 @@ def cmd_migrate(_args) -> None:
 
     from alembic import command   # noqa: PLC0415
     from alembic.config import Config   # noqa: PLC0415
+
+    from .db import engine, sessionmaker   # noqa: PLC0415
+    from .services import cluster   # noqa: PLC0415
+    if settings().node:
+        return _check_node()
+
+    async def stamp() -> bool:
+        async with sessionmaker()() as session:
+            ok = await cluster.stamp(session)
+            await session.commit()
+            return ok
     asyncio.run(_wait_db())
     cfg = Config(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
     command.upgrade(cfg, "head")
     print("миграции применены")
+    engine.cache_clear()   # пул соединений привязан к циклу событий, а каждый asyncio.run создаёт новый
+    sessionmaker.cache_clear()
+    if not asyncio.run(stamp()):
+        print("ВНИМАНИЕ: мастер-ключ не тот, которым зашифрованы данные в базе. Верните прежний data/secrets/master.key")
+
+
+def _check_node() -> None:
+    """Второй узел базу не меняет: только проверяет, что ему можно с ней работать."""
+    from .db import sessionmaker   # noqa: PLC0415
+    from .services import cluster   # noqa: PLC0415
+    from .services.health import migration_head   # noqa: PLC0415
+
+    async def run() -> list[str]:
+        await _wait_db()
+        async with sessionmaker()() as session:
+            return await cluster.problems(session, migration_head())
+    if found := asyncio.run(run()):
+        raise SystemExit("\n".join(f"узел «{settings().node}» не запущен: {p}" for p in found))
+    print(f"узел «{settings().node}»: база, версия, мастер-ключ и часы проверены")
+
+
+def cmd_forget_node(args) -> None:
+    from .db import sessionmaker   # noqa: PLC0415
+    from .services import cluster   # noqa: PLC0415
+
+    async def run() -> None:
+        async with sessionmaker()() as session:
+            await cluster.forget(session, args.name)
+            await session.commit()
+    asyncio.run(run())
 
 
 def cmd_api(_args) -> None:
     import uvicorn   # noqa: PLC0415
     host, ports = os.environ.get("MFA_GATE_HTTP_HOST", "0.0.0.0"), [int(os.environ.get("MFA_GATE_HTTP_PORT", "8080"))]   # noqa: S104 — в контейнере, наружу публикует compose
+    if settings().published_metrics:
+        ports.append(METRICS_PORT)
     if settings().published_internal:
         ports.append(INTERNAL_PORT)
     if settings().web_url:
@@ -242,6 +285,9 @@ def main(argv: list[str] | None = None) -> None:
     for name, fn in (("api", cmd_api), ("radius", cmd_radius), ("worker", cmd_worker), ("vpn", cmd_vpn), ("desk", cmd_desk), ("migrate", cmd_migrate),
                      ("diagnose", cmd_diagnose), ("gen-master-key", cmd_gen_key)):
         sub.add_parser(name).set_defaults(fn=fn)
+    p = sub.add_parser("forget-node", help="второй узел выведен из работы: не ждать его сигналов")
+    p.add_argument("name")
+    p.set_defaults(fn=cmd_forget_node)
     p = sub.add_parser("create-admin", help="создать/восстановить главного администратора (локального)")
     p.add_argument("login")
     p.add_argument("--name", default="")

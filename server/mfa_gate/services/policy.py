@@ -13,8 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Group, Policy, Setting
 
-METHODS = ("push", "telegram", "max", "totp", "webauthn")   # порядок — предпочтение, когда шлюз не умеет спросить сотрудника; webauthn — только в браузере
-DEFAULT_METHODS = list(METHODS)   # мессенджеры доступны, только когда администратор подключил бота
+METHODS = ("push", "telegram", "max", "totp", "sms", "webauthn")   # порядок — предпочтение, когда шлюз не умеет спросить сотрудника; webauthn — только в браузере
+# мессенджеры доступны, только когда администратор подключил бота; SMS слабее и стоит денег — только там, где отмечена в правиле
+DEFAULT_METHODS = [m for m in METHODS if m != "sms"]
 
 
 @dataclass

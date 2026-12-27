@@ -109,10 +109,10 @@ async def own_subnets() -> list[str]:
     return [r["dst"] for r in routes if r.get("scope") == "link" and r["dev"] != "tun0"]
 
 
-def challenge(request_id: uuid.UUID, login: str, methods: tuple[str, ...]) -> str:
+def challenge(request_id: uuid.UUID, login: str, methods: tuple[str, ...], text: str = "") -> str:
     """Динамический запрос OpenVPN: R — нужен ответ, E — показывать вводимое (код не секрет дольше 30 секунд).
     Способы дописаны к транзакции: клиент MFA Gate рисует по ним кнопки, другие клиенты возвращают строку как есть и видят текст."""
-    return f"CRV1:R,E:{request_id.hex}.{','.join(methods)}:{base64.b64encode(login.encode()).decode()}:{authflow.choice_text(methods)}"
+    return f"CRV1:R,E:{request_id.hex}.{','.join(methods)}:{base64.b64encode(login.encode()).decode()}:{text or authflow.choice_text(methods)}"
 
 
 def _quote(value: str) -> str:
@@ -230,6 +230,8 @@ class Gateway:
         if outcome.status == "reject":
             return outcome.message
         if outcome.status in ("challenge", "choice"):
+            if outcome.methods == ("sms",):   # выбор уже сделан: способ sms_code — «ждём код», а не кнопка «прислать SMS»
+                return challenge(outcome.request_id, login, ("sms_code",), outcome.message)
             return challenge(outcome.request_id, login, outcome.methods or ("totp",))
         self.send(f"client-pending-auth {cid} {kid} INFO {settings().push_timeout + 20}")
         try:

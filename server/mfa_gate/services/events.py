@@ -10,11 +10,10 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-import asyncpg
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..db import raw_dsn
+from ..db import connect
 
 CHANNEL = "mfa_gate"
 log = logging.getLogger(__name__)
@@ -58,7 +57,7 @@ class Hub:
         while True:
             conn = None
             try:
-                conn = await asyncio.wait_for(asyncpg.connect(raw_dsn()), 10)
+                conn = await asyncio.wait_for(connect(), 10)
                 await conn.add_listener(CHANNEL, self._on_notify)
                 self.connected = True
                 for events in list(self._waiters.values()):   # пока соединения не было, события терялись — пусть все перечитают БД

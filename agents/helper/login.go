@@ -101,7 +101,7 @@ func (t *caller) ask(methods []string, text string) (string, error) {
 	return strings.TrimSpace(s), err
 }
 
-var labels = map[string]string{"push": "запрос на телефон", "telegram": "Telegram", "max": "MAX"}
+var labels = map[string]string{"push": "запрос на телефон", "telegram": "Telegram", "max": "MAX", "sms": "код по SMS"}
 var codeRe = regexp.MustCompile(`^\d{6}$`)
 
 // choice превращает выбранный номер, название способа или введённый код в ответ серверу.
@@ -165,6 +165,8 @@ func login(c *client, t *caller, user, source, password string) error {
 				methods, text := a.Methods, "Код из приложения: "
 				if a.Status == "choice" {
 					text = choiceText(methods)
+				} else if a.Message != "" { // код из SMS
+					text = a.Message + ": "
 				}
 				typed, rerr := t.ask(methods, text)
 				if rerr != nil {

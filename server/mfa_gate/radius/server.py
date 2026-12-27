@@ -20,13 +20,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import select, update
-from sqlalchemy.dialects.postgresql import insert
 
 from ..config import settings
 from ..db import sessionmaker
-from ..models import Heartbeat, RadiusClient, Resource
+from ..models import RadiusClient, Resource
 from ..security.crypto import box
-from ..services import authflow, events
+from ..services import authflow, cluster, events, sms
 from ..services.audit import audit
 from . import packet as rp
 
@@ -189,8 +188,9 @@ class RadiusProtocol(asyncio.DatagramProtocol):
             if outcome.status == "reject":
                 return reply(rp.ACCESS_REJECT, outcome.message)
             if outcome.status in ("challenge", "choice"):
-                return reply(rp.ACCESS_CHALLENGE, authflow.choice_text(outcome.methods) if outcome.methods else outcome.message,
-                             [(rp.STATE, outcome.request_id.bytes), (rp.SESSION_TIMEOUT, cfg.otp_challenge_timeout.to_bytes(4, "big"))])
+                seconds = sms.TTL if outcome.methods == ("sms",) else cfg.otp_challenge_timeout
+                return reply(rp.ACCESS_CHALLENGE, authflow.choice_text(outcome.methods) if outcome.status == "choice" else outcome.message,
+                             [(rp.STATE, outcome.request_id.bytes), (rp.SESSION_TIMEOUT, seconds.to_bytes(4, "big"))])
             # pending: ждём решения на телефоне
             req = await authflow.wait_push(smaker, outcome.request_id)
             if req is not None and req.status == "approved":
@@ -244,10 +244,7 @@ async def heartbeat(proto: RadiusProtocol, alive_file: str = "/tmp/radius.alive"
     while True:
         try:
             async with sessionmaker()() as session:
-                stmt = insert(Heartbeat).values(service="radius", seen_at=datetime.now(UTC),
-                                                info={**proto.stats, "clients": len(proto.clients)})
-                await session.execute(stmt.on_conflict_do_update(index_elements=["service"],
-                                                                 set_={"seen_at": stmt.excluded.seen_at, "info": stmt.excluded.info}))
+                await cluster.beat(session, "radius", {**proto.stats, "clients": len(proto.clients)})
                 await session.commit()
             await proto.load_clients(force=True)
             with open(alive_file, "w") as fh:

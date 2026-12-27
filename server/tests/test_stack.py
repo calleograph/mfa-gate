@@ -104,7 +104,7 @@ class Ctx:
 
 
 def radius(user: str, password: str, secret: str, *, state: bytes | None = None, ma: bool = True, timeout: float = 5,
-           calling: str = "198.51.100.7", raw: bytes | None = None, sock: socket.socket | None = None) -> tuple[rp.Packet | None, bytes]:
+           calling: str = "198.51.100.7", raw: bytes | None = None, sock: socket.socket | None = None, addr: tuple[str, int] = RADIUS_ADDR) -> tuple[rp.Packet | None, bytes]:
     attrs = [(rp.USER_NAME, user.encode()), (rp.USER_PASSWORD, password.encode()), (rp.NAS_IDENTIFIER, b"test-nas"),
              (rp.CALLING_STATION_ID, calling.encode())]
     if state:
@@ -114,7 +114,7 @@ def radius(user: str, password: str, secret: str, *, state: bytes | None = None,
     sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)
     try:
-        sock.sendto(data, RADIUS_ADDR)
+        sock.sendto(data, addr)
         reply, _ = sock.recvfrom(4096)
     except TimeoutError:
         return None, data

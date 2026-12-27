@@ -16,6 +16,8 @@ class FakeBots:
         self.updates: dict[str, list[dict]] = {"telegram": [], "max": []}
         self.messages: dict[str, list[dict]] = {"telegram": [], "max": []}   # {"id", "to", "text", "buttons"}
         self.blocked: set[int] = set()
+        self.polling: dict[str, int] = {"telegram": 0, "max": 0}
+        self.overlaps = 0   # одновременные опросы: настоящий Telegram отвечает на них 409
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -82,7 +84,10 @@ class FakeBots:
     def _long_poll(self, kind: str, since: int, timeout: float) -> list[dict]:
         with self.lock:
             fresh = lambda: [u for u in self.updates[kind] if u["update_id"] >= since]   # noqa: E731
+            self.overlaps += self.polling[kind] > 0
+            self.polling[kind] += 1
             self.lock.wait_for(fresh, min(timeout, 5))
+            self.polling[kind] -= 1
             return fresh()
 
     def _add(self, kind: str, account: int, text: str, buttons: list) -> int:
