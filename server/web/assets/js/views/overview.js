@@ -18,7 +18,7 @@ export async function overview(ctx) {
     { title: 'Выберите, что защищать', text: 'VPN, сайт, сервер Linux или Windows. Панель подскажет, что нажать на каждой стороне.', done: d.resources > 0,
       actions: [['Выбрать', '#/resources', 'resources:read']] },
     { title: 'Попробуйте сами, затем пригласите остальных', text: 'Войдите на страницу для сотрудников под своим рабочим логином и подключите телефон. Получилось — разошлите готовое письмо.', done: d.employees_ready > 0,
-      actions: [['Страница для сотрудников', me.portal_url + '/'], ['Письмо сотрудникам', () => inviteDialog(me)]] },
+      actions: [['Страница для сотрудников', me.portal_url + '/'], ['Письмо сотрудникам', () => inviteDialog(ctx)]] },
   ];
   const doneCount = steps.filter((s) => s.done).length;
   const setupDone = doneCount === steps.length;

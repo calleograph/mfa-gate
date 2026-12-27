@@ -1,14 +1,14 @@
 """Единый вход: свои атрибуты SAML и адрес выхода; параметры аппаратных токенов; ключи безопасности
 
 Revision ID: 0013
-Revises: 0011
+Revises: 0012
 """
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "0013"
-down_revision = "0011"
+down_revision = "0012"
 branch_labels = None
 depends_on = None
 

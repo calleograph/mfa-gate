@@ -301,6 +301,33 @@ class PushOutbox(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class NotifyOutbox(Base):
+    """Письма и сообщения, которые отправляет worker (services/notify.py). Входы сюда не попадают — у них свои очереди."""
+    __tablename__ = "notify_outbox"
+    __table_args__ = (Index("ix_notify_outbox_queued", "channel", "next_at", postgresql_where=text("status = 'queued'")),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    channel: Mapped[str] = mapped_column(String(16))                           # email | telegram | max | syslog (только проверка)
+    recipient: Mapped[str] = mapped_column(String(320))
+    subject: Mapped[str] = mapped_column(String(255))
+    body: Mapped[str] = mapped_column(Text)
+    probe: Mapped[bool] = mapped_column(Boolean, default=False)                # проверка из панели: одна попытка, результат ждёт администратор
+    status: Mapped[str] = mapped_column(String(16), default="queued")          # queued | sent | failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    next_at: Mapped[datetime] = _created()
+    created_at: Mapped[datetime] = _created()
+
+
+class NotifyDigest(Base):
+    """Объединение повторов: когда об этом событии сообщали и сколько повторов с тех пор придержано."""
+    __tablename__ = "notify_digest"
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)            # событие:объект
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    held: Mapped[int] = mapped_column(Integer, default=0)
+    subject: Mapped[str] = mapped_column(String(255))                          # последнее придержанное: уйдёт в конце окна
+    body: Mapped[str] = mapped_column(Text)
+
+
 class AdminSession(Base):
     __tablename__ = "admin_sessions"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)              # SHA-256 токена cookie
@@ -346,10 +373,10 @@ class RateLimit(Base):
 
 class Heartbeat(Base):
     __tablename__ = "heartbeats"
-    service: Mapped[str] = mapped_column(String(32), primary_key=True)          # radius | worker
+    service: Mapped[str] = mapped_column(String(32), primary_key=True)          # radius | worker | bot-* | mail | syslog
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     info: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
 __all__ = ["Base", "User", "Group", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "ApiClient",
-           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat"]
+           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat"]

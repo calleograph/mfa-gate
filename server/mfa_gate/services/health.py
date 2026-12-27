@@ -10,7 +10,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..models import Device, Heartbeat, LdapDirectory, RadiusClient, Setting
+from ..models import Device, Heartbeat, LdapDirectory, NotifyOutbox, RadiusClient, Setting
+from . import notify
 from .messenger import TITLES
 from ..security.crypto import box
 from .push import build_providers
@@ -88,6 +89,19 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         error = "ещё не подключался" if beat is None else beat.info.get("error")
         out.append(_check(f"Бот {TITLES[kind]}", "error" if error else "ok", error or "отвечает",
                           "Проверьте токен в разделе «Telegram и MAX» и доступ сервера к мессенджеру (MFA_GATE_MESSENGER_PROXY)" if error else ""))
+
+    mail, syslog = await notify.load(session, notify.Mail), await notify.load(session, notify.Syslog)
+    if mail.enabled:
+        waiting = await session.scalar(select(func.count()).select_from(NotifyOutbox).where(NotifyOutbox.channel == "email", NotifyOutbox.status == "queued"))
+        error = beats["mail"].info.get("error") if "mail" in beats else None
+        out.append(_check("Почта", "error" if error else "ok", (error or f"{mail.host}:{mail.port}") + (f"; в очереди писем: {waiting}" if waiting else ""),
+                          "Письма уйдут, когда связь восстановится. Настройки: «Уведомления» → «Почта»" if error else ""))
+    if syslog.enabled:
+        waiting = await notify.syslog_waiting(session)
+        error = beats["syslog"].info.get("error") if "syslog" in beats else None
+        out.append(_check("Журнал на syslog", "error" if error else "ok",
+                          (error or f"{syslog.host}:{syslog.port} ({syslog.transport.upper()})") + (f"; ещё не отправлено событий: {waiting}" if waiting else ""),
+                          "События не теряются: их досылка начнётся, когда сервер ответит. Настройки: «Уведомления» → «Журнал на syslog»" if error else ""))
 
     providers = build_providers()
     no_push = await session.scalar(select(func.count()).select_from(Device).where(Device.status == "active", Device.push_provider == "none"))

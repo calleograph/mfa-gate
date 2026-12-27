@@ -77,6 +77,13 @@ fi
 summary="$(grep -E '[0-9]+ (passed|failed)' "$WORK/pytest.txt" | tail -n1)"
 [[ "$summary" == *passed* && "$summary" != *failed* && "$summary" != *error* ]] && ok "сквозные тесты: $summary" || bad "сквозные тесты: $summary"
 
+step "уведомления: почта, мессенджер, syslog"
+if MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" \
+   MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 MFA_GATE_TEST_VPN_PROJECT="$NAME" MFA_GATE_TEST_BOTS="$BOTS" \
+   run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_notify.py"; then
+  ok "уведомления: $(tail -n1 "$WORK/last.log")"
+else bad "уведомления"; fi
+
 step "VPN-шлюз на настоящем клиенте OpenVPN"
 if run "$CTL" vpn on 127.0.0.1 "$(free_port DGRAM)" && MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" \
    MFA_GATE_TEST_ADMIN="e2e-root:$ADMIN_PW" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 \

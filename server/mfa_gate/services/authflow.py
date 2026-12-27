@@ -94,14 +94,16 @@ def _now() -> datetime:
 async def _record_failure(session: AsyncSession, user: User) -> None:
     """Счётчик ошибок одним UPDATE; после истечения блокировки счёт начинается заново."""
     cfg = settings()
-    await session.execute(text("""
+    failed = await session.scalar(text("""
         UPDATE users SET
           failed_attempts = CASE WHEN locked_until IS NOT NULL AND locked_until <= now() THEN 1 ELSE failed_attempts + 1 END,
           locked_until = CASE
             WHEN (CASE WHEN locked_until IS NOT NULL AND locked_until <= now() THEN 1 ELSE failed_attempts + 1 END) >= :threshold
             THEN now() + make_interval(mins => :minutes) ELSE
               CASE WHEN locked_until IS NOT NULL AND locked_until <= now() THEN NULL ELSE locked_until END END
-        WHERE id = :id"""), {"id": user.id, "threshold": cfg.lockout_threshold, "minutes": cfg.lockout_minutes})
+        WHERE id = :id RETURNING failed_attempts"""), {"id": user.id, "threshold": cfg.lockout_threshold, "minutes": cfg.lockout_minutes})
+    if failed is not None and failed >= cfg.lockout_threshold:
+        audit(session, "user.locked", target=user.login, severity="warning", attempts=failed, minutes=cfg.lockout_minutes)
 
 
 async def lock_user(session: AsyncSession, user: User) -> str | None:
@@ -131,6 +133,7 @@ async def _provision(session: AsyncSession, directory: LdapDirectory, found) -> 
     if user is None:
         user = User(login=login, source="ldap", groups=[])
         session.add(user)
+        audit(session, "user.created", target=login, source="ldap", directory=directory.name)
     elif user.login != login:   # переименован в каталоге; занятое имя не отбираем — вход продолжает работать по прежней записи
         taken = await session.scalar(select(User.id).where(User.login == login))
         audit(session, "user.renamed", actor=user.login, target=login, result="fail" if taken else "ok", severity="warning", directory=directory.name)

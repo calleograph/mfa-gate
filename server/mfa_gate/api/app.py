@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from ..config import INTERNAL_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
 from ..db import sessionmaker
 from ..services import events
-from . import auth, device, gate, manage, portal, sso, user_csv
+from . import auth, device, gate, manage, notify, portal, sso, user_csv
 
 log = logging.getLogger("mfa_gate.api")
 DEVICE_PATHS = ("/api/device/", "/health/")
@@ -110,6 +110,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(user_csv.router)   # раньше manage: иначе export.csv сочли бы номером пользователя
     app.include_router(manage.router)
+    app.include_router(notify.router)
     app.include_router(device.router)
     app.include_router(portal.router)
     app.include_router(sso.router)
