@@ -23,6 +23,7 @@ free_port() { python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.
 
 cleanup() {
   if (( KEEP )); then echo "стенд оставлен: MFA_GATE_ENV_FILE=$MFA_GATE_ENV_FILE $CTL status"; return; fi
+  [[ -s "$WORK/samba.env" ]] && docker rm -f "$(sed -n 's/^MFA_GATE_TEST_AD_CONTAINER=//p' "$WORK/samba.env")" >/dev/null 2>&1 || true
   docker compose --project-directory "$ROOT/deploy" --env-file "$MFA_GATE_ENV_FILE" -f "$ROOT/deploy/compose.yml" -p "$NAME" down -v --remove-orphans >/dev/null 2>&1 || true
   # данные postgres принадлежат uid контейнера — удаляем изнутри
   docker run --rm -v "$WORK:/w" alpine:3 rm -rf /w/data /w/backups >/dev/null 2>&1 || true
@@ -84,6 +85,14 @@ if run "$CTL" vpn on 127.0.0.1 "$(free_port DGRAM)" && MFA_GATE_TEST_URL="http:/
   ok "VPN: $(tail -n1 "$WORK/last.log")"
 else bad "VPN"; fi
 run "$CTL" vpn off && [[ -z "$(dc --profile vpn ps -q vpn)" ]] && ok "vpn off убирает шлюз" || bad "vpn off"
+
+step "доменный пароль и синхронизация на контроллере домена"
+SAMBA="$WORK/samba.env"
+if MFA_GATE_SAMBA_KEEP="$SAMBA" MFA_GATE_SAMBA_BIND="${BOTS%:*}" run "$ROOT/server/tests/ldap_fixture/samba.sh" && ( set -a; . "$SAMBA"; set +a
+   MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" MFA_GATE_TEST_PUSH_TIMEOUT=10 \
+   MFA_GATE_TEST_VPN_PROJECT="$NAME" run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_directory.py" ); then
+  ok "домен: $(tail -n1 "$WORK/last.log")"
+else bad "домен"; fi
 
 step "внутренний порт"
 INNER="$(free_port STREAM)"

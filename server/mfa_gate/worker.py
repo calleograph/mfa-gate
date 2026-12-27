@@ -14,7 +14,7 @@ from .config import settings
 from .db import sessionmaker
 from .models import AdminSession, AuditEvent, RateLimit, AuthRequest, Device, Heartbeat, OneTimeToken, PushOutbox, TotpFactor
 from .security.crypto import box
-from .services import authflow, events, messenger
+from .services import authflow, dirsync, events, messenger
 from .services.push import PushError, build_providers
 
 log = logging.getLogger("mfa_gate.worker")
@@ -68,7 +68,7 @@ async def housekeeping() -> None:
         await session.execute(delete(AdminSession).where(AdminSession.expires_at < now))
         await session.execute(delete(OneTimeToken).where(OneTimeToken.expires_at < now - timedelta(days=30)))
         await session.execute(delete(TotpFactor).where(TotpFactor.status == "pending", TotpFactor.created_at < now - timedelta(days=7)))
-        await session.execute(delete(RateLimit).where(RateLimit.window_start < now - timedelta(hours=1)))
+        await session.execute(delete(RateLimit).where(RateLimit.window_start < now - timedelta(hours=25)))
         await session.execute(delete(AuditEvent).where(AuditEvent.at < now - timedelta(days=cfg.audit_retention_days)))
         await session.execute(update(PushOutbox).where(PushOutbox.status == "queued", PushOutbox.created_at < now - timedelta(minutes=10))
                               .values(status="failed", error="timeout"))
@@ -81,6 +81,7 @@ async def run() -> None:
     events.hub.start()
     providers = build_providers()
     bots = messenger.start()   # noqa: F841 — ссылка держит задачи живыми
+    sync = asyncio.create_task(dirsync.forever())   # noqa: F841 — отдельно от доставки push: большой каталог читается минутами
     log.info("worker запущен, push-провайдеры: %s", ", ".join(providers) or "нет (только long-poll)")
     last_housekeeping = 0.0
     async with httpx.AsyncClient(timeout=5) as http:

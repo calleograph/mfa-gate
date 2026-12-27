@@ -21,6 +21,7 @@ export const REASONS = {
   locked: 'Временная блокировка',
   directory_unavailable: 'Каталог недоступен',
   directory_denied: 'Каталог отклонил вход',
+  password_expired: 'Доменный пароль пора сменить',
   policy_deny: 'Запрещено правилом входа',
   no_factor: 'Нет второго фактора',
   invalid_otp: 'Неверный одноразовый код',
@@ -76,6 +77,11 @@ export const AUDIT_EVENT = {
   'portal.backup_codes_issued': 'Выпущены запасные коды',
   'portal.backup_code_used': 'Вход по запасному коду',
   'portal.session_closed': 'Завершён сеанс личного кабинета',
+  'portal.password_changed': 'Сотрудник сменил доменный пароль',
+  'portal.password_reset_confirmed': 'Подтверждён сброс забытого пароля',
+  'portal.password_reset': 'Сброшен забытый доменный пароль',
+  'portal.password_failed': 'Не удалось сменить доменный пароль',
+  'user.sync_disabled': 'Отключён синхронизацией', 'user.sync_enabled': 'Включён синхронизацией',
   'user.reenroll_allowed': 'Разрешена повторная настройка',
   'user.backup_codes_reset': 'Сброшены запасные коды',
   'messenger.enabled': 'Подключён бот мессенджера', 'messenger.disabled': 'Отключён бот мессенджера', 'messenger.link_issued': 'Выдана ссылка на бота',
@@ -91,12 +97,12 @@ export const AUDIT_EVENT = {
   'api_client.created': 'Создан API-клиент', 'api_client.updated': 'Изменён API-клиент', 'api_client.rotated': 'Сменён секрет API-клиента', 'api_client.deleted': 'Удалён API-клиент',
   'policy.created': 'Добавлено правило входа', 'policy.updated': 'Изменено правило входа', 'policy.deleted': 'Удалено правило входа', 'organization.updated': 'Изменён часовой пояс',
   'vpn.updated': 'Изменены настройки VPN', 'vpn.connected': 'Подключение к VPN', 'vpn.disconnected': 'Отключение от VPN',
-  'ldap.created': 'Добавлен каталог', 'ldap.updated': 'Изменён каталог', 'ldap.deleted': 'Удалён каталог', 'ldap.diagnosed': 'Диагностика каталога',
+  'ldap.created': 'Добавлен каталог', 'ldap.updated': 'Изменён каталог', 'ldap.deleted': 'Удалён каталог', 'ldap.diagnosed': 'Диагностика каталога', 'ldap.sync_updated': 'Изменена синхронизация каталога', 'ldap.synced': 'Синхронизация каталога',
 };
 export const AUDIT_GROUPS = [
-  ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['key.', 'Ключи безопасности'], ['messenger.', 'Мессенджеры'],
+  ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['portal.', 'Личный кабинет'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['key.', 'Ключи безопасности'], ['messenger.', 'Мессенджеры'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
-  ['policy.', 'Правила входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'], ['site.', 'Внутренние сайты'], ['desk.', 'Удалённые компьютеры'],
+  ['site.', 'Внутренние сайты'], ['desk.', 'Удалённые компьютеры'],
   ['policy.', 'Правила входа'], ['organization.', 'Часовой пояс'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
 ];
 export const RESOURCE_PROTOCOL = { oidc: 'OpenID Connect', saml: 'SAML 2.0', web: 'через веб-шлюз', rdp: 'в браузере', ssh: 'в браузере' };

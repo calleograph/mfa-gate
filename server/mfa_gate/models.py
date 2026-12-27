@@ -33,6 +33,7 @@ class User(Base):
     external_id: Mapped[str | None] = mapped_column(String(255), index=True)  # objectGUID / entryUUID
     password_hash: Mapped[str | None] = mapped_column(String(255))            # только для local
     status: Mapped[str] = mapped_column(String(16), default="active")         # active | disabled
+    disabled_by_sync: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))   # вернётся в группу — включим сами
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)   # временный пароль первого администратора
     # первый подтверждённый второй фактор; после него самостоятельная регистрация по одному паролю закрыта (только разрешение администратора)
     mfa_enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -226,6 +227,16 @@ class LdapDirectory(Base):
     timeout: Mapped[int] = mapped_column(Integer, default=5)
     priority: Mapped[int] = mapped_column(Integer, default=10)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # личный кабинет: смена пароля (в том числе истёкшего) и сброс забытого — services/ldap.py, api/portal.py
+    password_change: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    password_reset: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # синхронизация пользователей с группами (services/dirsync.py); 0 часов — выключена
+    sync_groups: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    sync_hours: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sync_disable: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    sync_max_loss: Mapped[int] = mapped_column(Integer, default=20, server_default="20")   # %: пропало больше — никого не отключаем
+    sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sync_result: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _created()
 
 
@@ -293,7 +304,7 @@ class PushOutbox(Base):
 class AdminSession(Base):
     __tablename__ = "admin_sessions"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)              # SHA-256 токена cookie
-    kind: Mapped[str] = mapped_column(String(16), default="admin")             # admin | portal | site — у каждой своя cookie
+    kind: Mapped[str] = mapped_column(String(16), default="admin")             # admin | portal | site; expired | reset — кабинет закрыт, пока не сменён пароль
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     mfa_passed: Mapped[bool] = mapped_column(Boolean, default=False)
     method: Mapped[str | None] = mapped_column(String(16))                     # portal: чем подтверждён вход и когда

@@ -6,8 +6,10 @@ MFA_GATE_PORTAL_ENROLL_GROUPS (docs/adr/0017). Добавлять и удаля�
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -19,15 +21,17 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..db import get_session
-from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, SecurityKey, SsoApp, TotpFactor, User
+from ..db import get_session, sessionmaker
+from ..models import AdminSession, AuthRequest, Device, LdapDirectory, MessengerLink, OneTimeToken, SecurityKey, SsoApp, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, desk, messenger, sso, vpn, webauthn, webgate
+from ..services import authflow, desk, ldap, messenger, sso, vpn, webauthn, webgate
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
-from .auth import CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push, session_push_result
-from .deps import PORTAL_COOKIE, check_login_rate, client_ip, cookie_secure, in_networks, network_ip, portal_session
+from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
+                   session_push_result)
+from .deps import (PORTAL_COOKIE, check_login_rate, check_reset_rate, client_ip, cookie_secure, in_networks, network_ip, portal_session, reset_code,
+                   reset_push)
 from .manage import issue_enrollment, vpn_profile_response
 
 router = APIRouter(prefix="/api/v1/portal", tags=["portal"])
@@ -93,9 +97,25 @@ async def _enroll_denied(session: AsyncSession, user: User, ip: str) -> str | No
     return None
 
 
+async def _password_directory(session: AsyncSession, user: User, setting: Literal["password_change", "password_reset"]) -> LdapDirectory | None:
+    """Каталог сотрудника, если смена (или сброс) пароля в нём включена."""
+    if user.source != "ldap" or not user.directory_id or not user.external_id:
+        return None
+    directory = await session.get(LdapDirectory, user.directory_id)
+    return directory if directory is not None and directory.enabled and getattr(directory, setting) else None
+
+
+async def _portal_denied(session: AsyncSession, user: User, request: Request) -> bool:
+    return (await authflow.rules(session, user, network_ip(request)))[1](None).action == "deny"
+
+
 async def _state(session: AsyncSession, row: AdminSession, user: User, request: Request) -> dict:
-    factors = await _factors(session, user)
     rp = _rp(request)
+    if row.kind != "portal":   # сначала новый пароль: ни настройки способов входа, ни кабинета до него нет
+        ways = await authflow.user_methods(session, user, METHODS, rp) + (["backup"] if (await _factors(session, user))["backup_codes_left"] else [])
+        return {"login": user.login, "display_name": user.display_name, "csrf": row.csrf, "stage": "password" if row.mfa_passed else "mfa",
+                "mode": row.kind, "login_methods": ways, "expires_at": row.expires_at.isoformat()}
+    factors = await _factors(session, user)
     login_methods = await authflow.user_methods(session, user, METHODS, rp) + (["backup"] if factors["backup_codes_left"] else [])
     denied = None
     if row.mfa_passed:
@@ -112,11 +132,13 @@ async def _state(session: AsyncSession, row: AdminSession, user: User, request: 
         out["factors"] = factors
     out["vpn"] = vpn.enabled() and row.mfa_passed
     out["keys_here"] = rp is not None   # на этом адресе браузер позволит добавить ключ безопасности
+    out["password"] = row.mfa_passed and await _password_directory(session, user, "password_change") is not None
     return out
 
 
-async def _session(request: Request, session: AsyncSession, *, stages: tuple[str, ...] | None = None) -> tuple[AdminSession, User]:
-    found = await portal_session(request, session)
+async def _session(request: Request, session: AsyncSession, *, stages: tuple[str, ...] | None = None,
+                   kinds: tuple[str, ...] = ()) -> tuple[AdminSession, User]:
+    found = await portal_session(request, session, *kinds)
     if found is None:
         raise HTTPException(401, {"code": "unauthenticated", "message": "Сессия истекла, войдите заново"})
     row, user = found
@@ -129,17 +151,18 @@ async def _session(request: Request, session: AsyncSession, *, stages: tuple[str
         if state["stage"] != "enroll":
             raise HTTPException(403, {"code": "enroll_not_allowed", "message": "Настройка без второго фактора недоступна",
                                       "reason": state["enroll_denied"] or state["stage"]})
-    elif row.mfa_passed and row.expires_at - datetime.now(UTC) < timedelta(minutes=settings().admin_session_minutes - 1):
+    elif row.kind == "portal" and row.mfa_passed and row.expires_at - datetime.now(UTC) < timedelta(minutes=settings().admin_session_minutes - 1):
         row.expires_at = datetime.now(UTC) + timedelta(minutes=settings().admin_session_minutes)   # скользящий срок
         await session.commit()
     return row, user
 
 
 async def _confirmed(session: AsyncSession, row: AdminSession, user: User, request: Request, method: str) -> dict:
+    ip = client_ip(request)
     row.mfa_passed, row.method, row.confirmed_at = True, "totp" if method == "totp_setup" else method, datetime.now(UTC)
-    row.expires_at = datetime.now(UTC) + timedelta(minutes=settings().admin_session_minutes)
+    row.expires_at = datetime.now(UTC) + timedelta(minutes=settings().admin_session_minutes if row.kind == "portal" else PENDING_MINUTES)
     user.last_login_at, user.failed_attempts, user.locked_until = datetime.now(UTC), 0, None
-    audit(session, "portal.login", actor=user.login, ip=client_ip(request), method=method)
+    audit(session, "portal.login", actor=user.login, ip=ip, method=method, **({"password_expired": True} if row.kind == "expired" else {}))
     await session.commit()
     return await _state(session, row, user, request)
 
@@ -166,11 +189,24 @@ def _app_links(version: str) -> dict:
 
 
 @router.get("/app")
-async def app_download():
+async def app_download(session: AsyncSession = Depends(get_session)):
     """Android-приложение той же версии, что и сервер: ссылки на APK и QR-коды для скачивания с экрана компьютера. Без входа."""
     links = _app_links(settings().version)
     # без FCM сборка для Google не покажет запрос при закрытом приложении; foss держит соединение сама и работает на любом телефоне
-    return links if settings().push_fcm_credentials_file else {**links, "android": links["android"][1:]}
+    reset = await session.scalar(select(LdapDirectory.id).where(LdapDirectory.enabled, LdapDirectory.password_reset).limit(1))
+    return {**links, "password_reset": reset is not None} | ({} if settings().push_fcm_credentials_file else {"android": links["android"][1:]})
+
+
+ANY_KIND = ("portal", "expired", "reset")
+
+
+def _open(request: Request, response: Response, session: AsyncSession, user: User, kind: str, ip: str) -> AdminSession:
+    token = new_token()
+    row = AdminSession(id=sha256_hex(token), kind=kind, user_id=user.id, csrf=new_token(16), ip=ip,
+                       expires_at=datetime.now(UTC) + timedelta(minutes=PENDING_MINUTES))
+    session.add(row)
+    response.set_cookie(PORTAL_COOKIE, token, httponly=True, secure=cookie_secure(request), samesite="strict", path="/")
+    return row
 
 
 @router.post("/login")
@@ -178,9 +214,11 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
     ip = client_ip(request)
     await check_login_rate(session, ip, body.login)
     user, reason = await authflow.primary(session, body.login, body.password)
-    if not reason and user is not None:
-        if (await authflow.rules(session, user, network_ip(request)))[1](None).action == "deny":
-            reason = "policy_deny"
+    kind = "portal"
+    if reason == "password_expired" and user is not None and await _password_directory(session, user, "password_change"):
+        kind, reason = "expired", None   # пароль верный: после второго фактора сотрудник сменит его здесь
+    if not reason and user is not None and await _portal_denied(session, user, request):
+        reason = "policy_deny"
     if not reason and user is not None and user.must_change_password:
         reason = "password_change_required"
     if reason or user is None:
@@ -189,28 +227,29 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
         message = {"policy_deny": "Вход сюда не разрешён, обратитесь к администратору",
                    "password_change_required": "Сначала смените временный пароль в панели управления"}.get(reason, authflow.GENERIC_PRIMARY)
         raise HTTPException(401, {"code": "bad_credentials", "message": message})
-    token = new_token()
-    row = AdminSession(id=sha256_hex(token), kind="portal", user_id=user.id, csrf=new_token(16), ip=ip,
-                       expires_at=datetime.now(UTC) + timedelta(minutes=PENDING_MINUTES))
-    session.add(row)
+    if kind == "expired" and not await authflow.user_methods(session, user, METHODS, _rp(request)):
+        audit(session, "portal.password_failed", actor=user.login, ip=ip, result="fail", severity="warning", reason="no_factor")
+        await session.commit()
+        raise HTTPException(403, {"code": "no_factor", "message": "Срок действия пароля истёк. Сменить его здесь может только тот, кто подключил "
+                                  "подтверждение входа, а у вас оно не настроено. Смените пароль на рабочем компьютере или обратитесь к администратору."})
+    row = _open(request, response, session, user, kind, ip)
     await session.flush()
     state = await _state(session, row, user, request)
     if state["stage"] == "enroll_denied":
         audit(session, "portal.enroll_denied", actor=user.login, ip=ip, result="fail", severity="warning", reason=state["enroll_denied"])
     await session.commit()
-    response.set_cookie(PORTAL_COOKIE, token, httponly=True, secure=cookie_secure(request), samesite="strict", path="/")
     return state
 
 
 @router.get("/me")
 async def me(request: Request, session: AsyncSession = Depends(get_session)):
-    row, user = await _session(request, session)
+    row, user = await _session(request, session, kinds=ANY_KIND)
     return await _state(session, row, user, request)
 
 
 @router.post("/logout")
 async def logout(request: Request, response: Response, session: AsyncSession = Depends(get_session)):
-    found = await portal_session(request, session)
+    found = await portal_session(request, session, *ANY_KIND)
     if found is not None:
         await session.execute(delete(AdminSession).where(AdminSession.parent_id == found[0].id))   # и открытые из этого сеанса сайты
         await session.delete(found[0])
@@ -238,7 +277,7 @@ async def sso_logout(body: SsoOutIn, request: Request, response: Response, sessi
 async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(get_session)):
     """Код TOTP или запасной код."""
     ip = client_ip(request)
-    row, user = await _session(request, session)
+    row, user = await _session(request, session, kinds=("portal", "expired"))
     await check_login_rate(session, ip, user.login)
     await check_lock(session, user)
     if await authflow.verify_totp(session, user, body.code):
@@ -259,7 +298,7 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
 
 @router.post("/mfa/push")
 async def mfa_push(request: Request, method: Literal["push", "telegram", "max"] = "push", session: AsyncSession = Depends(get_session)):
-    row, user = await _session(request, session)
+    row, user = await _session(request, session, kinds=("portal", "expired"))
     await check_login_rate(session, client_ip(request), user.login)
     await check_lock(session, user)
     return await session_push(session, row, user, client_ip(request), "portal", TITLE, method)
@@ -268,12 +307,198 @@ async def mfa_push(request: Request, method: Literal["push", "telegram", "max"] 
 @router.get("/mfa/push/{request_id}")
 async def mfa_push_status(request_id: uuid.UUID, request: Request, wait: int = Query(0, ge=0, le=25),
                           session: AsyncSession = Depends(get_session)):
-    row, user = await _session(request, session)
+    row, user = await _session(request, session, kinds=("portal", "expired"))
     status = await session_push_result(session, row, user, request_id, "portal", wait)
     if status == "approved":
         method = await session.scalar(select(AuthRequest.method).where(AuthRequest.id == request_id))
         return {"status": "approved", "me": await _confirmed(session, row, user, request, method)}
     return {"status": status}
+
+
+# --------------------------------------------------------------------------------------------------- доменный пароль
+RESET_TITLE = "Смена забытого пароля"
+RESET_FAILED = ("Не удалось подтвердить. Проверьте логин и код. Если всё верно, сбросить пароль этой учётной записи здесь нельзя: "
+                "обратитесь к администратору.")
+
+
+class ResetIn(BaseModel):
+    login: str = Field(min_length=1, max_length=255)
+
+
+class ResetCodeIn(ResetIn):
+    code: str = Field(min_length=6, max_length=8, description="Код из приложения; запасной код не подходит")
+
+
+class ResetWaitIn(BaseModel):
+    ticket: str = Field(max_length=2000)
+    wait: int = Field(0, ge=0, le=25)
+
+
+class NewPasswordIn(BaseModel):
+    current_password: str | None = Field(None, max_length=1024, description="Не нужен только при сбросе забытого")
+    new_password: str = Field(min_length=1, max_length=256)
+
+
+def _short(login: str) -> str:
+    """DOMAIN\\user и user@domain — один человек: предел попыток не обойти, меняя запись логина."""
+    try:
+        return ldap.parse_login(login)[0].lower()
+    except ldap.LdapError:
+        return login.strip().lower()
+
+
+async def _reset_user(session: AsyncSession, login: str, request: Request) -> User | None:
+    """Кому можно сбросить пароль без знания старого. Наружу причина отказа не сообщается: по ней узнавали бы логины."""
+    user = await authflow.find_user(session, login)
+    if user is None or user.admin_role or await authflow.lock_user(session, user) or not await _password_directory(session, user, "password_reset"):
+        return None
+    return None if await _portal_denied(session, user, request) else user
+
+
+async def _even(session: AsyncSession, started: float) -> None:
+    """Ответ через одинаковое время: иначе по задержке видно, есть ли такой логин."""
+    await session.commit()
+    await asyncio.sleep(max(0.0, started + 0.7 - time.monotonic()))
+
+
+async def _reset_confirmed(request: Request, response: Response, session: AsyncSession, user: User, method: str) -> dict:
+    ip = client_ip(request)
+    row = _open(request, response, session, user, "reset", ip)
+    row.mfa_passed, row.method, row.confirmed_at = True, method, datetime.now(UTC)
+    audit(session, "portal.password_reset_confirmed", actor=user.login, ip=ip, severity="warning", method=method)
+    await session.commit()
+    return await _state(session, row, user, request)
+
+
+@router.post("/password/reset/code")
+async def reset_by_code(body: ResetCodeIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    """«Не помню пароль»: логин и код из приложения вместо пароля."""
+    started, ip = time.monotonic(), client_ip(request)
+    await check_reset_rate(session, reset_code, ip, _short(body.login))
+    user = await _reset_user(session, body.login, request)
+    if user is not None and await authflow.verify_totp(session, user, body.code):
+        return await _reset_confirmed(request, response, session, user, "totp")
+    if user is not None:
+        await authflow._record_failure(session, user)
+    audit(session, "portal.password_failed", actor=body.login.strip().lower(), ip=ip, result="fail", severity="warning", reason="reset_not_confirmed")
+    await _even(session, started)
+    raise HTTPException(401, {"code": "invalid_otp", "message": RESET_FAILED})
+
+
+@router.post("/password/reset/push")
+async def reset_by_push(body: ResetIn, request: Request, session: AsyncSession = Depends(get_session)):
+    """Запрос на телефон. Ответ одинаков для любого логина: если подтвердить некому, запрос просто «истечёт»."""
+    started, ip = time.monotonic(), client_ip(request)
+    await check_reset_rate(session, reset_push, ip, _short(body.login))
+    user = await _reset_user(session, body.login, request)
+    req = AuthRequest(id=uuid.uuid4(), login=body.login.strip().lower(), channel="portal", client_name=RESET_TITLE, resource_name=RESET_TITLE,
+                      source_ip=ip, status="pending")
+    if user is not None and "push" in await authflow.user_methods(session, user, PANEL_METHODS) and not await authflow.push_flooded(session, user):
+        req.login = user.login
+        await authflow.ask(session, user, req, "push")
+    else:
+        audit(session, "portal.password_failed", actor=req.login, ip=ip, result="fail", severity="warning", reason="reset_unavailable")
+    expires = datetime.now(UTC) + timedelta(seconds=settings().push_timeout)
+    ticket = box().encrypt(json.dumps({"id": str(req.id), "exp": int(expires.timestamp())}), aad=b"portal:reset")
+    await _even(session, started)
+    return {"request_id": ticket, "expires_at": expires.isoformat()}
+
+
+@router.post("/password/reset/wait")
+async def reset_wait(body: ResetWaitIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    """Ждёт подтверждения. Отказ на телефоне выглядит как молчание: он выдал бы, что логин существует."""
+    try:
+        data = json.loads(box().decrypt(body.ticket, aad=b"portal:reset"))
+    except Exception:   # noqa: BLE001 — любое искажение: билет не наш
+        raise HTTPException(400, {"code": "bad_request", "message": "Запрос не найден, начните заново"}) from None
+    end = time.monotonic() + max(0.0, min(body.wait, data["exp"] - time.time()))
+    req = await authflow.wait_decision(sessionmaker(), uuid.UUID(data["id"]), end)
+    if req is not None and req.status == "approved":
+        used = await session.scalar(update(AuthRequest).where(AuthRequest.id == req.id, AuthRequest.status == "approved")
+                                    .values(status="consumed").returning(AuthRequest.id))
+        user = await _reset_user(session, req.login, request) if used else None
+        if user is not None and user.id == req.user_id:
+            return {"status": "approved", "me": await _reset_confirmed(request, response, session, user, "push")}
+        await session.commit()
+    await asyncio.sleep(max(0.0, end - time.monotonic()))
+    return {"status": "pending" if time.time() < data["exp"] else "expired"}
+
+
+PASSWORD_ERRORS = {   # код LdapError → ответ сотруднику
+    "invalid_credentials": (400, "bad_password", "Текущий пароль указан неверно"),
+    "protected": (403, "protected", "Эта учётная запись под особой защитой домена. Её пароль меняет только администратор домена."),
+    "change_denied": (409, "change_denied", "Домен не разрешил MFA Gate сменить пароль: не хватает прав. Сообщите администратору."),
+    "account_locked": (403, "account_denied", "Учётная запись заблокирована в домене. Подождите или обратитесь к администратору."),
+}
+
+
+def _password_error(exc: ldap.LdapError) -> HTTPException:
+    if exc.code == "password_rejected":
+        return HTTPException(422, {"code": exc.code, "message": exc.detail})
+    if exc.code in ("unavailable", "tls_error", "config_error"):
+        return HTTPException(503, {"code": "directory_unavailable", "message": "Домен сейчас недоступен, пароль не изменён. Повторите позже."})
+    status, code, message = PASSWORD_ERRORS.get(exc.code, (403, "account_denied", "Домен не разрешает менять пароль этой учётной записи. Обратитесь к администратору."))
+    return HTTPException(status, {"code": code, "message": message})
+
+
+async def _password_session(request: Request, session: AsyncSession) -> tuple[AdminSession, User, LdapDirectory]:
+    row, user = await _session(request, session, stages=("ready",), kinds=ANY_KIND)
+    directory = await _password_directory(session, user, "password_reset" if row.kind == "reset" else "password_change")
+    if directory is None or (row.kind == "reset" and user.admin_role):
+        raise HTTPException(403, {"code": "not_available", "message": "Смена пароля здесь не включена. Обратитесь к администратору."})
+    return row, user, directory
+
+
+@router.get("/password")
+async def password_rules(request: Request, session: AsyncSession = Depends(get_session)):
+    """Требования домена к новому паролю."""
+    row, user, directory = await _password_session(request, session)
+    await session.commit()   # пока отвечает каталог, соединение с БД свободно
+    try:
+        return {"rules": await ldap.password_rules(directory, user.login, user.external_id, reset=row.kind == "reset")}
+    except ldap.LdapError as exc:
+        raise _password_error(exc) from None
+
+
+@router.post("/password")
+async def password_change(body: NewPasswordIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    """Новый доменный пароль. Свой и истёкший — со старым паролем; забытый — без него, после подтверждения телефоном или кодом."""
+    row, user, directory = await _password_session(request, session)
+    ip, reset, unlocked = client_ip(request), row.kind == "reset", True
+    await check_login_rate(session, ip, user.login)
+    await check_lock(session, user)
+    if not reset and not body.current_password:
+        raise HTTPException(422, {"code": "bad_password", "message": "Введите текущий пароль"})
+    if body.new_password == body.current_password:
+        raise HTTPException(422, {"code": "password_rejected", "message": "Новый пароль должен отличаться от текущего"})
+    await session.commit()
+    try:
+        if reset:
+            unlocked = await ldap.reset_password(directory, user.login, user.external_id, body.new_password)
+        else:
+            await ldap.change_password(directory, user.login, user.external_id, body.current_password, body.new_password)
+    except ldap.LdapError as exc:
+        if exc.code == "invalid_credentials":
+            await authflow._record_failure(session, user)
+        # текст отказа домену пароль не содержит; права и связь — забота администратора, поэтому подробность в журнал
+        audit(session, "portal.password_failed", actor=user.login, ip=ip, result="fail", severity="warning", reason=exc.code, mode=row.kind, detail=exc.detail)
+        await session.commit()
+        raise _password_error(exc) from None
+    # прежний пароль мог быть известен постороннему: открытым остаётся только это окно и сайты, открытые из него
+    await session.execute(delete(AdminSession).where(AdminSession.user_id == user.id, AdminSession.id != row.id,
+                                                     AdminSession.parent_id.is_distinct_from(row.id)))
+    audit(session, "portal.password_reset" if reset else "portal.password_changed", actor=user.login, ip=ip, severity="warning" if reset else "info",
+          mode=row.kind, method=row.method, unlocked=unlocked)
+    authflow.forget(user)
+    if reset:   # дальше обычный вход: новый пароль сразу и проверится
+        await session.delete(row)
+        response.delete_cookie(PORTAL_COOKIE, path="/")
+        await session.commit()
+        return {"ok": True, "unlocked": unlocked}
+    if row.kind == "expired":
+        row.kind, row.expires_at = "portal", datetime.now(UTC) + timedelta(minutes=settings().admin_session_minutes)
+    await session.commit()
+    return {"ok": True, "me": await _state(session, row, user, request)}
 
 
 # --------------------------------------------------------------------------------------------- единый вход на сайты
@@ -445,7 +670,7 @@ class TotpConfirmIn(BaseModel):
 @router.post("/mfa/key/begin")
 async def mfa_key_begin(request: Request, session: AsyncSession = Depends(get_session)):
     """Вызов для ключа безопасности: его подписывает сам ключ, браузер добавляет адрес страницы."""
-    row, user = await _session(request, session)
+    row, user = await _session(request, session, kinds=("portal", "expired"))
     await check_login_rate(session, client_ip(request), user.login)
     await check_lock(session, user)
     return await key_login_begin(session, row, user, request)
@@ -453,7 +678,7 @@ async def mfa_key_begin(request: Request, session: AsyncSession = Depends(get_se
 
 @router.post("/mfa/key")
 async def mfa_key(body: KeyAnswer, request: Request, session: AsyncSession = Depends(get_session)):
-    row, user = await _session(request, session)
+    row, user = await _session(request, session, kinds=("portal", "expired"))
     await check_lock(session, user)
     await key_login_finish(session, row, user, body, client_ip(request), "portal.login")
     return await _confirmed(session, row, user, request, "webauthn")

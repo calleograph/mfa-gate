@@ -126,7 +126,7 @@ NO_FACTOR = (~select(Device.id).where(Device.user_id == User.id, Device.status =
 
 def user_out(u: User, *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
     return {"id": str(u.id), "login": u.login, "display_name": u.display_name, "email": u.email, "phone": u.phone, "source": u.source,
-            "status": u.status, "admin_role": u.admin_role, "admin_role_label": ROLE_LABELS.get(u.admin_role or ""),
+            "status": u.status, "disabled_by_sync": u.disabled_by_sync, "admin_role": u.admin_role, "admin_role_label": ROLE_LABELS.get(u.admin_role or ""),
             "groups": [{"id": str(g.id), "name": g.name} for g in u.groups], "directory_groups": u.directory_groups or [],
             "locked_until": _dt(u.locked_until) if u.locked_until and u.locked_until > datetime.now(UTC) else None,
             "last_login_at": _dt(u.last_login_at), "created_at": _dt(u.created_at), "devices": devices, "totp": totp_count,
@@ -160,6 +160,8 @@ async def _guard_last_superadmin(session: AsyncSession, user: User) -> None:
 
 @router.get("/users", tags=["users"])
 async def list_users(q: str = "", source: str | None = None, factor: str | None = Query(None, pattern="^none$"),
+                     state: Literal["never", "stale", "locked", "disabled"] | None = Query(None, description="never — ни разу не входили; stale — не входили days дней"),
+                     days: int = Query(90, ge=1, le=3650),
                      page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
                      _: Principal = Depends(need("users:read")), session: AsyncSession = Depends(get_session)):
     stmt = select(User).order_by(User.login)
@@ -170,6 +172,12 @@ async def list_users(q: str = "", source: str | None = None, factor: str | None 
         stmt = stmt.where(User.source == source)
     if factor == "none":
         stmt = stmt.where(User.status == "active", *NO_FACTOR)
+    now = datetime.now(UTC)
+    if state:
+        stmt = stmt.where({"never": User.last_login_at.is_(None), "stale": User.last_login_at < now - timedelta(days=days),
+                           "locked": User.locked_until > now, "disabled": User.status == "disabled"}[state])
+        if state in ("never", "stale"):   # отключённых проверять незачем
+            stmt = stmt.where(User.status == "active")
     rows, total = await _page(session, stmt, page, size)
     ids = [u.id for u in rows]
     dev = dict((await session.execute(select(Device.user_id, func.count()).where(Device.user_id.in_(ids), Device.status == "active")
@@ -260,6 +268,8 @@ async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depend
         user.admin_role = changes["admin_role"] or None
     if changes.get("status") == "disabled":
         await _guard_last_superadmin(session, user)
+    if changes.get("status") not in (None, user.status):   # решение администратора: синхронизация такую запись сама не включит
+        user.disabled_by_sync = False
     for f in ("display_name", "email", "phone", "status"):
         if f in changes and changes[f] is not None:
             setattr(user, f, changes[f])
@@ -1167,6 +1177,8 @@ class LdapIn(BaseModel):
     timeout: int = Field(5, ge=1, le=60)
     priority: int = Field(10, ge=0, le=1000)
     enabled: bool = True
+    password_change: bool = Field(False, description="Сотрудник меняет свой доменный пароль в кабинете, в том числе истёкший")
+    password_reset: bool = Field(False, description="«Не помню пароль»: сброс после подтверждения телефоном или кодом")
 
     @field_validator("hosts")
     @classmethod
@@ -1190,6 +1202,12 @@ def _connection_changed(d: LdapDirectory, body: LdapIn) -> bool:
 
 
 async def _save_ldap(directory: LdapDirectory, body: LdapIn) -> None:
+    for name, bad, message in (
+            ("password_change", body.password_change and body.encryption == "none", "Нужно шифрование: включите LDAPS или StartTLS"),
+            ("password_reset", body.password_reset and body.encryption == "none", "Нужно шифрование: включите LDAPS или StartTLS"),
+            ("password_reset", body.password_reset and not body.bind_dn.strip(), "Укажите учётную запись домена: пароль сбрасывает она")):
+        if bad:
+            raise HTTPException(422, {"code": "validation", "message": message, "fields": [{"field": name, "message": message}]})
     values = body.model_dump(exclude={"bind_password"})
     values["allowed_groups"] = [g.strip() for g in body.allowed_groups if g.strip()]
     for k, v in values.items():
@@ -1223,6 +1241,7 @@ async def update_ldap(directory_id: uuid.UUID, body: LdapIn, p: Principal = Depe
         raise HTTPException(422, {"code": "bind_password_required", "message": message, "fields": [{"field": "bind_password", "message": message}]})
     await _save_ldap(directory, body)
     audit(session, "ldap.updated", actor=p.name, target=directory.name, ip=p.ip, encryption=body.encryption, verify_tls=body.verify_tls,
+          password_change=body.password_change, password_reset=body.password_reset,
           severity="warning" if body.encryption == "none" or not body.verify_tls else "info")
     await session.commit()
     return ldap_out(directory)
@@ -1234,6 +1253,54 @@ async def delete_ldap(directory_id: uuid.UUID, p: Principal = Depends(need("ldap
     audit(session, "ldap.deleted", actor=p.name, target=directory.name, ip=p.ip, severity="warning")
     await session.delete(directory)
     await session.commit()
+
+
+class SyncIn(BaseModel):
+    groups: list[str] = Field([], max_length=100, description="Группы каталога (имя или DN), чьих членов заводить; вложенные учитываются")
+    hours: int = Field(0, ge=0, le=720, description="Как часто запускать, часов; 0 — выключено")
+    disable: bool = Field(False, description="Отключать тех, кого больше нет в группах или кто отключён в домене")
+    max_loss: int = Field(20, ge=1, le=100, description="Пропало больше этой доли, % — никого не отключать и показать ошибку")
+
+    @field_validator("groups")
+    @classmethod
+    def _groups(cls, v: list[str]) -> list[str]:
+        return [g.strip() for g in v if g.strip()]
+
+
+def _need_sync_groups(directory: LdapDirectory, body: SyncIn, needed: bool) -> None:
+    message = "" if not needed else "Укажите хотя бы одну группу" if not body.groups else \
+        "Сначала укажите учётную запись домена в настройках каталога" if not directory.bind_dn else ""
+    if message:
+        raise HTTPException(422, {"code": "validation", "message": message, "fields": [{"field": "groups", "message": message}]})
+
+
+@router.put("/ldap/{directory_id}/sync", tags=["ldap"])
+async def update_sync(directory_id: uuid.UUID, body: SyncIn, p: Principal = Depends(need("ldap:write")), session: AsyncSession = Depends(get_session)):
+    """Расписание синхронизации. После сохранения первый запуск — в течение минуты."""
+    directory = _404(await session.get(LdapDirectory, directory_id))
+    _need_sync_groups(directory, body, body.hours > 0)
+    directory.sync_groups, directory.sync_hours = body.groups, body.hours
+    directory.sync_disable, directory.sync_max_loss = body.disable, body.max_loss
+    directory.sync_at = directory.sync_result = None
+    audit(session, "ldap.sync_updated", actor=p.name, target=directory.name, ip=p.ip, severity="warning" if body.disable and body.hours else "info",
+          **body.model_dump())
+    await session.commit()
+    return ldap_out(directory)
+
+
+@router.post("/ldap/{directory_id}/sync/preview", tags=["ldap"])
+async def preview_sync(directory_id: uuid.UUID, body: SyncIn, p: Principal = Depends(need("ldap:write")), session: AsyncSession = Depends(get_session)):
+    """Что изменил бы запуск с такими настройками. Ничего не сохраняет и не меняет."""
+    from ..services import dirsync, ldap as ldap_service   # noqa: PLC0415
+    directory = _404(await session.get(LdapDirectory, directory_id))
+    _need_sync_groups(directory, body, True)
+    try:
+        plan = await dirsync.plan(session, directory, body.groups, body.disable, body.max_loss)
+    except ldap_service.LdapError as exc:
+        raise HTTPException(503, {"code": "directory_unavailable", "message": f"Каталог не дал полный список: {ldap_service.tls_help(exc.detail or exc.code)}"}) from None
+    people = lambda rows: {"total": len(rows), "items": [{"login": u.login, "display_name": u.display_name} for u in rows[:200]]}   # noqa: E731
+    return {"present": len(plan.present), "create": people(plan.create), "enable": people(plan.enable), "disable": people(plan.disable),
+            "conflicts": plan.conflicts[:200], "error": plan.error}
 
 
 class DiagnoseIn(BaseModel):

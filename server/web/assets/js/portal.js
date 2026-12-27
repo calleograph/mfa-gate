@@ -1,6 +1,6 @@
 // Портал сотрудника: вход доменной учётной записью, первичная настройка второго фактора, свои способы входа, история и сеансы.
-import { api, get, post, del, setCsrf, onSessionLost } from './api.js';
-import { h, icon, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, formDialog, modal, panel, table,
+import { api, get, post, del, setCsrf, onSessionLost, ApiError } from './api.js';
+import { h, icon, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, modal, form, formDialog, panel, table,
   cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait } from './ui.js';
 import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, MESSENGER_ICON } from './labels.js';
 import { openDesk, deskSize } from './desk.js';
@@ -76,7 +76,8 @@ function authScreen(message, state) {
     setCsrf(st.csrf);
     if (st.stage === 'ready') { stop(); setStep(3); if (siteRequest()) enterSite(st); else if (deskRequest()) enterDesk(st); else cabinet(); return; }
     setStep(2);
-    if (st.stage === 'mfa') mfaStep(st);
+    if (st.stage === 'mfa') mfaStep(st.mode === 'expired' ? { ...st, lead: 'Пароль верный, но его пора сменить. Сначала подтвердите, что это вы.' } : st);
+    else if (st.stage === 'password') newPasswordStep(st);
     else if (st.stage === 'enroll') enrollStep(st);
     else deniedStep(st);
   }
@@ -85,19 +86,21 @@ function authScreen(message, state) {
     h('span', { class: 'c-title' }, icon(iconName), title, badge ? h('span', { class: 'chip accent', text: badge }) : null),
     h('span', { class: 'c-text', text }));
 
-  function passwordStep(msg) {
+  function passwordStep(msg, kind = 'warning') {
     stop();
     setStep(1);
     document.title = 'Вход — MFA Gate';
-    const errBox = h('div', { 'aria-live': 'polite' }, msg ? notice('warning', msg) : null);
+    const errBox = h('div', { 'aria-live': 'polite' }, msg ? notice(kind, msg) : null);
     const login = h('input', { class: 'input', id: 'pl-login', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false', 'aria-describedby': 'pl-login-h' });
     const pass = h('input', { class: 'input', id: 'pl-pass', name: 'password', type: 'password', autocomplete: 'current-password', required: true });
     const submit = button('Продолжить', { kind: 'primary', type: 'submit' });
+    const forgot = h('div', { class: 'auth-alt', hidden: true }, button('Не помню пароль', { kind: 'ghost', onClick: () => resetStep(login.value.trim()) }));
     const frm = h('form', { class: 'auth-panel', novalidate: true },
       h('div', { class: 'field' }, h('label', { for: 'pl-login', text: 'Логин' }), login,
         h('p', { class: 'hint', id: 'pl-login-h', text: 'Например, ivanov' })),
       h('div', { class: 'field' }, h('label', { for: 'pl-pass', text: 'Пароль' }), pass),
-      errBox, submit);
+      errBox, submit, forgot);
+    appInfo.then((d) => { forgot.hidden = !d?.password_reset; });
     frm.addEventListener('submit', (e) => {
       e.preventDefault();
       clear(errBox);
@@ -117,6 +120,97 @@ function authScreen(message, state) {
     fill(stage, ...head(site ? `Вход на «${site}»` : 'Личный кабинет', site ? 'Введите логин и пароль, как на рабочем компьютере. Затем откроется сайт.'
       : 'Введите логин и пароль, как на рабочем компьютере.'), frm);
     login.focus();
+  }
+
+  // «Не помню пароль»: вместо пароля — телефон или код. Сервер отвечает одинаково для любого логина
+  function resetStep(value = '') {
+    stop();
+    setStep(1);
+    document.title = 'Не помню пароль — MFA Gate';
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const login = h('input', { class: 'input', id: 'pr-login', name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', value });
+    const go = (fn) => () => {
+      clear(errBox);
+      if (login.value.trim()) { fn(login.value.trim()); return; }
+      errBox.append(notice('error', 'Введите логин'));
+      login.focus();
+    };
+    const frm = h('form', { class: 'auth-panel', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'pr-login', text: 'Логин' }), login), errBox,
+      h('div', { class: 'methods' },
+        methodButton('smartphone', 'Подтвердить телефоном', 'Придёт уведомление приложения MFA Gate', null, go(resetPush)),
+        methodButton('key', 'Ввести код', 'Шесть цифр из приложения. Запасной код не подойдёт', null, go(resetCode))),
+      h('div', { class: 'auth-alt' }, button('Назад', { kind: 'ghost', iconName: 'arrow-left', onClick: () => passwordStep() })));
+    frm.addEventListener('submit', (e) => e.preventDefault());
+    fill(stage, ...head('Не помню пароль', 'Подтвердите, что это вы, и придумайте новый пароль. Если подтверждение входа вы ещё не настраивали, обратитесь к администратору.'), frm);
+    login.focus();
+  }
+
+  function resetCode(login) {
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const code = h('input', { class: 'input otp-input', id: 'pr-code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '000000' });
+    const submit = button('Продолжить', { kind: 'primary', type: 'submit' });
+    const frm = h('form', { class: 'auth-panel', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'pr-code', text: 'Код из приложения' }), code), errBox, submit,
+      h('div', { class: 'auth-alt' }, button('Другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => resetStep(login) })));
+    frm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      clear(errBox);
+      const value = code.value.replace(/\s+/g, '');
+      if (value.length < 6) { errBox.append(notice('error', 'Введите код полностью')); code.focus(); return; }
+      busy(submit, async () => {
+        try { next(await post('/portal/password/reset/code', { login, code: value })); } catch (err) { errBox.append(notice('error', err.message)); code.select(); }
+      });
+    });
+    fill(stage, ...head('Введите код', `Учётная запись: ${login}`), frm);
+    code.focus();
+  }
+
+  function resetPush(login) {
+    stop();
+    const w = pushWait({
+      start: () => post('/portal/password/reset/push', { login }),
+      poll: (ticket, signal) => api('/portal/password/reset/wait', { method: 'POST', body: { ticket, wait: 25 }, signal }),
+      text: 'Откройте уведомление «Смена забытого пароля» и нажмите «Подтвердить». Если оно не пришло, введите код или обратитесь к администратору.',
+      okTitle: 'Подтверждено', doneText: 'Осталось придумать пароль…', onApproved: next, retry: () => resetPush(login), onError: () => false,
+      alt: button('Другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => resetStep(login) }),
+    });
+    stop = w.stop;
+    fill(stage, ...head('Подтвердите телефоном', `Учётная запись: ${login}`), w.el);
+  }
+
+  async function newPasswordStep(st) {
+    stop();
+    document.title = 'Новый пароль — MFA Gate';
+    const reset = st.mode === 'reset';
+    const title = head('Придумайте новый пароль', reset ? 'С ним вы будете входить в компьютер и рабочие сервисы.' : 'Прежний пароль больше не действует. С новым вы будете входить в компьютер и рабочие сервисы.');
+    fill(stage, ...title, h('p', { class: 'pw-text', role: 'status', text: 'Узнаём требования к паролю…' }));
+    let rules;
+    try { ({ rules } = await get('/portal/password')); } catch (err) {
+      if (!handled(err)) fill(stage, ...title, h('div', { class: 'auth-panel' }, notice('error', err.message), button('Выйти', { kind: 'secondary', iconName: 'log-out', onClick: logout })));
+      return;
+    }
+    const f = form(passwordFields(rules, reset));
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const submit = button('Сменить пароль', { kind: 'primary', type: 'submit' });
+    const frm = h('form', { class: 'auth-panel', novalidate: true }, f.el, errBox, submit);
+    frm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      clear(errBox);
+      f.clearErrors();
+      busy(submit, async () => {
+        try {
+          const r = await sendPassword(f.values());
+          if (r.me) { toast('Пароль изменён'); next(r.me); return; }
+          passwordStep(r.unlocked ? 'Пароль изменён. Войдите с новым паролем.' : 'Пароль изменён, но учётная запись пока заблокирована в домене. Подождите или обратитесь к администратору.', r.unlocked ? 'ok' : 'warning');
+        } catch (err) {
+          if (handled(err)) return;
+          if (!err.fields?.length || f.setErrors(err.fields).length) errBox.append(notice('error', err.message));
+        }
+      });
+    });
+    fill(stage, ...title, frm);
+    frm.querySelector('input').focus();
   }
 
   // Второй фактор пройден — спрашиваем сервер, пускает ли на сайт политика; он же может попросить подтвердить вход ещё раз
@@ -334,6 +428,24 @@ function authScreen(message, state) {
   const start = () => { if (state) next(state); else passwordStep(message); };
   if (!ref || ref.startsWith('app:')) { start(); return; }
   get('/portal/sso', { request: ref }).then((r) => { site = r.name; start(); }).catch((err) => siteError(err.message));
+}
+
+// Новый доменный пароль: общий для кабинета и для экрана входа (истёкший, забытый)
+const passwordFields = (rules, reset) => [
+  reset ? null : { name: 'current_password', label: 'Текущий пароль', type: 'password', autocomplete: 'current-password', required: true, trim: false },
+  { name: 'new_password', label: 'Новый пароль', type: 'password', autocomplete: 'new-password', required: true, trim: false },
+  { name: 'repeat', label: 'Новый пароль ещё раз', type: 'password', autocomplete: 'new-password', required: true, trim: false },
+  rules.length ? { type: 'node', node: h('div', { class: 'field' }, h('p', { class: 'hint', text: 'Каким должен быть пароль:' }), h('ul', { class: 'hint' }, rules.map((text) => h('li', { text })))) } : null,
+].filter(Boolean);
+async function sendPassword(v) {
+  const fail = (field, message) => { throw new ApiError(422, { message, fields: [{ field, message }] }); };
+  for (const k of ['current_password', 'new_password']) if (v[k] === '') fail(k, 'Обязательное поле');
+  if (v.repeat !== v.new_password) fail('repeat', 'Пароли не совпадают');
+  try { return await post('/portal/password', { current_password: v.current_password, new_password: v.new_password }); } catch (err) {
+    const field = { bad_password: 'current_password', password_rejected: 'new_password' }[err.code];
+    if (field) err.fields = [{ field, message: err.message }];
+    throw err;
+  }
 }
 
 const methodButton = (iconName, title, text, badge, onClick) => h('button', { type: 'button', class: 'choice method', on: { click: onClick } },
@@ -568,6 +680,8 @@ function render(content) {
         h('li', { text: 'Нажмите «Добавить ещё» и подключите новый телефон.' }), h('li', { text: 'Отключите старый в списке выше.' }), h('li', { text: 'Если войти сюда нечем, позвоните администратору: он разрешит настроить всё заново.' }))),
       codesLeft ? more('Запасные коды', null, h('div', { class: 'stack-s' }, h('p', { class: 'muted', text: `Осталось ${num(codesLeft)} ${plural(codesLeft, ['код', 'кода', 'кодов'])}. Каждый открывает этот кабинет один раз, если телефона нет под рукой.` }),
         h('div', { class: 'btn-row' }, button('Создать новые', { kind: 'secondary', size: 'sm', onClick: () => newBackupCodes(refresh, codesLeft) })))) : null,
+      me.password ? more('Пароль от компьютера', null, h('div', { class: 'stack-s' }, h('p', { class: 'muted', text: 'Тот же пароль, с которым вы входите в компьютер и рабочие сервисы.' }),
+        h('div', { class: 'btn-row' }, button('Сменить пароль', { kind: 'secondary', size: 'sm', onClick: (e) => busy(e.currentTarget, () => changePassword(refresh)) })))) : null,
       more('История входов', loadHistory), more('Где открыт мой кабинет', loadSessions)) })));
 }
 
@@ -581,6 +695,13 @@ function addKey(done) {
       toast('Ключ подключён');
       setTimeout(() => done(st));
     } });
+}
+
+async function changePassword(refresh) {
+  let rules;
+  try { ({ rules } = await get('/portal/password')); } catch (err) { toastError(err); return; }
+  formDialog({ title: 'Сменить пароль', subtitle: 'После смены кабинет закроется на других устройствах', fields: passwordFields(rules), submitLabel: 'Сменить',
+    onSubmit: async (v) => { const r = await sendPassword(v); toast('Пароль изменён'); refresh(r.me); } });
 }
 
 async function addTotp(refresh) {

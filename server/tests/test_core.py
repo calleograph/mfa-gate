@@ -440,10 +440,15 @@ def test_group_dn_is_compared_the_same_way_everywhere():
 
 def test_portal_app_links_match_server_version():
     from mfa_gate.api import portal
+
+    class NoRows:
+        async def scalar(self, _stmt):
+            return None
+
     d = portal._app_links("9.8.7")
     assert [i["flavor"] for i in d["android"]] == ["gms", "foss"]
     assert d["android"][0]["url"].endswith("/download/v9.8.7/mfa-gate-authenticator-9.8.7-gms.apk") and "<svg" in d["android"][1]["qr_svg"]
-    assert [i["flavor"] for i in asyncio.run(portal.app_download())["android"]] == ["foss"]   # FCM в тестах не настроен
+    assert [i["flavor"] for i in asyncio.run(portal.app_download(NoRows()))["android"]] == ["foss"]   # FCM в тестах не настроен
 
 
 def test_untrusted_proxy_address_is_not_taken_for_company_network(monkeypatch):

@@ -127,6 +127,9 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         out.append(_check(f"Каталог «{directory.name}»", status,
                           "все контроллеры доступны по TCP" if not down else "недоступны: " + ", ".join(down),
                           "" if not down else "Подробная проверка: «Настройки → Домен (AD)» → «Проверить»"))
+        if directory.sync_hours and (directory.sync_result or {}).get("error"):
+            out.append(_check(f"Каталог «{directory.name}»: синхронизация", "error", directory.sync_result["error"],
+                              "«Настройки → Домен (AD)» → «Синхронизация»"))
         if directory.encryption == "none" or not directory.verify_tls:
             out.append(_check(f"Каталог «{directory.name}»: шифрование", "warning", "пароли идут без проверенного TLS",
                               "Включите LDAPS и проверку сертификата"))
