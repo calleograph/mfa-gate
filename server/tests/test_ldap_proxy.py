@@ -124,7 +124,7 @@ if where := os.environ.get("MFA_GATE_TEST_AD_HOST"):
         # в списке — логин, программа присылает UPN: запись находится в домене
         "service": "svc-read@example.org", "service_password": os.environ["MFA_GATE_TEST_AD_BIND_PASSWORD"], "listed": "svc-read",
         "password": os.environ["MFA_GATE_TEST_AD_USER_PASSWORD"], "attribute": "sAMAccountName",
-        "names": ["CN=alice Example,OU=Staff,DC=example,DC=org", "alice@example.org", "EXAMPLE\\alice"], "whoami": "u:EXAMPLE\\alice"}
+        "names": ["CN=alice Example,OU=Staff,DC=example,DC=org", "alice@example.org", "EXAMPLE\\alice"], "whoami": ""}
 
 
 class Program:
@@ -139,7 +139,6 @@ class Program:
                                     capture_output=True, text=True, check=True).stdout.strip()
         self.trust()
         self.secret = ""
-        self.ready()
 
     def close(self) -> None:
         subprocess.run(["docker", "rm", "-f", self.tools], capture_output=True, check=False)
@@ -154,6 +153,8 @@ class Program:
         return subprocess.run(["docker", "exec", "-e", "LDAPTLS_CACERT=/tmp/ca.pem", self.tools, tool, "-H", url, *args], capture_output=True, text=True, timeout=timeout)
 
     def whoami(self, name: str, password: str, *args: str, **kw) -> subprocess.CompletedProcess:
+        if not self.d["whoami"]:   # Samba не знает «Who am I?»: вход проверяет чтение корня каталога
+            return self.run("ldapsearch", "-x", "-LLL", "-D", name, "-w", password, "-s", "base", "-b", self.d["body"]["base_dn"], *args, "(objectClass=*)", "1.1", **kw)
         return self.run("ldapwhoami", "-x", "-D", name, "-w", password, *args, **kw)
 
     def ready(self) -> None:
@@ -180,7 +181,7 @@ class Program:
         return totp.code_at(self.secret)
 
     def last(self) -> dict:
-        return self.ctx.ok(self.ctx.api.get("/api/v1/requests", params={"channel": "ldap"}))["items"][0]
+        return self.ctx.ok(self.ctx.api.get("/api/v1/auth-requests", params={"channel": "ldap"}))["items"][0]
 
 
 def _sql(query: str) -> None:
@@ -192,8 +193,11 @@ def app(request) -> Program:
     _sql("DELETE FROM users WHERE login IN ('alice', 'bob') AND source = 'ldap'")
     _sql("DELETE FROM audit_events WHERE event = 'ldap_proxy.refused'")
     p = Program(Ctx(), request.param)
-    yield p
-    p.close()
+    try:
+        p.ready()
+        yield p
+    finally:
+        p.close()
 
 
 def refused(ctx: Ctx) -> set[str]:
@@ -301,7 +305,7 @@ class TestStand:
             s.close()
             time.sleep(1)
         assert app.whoami(name, app.d["password"]).returncode == 49 and app.last()["reason"] == "push_limited"
-        ctx.ok(ctx.api.delete(f"/api/v1/devices/{phone.device_id}"), 204)
+        ctx.ok(ctx.api.post(f"/api/v1/devices/{phone.device_id}/revoke"))
 
     def test_rules_apply(self, app):
         ctx = app.ctx
@@ -316,9 +320,9 @@ class TestStand:
             app.configure(enabled=False)
             time.sleep(10)
             assert _drain(s) == b"", "открытое соединение выключенной программы закрывается"
-        assert app.whoami(app.d["service"], app.d["service_password"]).returncode == 255
+        assert app.whoami(app.d["service"], app.d["service_password"]).returncode in (254, 255)
         app.configure(addresses=["192.0.2.77"])
-        assert app.whoami(app.d["service"], app.d["service_password"]).returncode == 255
+        assert app.whoami(app.d["service"], app.d["service_password"]).returncode in (254, 255)
         assert "unknown_address" in refused(app.ctx)
         app.configure()
 

@@ -227,7 +227,7 @@ def _approve(ctx, phone, decision: str = "approve") -> None:
 
 
 def _last(ctx) -> dict:
-    return ctx.ok(ctx.api.get("/api/v1/requests", params={"channel": "radius"}))["items"][0]
+    return ctx.ok(ctx.api.get("/api/v1/auth-requests", params={"channel": "radius"}))["items"][0]
 
 
 class TestStand:

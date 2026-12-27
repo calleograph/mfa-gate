@@ -33,7 +33,7 @@ export async function ldapProxyPage(ctx) {
   const [tls, plain] = d.address.split(',').map((x) => x.split(':').pop());
   const fact = (k, v, mono) => h('div', null, h('dt', { text: k }), h('dd', { class: mono ? 'mono break' : '' }, v));
   const cert = d.certificate;
-  const intro = h('div', { class: 'stack' },
+  const intro = h('div', { class: 'stack intro' },
     d.running ? null : notice('error', 'Посредник не отвечает. Проверьте на сервере: mfagatectl status и mfagatectl logs ldap-proxy'),
     panel({ title: 'Что указать в программе', actions: statusBadge(d.running ? 'ok' : 'error', d.running ? 'Работает' : 'Не отвечает'), body: h('div', { class: 'panel-body stack-s' },
       h('dl', { class: 'facts' },
@@ -41,7 +41,7 @@ export async function ldapProxyPage(ctx) {
         fact('Порт', `${tls} — LDAPS, ${plain} — LDAP со StartTLS`),
         fact('Вход', 'простой (simple bind); базу поиска и фильтры не меняйте'),
         fact('Время ожидания', 'не меньше 60 секунд'),
-        fact('Сертификат', cert.own ? `свой, до ${fmtDate(cert.expires_at)}` : 'самоподписанный: добавьте его в программе в доверенные или загрузите свой'),
+        fact('Сертификат', cert.own ? `свой, до ${fmtDate(cert.expires_at)}` : 'создан автоматически: добавьте его в программе в доверенные или загрузите свой'),
         fact('Имена в сертификате', cert.names.join(', ') || cert.subject, true)),
       h('p', { class: 'hint', text: 'У кого нет телефона, вводит в поле пароля «пароль,код». Если программа проверяет пароль несколько раз подряд, задайте для неё в правилах входа «Не спрашивать повторно»: адрес сотрудника по LDAP неизвестен, поэтому подтверждение запоминается для всей программы, а условие «сеть сотрудника» не действует.' }),
       h('div', { class: 'btn-row' }, button('Сертификат', { size: 'sm', iconName: 'key-round', onClick: () => certificateDialog(cert, writable, reload) })))}));
