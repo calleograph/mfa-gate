@@ -57,14 +57,17 @@ func TestProfileKeepsOnlyKnownFields(t *testing.T) {
 }
 
 func TestChallenge(t *testing.T) {
-	state, methods, ok := parseChallenge("CRV1:R,E:abc.push,totp:dXNlcg==:Введите код: сейчас")
+	state, methods, _, ok := parseChallenge("CRV1:R,E:abc.push,totp:dXNlcg==:Введите код: сейчас")
 	if !ok || state != "abc.push,totp" || strings.Join(methods, "+") != "push+totp" {
 		t.Error(state, methods, ok)
 	}
-	if _, methods, ok = parseChallenge("CRV1:R,E:abc:dXNlcg==:Код"); !ok || methods[0] != "totp" {
+	if _, methods, _, ok = parseChallenge("CRV1:R,E:abc:dXNlcg==:Код"); !ok || methods[0] != "totp" {
 		t.Error("запрос без списка способов", methods, ok)
 	}
-	if _, _, ok = parseChallenge("Неверный логин или пароль"); ok {
+	if _, _, text, _ := parseChallenge("CRV1:R,E:abc.sms_code:dXNlcg==:Код не подошёл"); text != "Код не подошёл" {
+		t.Error("код из SMS: текст сервера", text)
+	}
+	if _, _, _, ok = parseChallenge("Неверный логин или пароль"); ok {
 		t.Error("обычный отказ принят за запрос")
 	}
 	if got := quote("a\"b\\c\nsignal SIGTERM"); got != `"a\"b\\csignal SIGTERM"` {

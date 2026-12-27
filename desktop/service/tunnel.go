@@ -212,12 +212,12 @@ func (t *Tunnel) onPassword(body string) {
 		if _, rest, ok := strings.Cut(body, "['"); ok {
 			reason = strings.TrimSuffix(rest, "']")
 		}
-		if state, methods, ok := parseChallenge(reason); ok {
+		if state, methods, text, ok := parseChallenge(reason); ok {
 			t.mu.Lock()
 			t.reply = "CRV1::" + state + "::"
 			t.mu.Unlock()
 			t.set(func(s *Status) {
-				s.State, s.Methods, s.Text = Challenge, methods, "Подтвердите, что это вы"
+				s.State, s.Methods, s.Text = Challenge, methods, text
 			})
 			return
 		}
@@ -233,19 +233,23 @@ func (t *Tunnel) onPassword(body string) {
 }
 
 // parseChallenge: CRV1:R,E:<транзакция>.<способы>:<логин base64>:<текст>. Сервер без списка способов ждёт код.
-func parseChallenge(reason string) (state string, methods []string, ok bool) {
+// sms_code — код из SMS уже в пути: показываем текст сервера, он же сообщает о неверном коде.
+func parseChallenge(reason string) (state string, methods []string, text string, ok bool) {
 	parts := strings.SplitN(reason, ":", 5)
 	if len(parts) != 5 || parts[0] != "CRV1" {
-		return "", nil, false
+		return "", nil, "", false
 	}
 	if _, err := base64.StdEncoding.DecodeString(parts[3]); err != nil {
-		return "", nil, false
+		return "", nil, "", false
 	}
-	methods = []string{"totp"}
+	methods, text = []string{"totp"}, "Подтвердите, что это вы"
 	if _, list, found := strings.Cut(parts[2], "."); found {
 		methods = strings.Split(list, ",")
 	}
-	return parts[2], methods, true
+	if methods[0] == "sms_code" {
+		text = parts[4]
+	}
+	return parts[2], methods, text, true
 }
 
 func (t *Tunnel) credentials(password string) {
@@ -262,11 +266,13 @@ func asking(method string) string {
 		return "Подтвердите вход в Telegram"
 	case "max":
 		return "Подтвердите вход в MAX"
+	case "sms":
+		return "Отправляем код по SMS"
 	}
 	return "Подтвердите вход на телефоне"
 }
 
-// Answer — код или название способа ("push", "telegram", "max").
+// Answer — код или название способа ("push", "telegram", "max", "sms").
 func (t *Tunnel) Answer(value string) {
 	t.mu.Lock()
 	reply, asked := t.reply, t.asked

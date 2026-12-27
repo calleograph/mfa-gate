@@ -5,22 +5,27 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 INTERNAL_PORT = 8081   # внутренний порт в контейнере; на хосте — MFA_GATE_INTERNAL_PORT (deploy/compose.internal.yml)
+WEB_PORT, WEB_CONTROL_PORT, DESK_PORT = 8082, 8083, 8084   # для контейнера web (docs/adr/0023): кабинет и настройки с проверкой входа; на хост не публикуются
+METRICS_PORT = 8085   # /metrics; на хосте — MFA_GATE_METRICS_PORT (deploy/compose.metrics.yml)
+
+LDAP_PROXY_PORT, LDAP_PROXY_TLS_PORT = 1389, 1636   # посредник LDAP в контейнере; на хосте — MFA_GATE_LDAP_PROXY_PORT и MFA_GATE_LDAP_PROXY_TLS_PORT
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MFA_GATE_", extra="ignore")
 
     database_url: str = "postgresql+asyncpg://mfagate:mfagate@postgres:5432/mfagate"
+    node: str = Field("", pattern=r"^([a-z0-9][a-z0-9-]{0,19})?$")   # имя второго узла; пусто — основной, он обновляет схему базы
     master_key: str = ""              # base64 от 32 байт; шифрует TOTP-секреты, секреты RADIUS/LDAP, push-токены
     master_key_file: str = ""         # альтернатива master_key: путь к файлу с ключом
     public_url: str = "http://localhost:8080"   # внутренний адрес портала сотрудника и панели (/admin/)
     device_url: str = ""          # внешний адрес Device API для телефонов (в QR привязки); пусто — как public_url
     server_name: str = "MFA Gate"
-    version: str = "0.8.2"
+    version: str = "0.9.0"
 
     # сколько ждать ответа на push; шлюзу нужен RADIUS-таймаут больше этого значения (рекомендуется >= 60 с)
     push_timeout: int = 45
@@ -48,6 +53,17 @@ class Settings(BaseSettings):
     vpn_port: int = 1194
     vpn_proto: Literal["udp", "tcp"] = "udp"
 
+    # веб-шлюз к внутренним сайтам (docs/adr/0023); пустой адрес — выключен
+    key_domain: str = ""          # общий домен ключей безопасности для внутреннего и внешнего адресов: example.org; пусто — у каждого адреса свои
+    web_url: str = ""             # внешний адрес кабинета, куда сайты отправляют сотрудника входить: https://gate.example.org
+    web_tls: Literal["acme", "files", "internal", "off"] = "acme"   # off — HTTPS завершает прокси перед шлюзом
+
+    # рабочие столы и терминалы в браузере (docs/adr/0024), работают через веб-шлюз
+    desktops: bool = False
+    guacd: str = "guacd:4822"
+
+    ldap_proxy: bool = False      # посредник LDAP: второй фактор для программ, которые умеют проверять вход только по LDAP
+
     push_fcm_credentials_file: str = ""   # service account JSON для FCM HTTP v1; пусто — FCM выключен
     push_hms_app_id: str = ""
     push_hms_client_secret: str = ""
@@ -64,6 +80,9 @@ class Settings(BaseSettings):
     published_http: str = ""      # адрес:порт хоста для HTTP и RADIUS — только для экрана «Адреса»
     published_internal: str = ""  # адрес:порт хоста внутреннего порта; задан — кабинет, панель и REST API только на нём (docs/adr/0022)
     published_radius: str = ""
+    published_web: str = ""
+    published_ldap: str = ""      # адреса портов посредника LDAP: LDAPS и LDAP, через запятую
+    published_metrics: str = ""   # адрес:порт хоста для Prometheus; пусто — метрики выключены
 
     log_level: str = "INFO"
     docs_enabled: bool = True
@@ -74,6 +93,7 @@ class Settings(BaseSettings):
         if not self.master_key and self.master_key_file:
             self.master_key = Path(self.master_key_file).read_text().strip()
         self.device_url = (self.device_url or self.public_url).rstrip("/")
+        self.web_url = self.web_url.rstrip("/")
         return self
 
 

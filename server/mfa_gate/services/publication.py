@@ -1,6 +1,7 @@
 """Карта адресов для экрана «Адреса»: что куда опубликовать на reverse proxy и межсетевом экране (docs/network.md)."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from urllib.parse import urlsplit
 
 from ..config import Settings
@@ -14,8 +15,9 @@ def _upstream(published: str) -> str:
 
 
 def build(cfg: Settings, radius_clients: list[tuple[str, str, str]], directories: list[tuple[str, list[str], int, str]],
-          providers: list[str]) -> dict:
-    """radius_clients: (имя, адрес, first_factor); directories: (имя, хосты, порт, шифрование); providers: включённые push-провайдеры."""
+          providers: list[str], upstreams: Sequence[tuple[str, list[str], int]] = ()) -> dict:
+    """radius_clients: (имя, адрес, first_factor); upstreams: (имя клиента, RADIUS-серверы, порт);
+    directories: (имя, хосты, порт, шифрование); providers: включённые push-провайдеры."""
     portal, device = cfg.public_url.rstrip("/"), cfg.device_url.rstrip("/")
     phones = _upstream(cfg.published_http or "0.0.0.0:8080")
     upstream = _upstream(cfg.published_internal) if cfg.published_internal else phones
@@ -48,6 +50,26 @@ def build(cfg: Settings, radius_clients: list[tuple[str, str, str]], directories
                       "address": f"{cfg.vpn_host}:{cfg.vpn_port}", "protocol": f"OpenVPN, {cfg.vpn_proto.upper()} {cfg.vpn_port}", "direction": "входящее из интернета",
                       "access": "сотрудники из любой сети", "proxy": f"нет: пробросьте {cfg.vpn_proto.upper()} {cfg.vpn_port} на этот сервер без изменения порта",
                       "upstream": f"{cfg.vpn_port}/{cfg.vpn_proto}"})
+    if cfg.web_url:
+        items.append({"id": "web", "name": "Веб-шлюз", "purpose": "Вход в кабинет из интернета и внутренние сайты каталога",
+                      "address": cfg.web_url + "/", "protocol": "HTTPS", "direction": "входящее из интернета",
+                      "access": "сотрудники из любой сети: сначала вход со вторым фактором",
+                      "proxy": "HTTPS завершает прокси перед шлюзом" if cfg.web_tls == "off" else "нет: пробросьте TCP 443 и 80 на этот сервер",
+                      "upstream": cfg.published_web})
+    if cfg.ldap_proxy:
+        items.append({"id": "ldap-proxy", "name": "Посредник LDAP", "purpose": "Второй фактор для программ, которые проверяют вход по LDAP",
+                      "address": "TCP " + ", ".join(p.rpartition(":")[2] for p in cfg.published_ldap.split(",")), "protocol": "LDAPS и LDAP со StartTLS",
+                      "direction": "входящее", "access": "только серверы этих программ",
+                      "proxy": "нет: разрешите на межсетевом экране только адреса программ", "upstream": cfg.published_ldap})
+    for name, hosts, port in upstreams:
+        items.append({"id": "radius-upstream", "name": f"RADIUS-сервер для «{name}»", "purpose": "Проверяет пароль вместо MFA Gate",
+                      "address": ", ".join(f"{h}:{port}" for h in hosts), "protocol": f"RADIUS, UDP {port}", "direction": "исходящее",
+                      "access": "сервер MFA Gate → этот сервер; добавьте MFA Gate в его список клиентов RADIUS", "proxy": "нет", "upstream": ""})
+    if cfg.published_metrics:
+        items.append({"id": "metrics", "name": "Метрики Prometheus", "purpose": "Число входов, очереди и состояние служб для мониторинга",
+                      "address": f"http://{cfg.published_metrics}/metrics", "protocol": "HTTP без пароля", "direction": "входящее",
+                      "access": "только сервер мониторинга; логинов и адресов сотрудников в метриках нет", "proxy": "нет: закройте порт межсетевым экраном",
+                      "upstream": cfg.published_metrics})
     for name, hosts, port, enc in directories:
         items.append({"id": "ldap", "name": f"Каталог «{name}»", "purpose": "Проверка доменных учётных записей и групп",
                       "address": ", ".join(f"{h}:{port}" for h in hosts), "protocol": {"ldaps": "LDAPS", "starttls": "LDAP + STARTTLS"}.get(enc, "LDAP без шифрования"),

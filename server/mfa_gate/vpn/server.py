@@ -20,16 +20,14 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import make_url
 
 from ..config import settings
 from ..db import sessionmaker
-from ..models import Heartbeat, Policy
+from ..models import Heartbeat
 from ..services import authflow, events, vpn
 from ..services.audit import audit
-from ..services.policy import evaluate
 
 log = logging.getLogger("mfa_gate.vpn")
 RUN = Path("/tmp/vpn")  # noqa: S108 — tmpfs контейнера: ключ сервера не попадает на диск
@@ -111,15 +109,10 @@ async def own_subnets() -> list[str]:
     return [r["dst"] for r in routes if r.get("scope") == "link" and r["dev"] != "tun0"]
 
 
-WAYS = {"push": "запрос на телефон", "telegram": "Telegram", "max": "MAX"}
-
-
-def challenge(request_id: uuid.UUID, login: str, methods: tuple[str, ...]) -> str:
+def challenge(request_id: uuid.UUID, login: str, methods: tuple[str, ...], text: str = "") -> str:
     """Динамический запрос OpenVPN: R — нужен ответ, E — показывать вводимое (код не секрет дольше 30 секунд).
     Способы дописаны к транзакции: клиент MFA Gate рисует по ним кнопки, другие клиенты возвращают строку как есть и видят текст."""
-    ways = [f"{n} — {label}" for n, label in enumerate((WAYS[m] for m in methods if m != "totp"), 1)]   # номера понимает answer_challenge
-    text = " или ".join((["Введите код из приложения"] if "totp" in methods else []) + [", ".join(ways)] if ways else ["Введите код из приложения-аутентификатора"])
-    return f"CRV1:R,E:{request_id.hex}.{','.join(methods)}:{base64.b64encode(login.encode()).decode()}:{text}"
+    return f"CRV1:R,E:{request_id.hex}.{','.join(methods)}:{base64.b64encode(login.encode()).decode()}:{text or authflow.choice_text(methods)}"
 
 
 def _quote(value: str) -> str:
@@ -205,7 +198,7 @@ class Gateway:
         state = env.get("session_state", "")
         if state.startswith("Authenticated"):   # подпись, логин и срок токена проверил OpenVPN
             async with smaker() as session:
-                reason = await still_allowed(session, login, fresh=True)
+                reason = await still_allowed(session, login, ip, fresh=True)
                 if reason:
                     audit(session, "auth.reject", actor=login.lower(), target=vpn.RESOURCE_NAME, ip=ip, result="fail", channel="vpn", reason=reason)
                 await session.commit()
@@ -237,6 +230,8 @@ class Gateway:
         if outcome.status == "reject":
             return outcome.message
         if outcome.status in ("challenge", "choice"):
+            if outcome.methods == ("sms",):   # выбор уже сделан: способ sms_code — «ждём код», а не кнопка «прислать SMS»
+                return challenge(outcome.request_id, login, ("sms_code",), outcome.message)
             return challenge(outcome.request_id, login, outcome.methods or ("totp",))
         self.send(f"client-pending-auth {cid} {kid} INFO {settings().push_timeout + 20}")
         try:
@@ -252,12 +247,12 @@ class Gateway:
             await session.commit()
 
     async def drop_denied(self) -> None:
-        """Отключённый сотрудник, запрет политики или выключенный ресурс рвут уже открытое соединение, а не ждут смены ключей."""
+        """Отключённый сотрудник, запрет политики (в том числе по часам) или выключенный ресурс рвут уже открытое соединение, а не ждут смены ключей."""
         async with sessionmaker()() as session:
-            verdicts = {login: await still_allowed(session, login) for login in {c["login"] for c in self.clients.values()}}
+            verdicts = {who: await still_allowed(session, *who) for who in {(c["login"], c["ip"]) for c in self.clients.values()}}
         for cid, client in list(self.clients.items()):
-            if verdicts.get(client["login"]):
-                log.info("отключение %s: %s", client["login"], verdicts[client["login"]])
+            if reason := verdicts.get((client["login"], client["ip"])):
+                log.info("отключение %s: %s", client["login"], reason)
                 self.send(f"client-kill {cid} HALT")
 
 
@@ -265,7 +260,7 @@ def _peer(env: dict[str, str]) -> str:
     return env.get("untrusted_ip") or env.get("trusted_ip") or env.get("untrusted_ip6") or env.get("trusted_ip6") or ""
 
 
-async def still_allowed(session, login: str, fresh: bool = False) -> str | None:
+async def still_allowed(session, login: str, ip: str, fresh: bool = False) -> str | None:
     """Можно ли сотруднику оставаться в VPN. fresh — перечитать каталог; его недоступность не рвёт уже подтверждённые сеансы."""
     resource = await vpn.resource(session)
     if not resource.enabled:
@@ -280,8 +275,7 @@ async def still_allowed(session, login: str, fresh: bool = False) -> str | None:
         return "unknown_user"
     if user.status != "active":
         return "user_disabled"
-    policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-    return "policy_deny" if evaluate(policies, resource.id, await authflow._groups(session, user)).action == "deny" else None
+    return "policy_deny" if (await authflow.rules(session, user, ip))[1](resource.id).action == "deny" else None
 
 
 async def _beat(info: dict) -> None:

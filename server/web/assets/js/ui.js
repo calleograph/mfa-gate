@@ -1,5 +1,5 @@
 // Компоненты интерфейса без фреймворка. Текст пользователя всегда идёт через textContent, innerHTML не используется.
-import { ApiError, post } from './api.js';
+import { ApiError, get, post } from './api.js';
 
 const SPRITE = '/assets/icons/sprite.svg';
 const SVG = 'http://www.w3.org/2000/svg';
@@ -55,6 +55,31 @@ export function brandMark(cls = 'mark') {
   Object.entries({ cx: 12, cy: 11, r: 2, class: 'm-k' }).forEach(([k, v]) => key.setAttribute(k, v));
   svg.append(gate, key);
   return h('span', { class: cls, 'aria-hidden': 'true' }, svg);
+}
+
+// ------------------------------------------------------------------ вид организации
+// ссылки на приложение и вид страниц входа (без входа); загружаются один раз
+export const appInfo = get('/portal/app').catch(() => null);
+// Пока ответа нет, место пустое: обычный знак не мигает перед логотипом организации
+export function brandBox(tag = 'div', sub = null) {
+  const el = h(tag, { class: 'brand' });
+  appInfo.then((d) => {
+    const b = d?.brand || {};
+    const name = b.name || 'MFA Gate';
+    fill(el, b.logo ? h('img', { class: 'brand-logo', src: b.logo, alt: '' }) : brandMark(), sub ? h('span', { class: 'brand-text' }, name, h('span', { class: 'brand-sub', text: sub })) : h('span', { text: name }));
+  });
+  return el;
+}
+export function contactBox() {
+  const el = h('div', { class: 'contact', hidden: true });
+  appInfo.then((d) => {
+    const b = d?.brand || {};
+    const ways = [b.phone ? h('a', { href: `tel:${b.phone.split('доб')[0].replace(/[^\d+]/g, '')}`, text: b.phone }) : null, b.email ? h('a', { href: `mailto:${b.email}`, text: b.email }) : null,
+      b.url ? h('a', { href: b.url, target: '_blank', rel: 'noopener noreferrer', text: 'Страница поддержки' }) : null].filter(Boolean);
+    el.hidden = !ways.length && !b.contact;
+    fill(el, h('p', { text: b.contact || 'Не получается войти? Обратитесь за помощью:' }), ways.length ? h('p', { class: 'contact-ways' }, ways) : null);
+  });
+  return el;
 }
 
 // ------------------------------------------------------------------ форматирование
@@ -405,7 +430,7 @@ export function form(fields, values = {}) {
         break;
       }
       case 'tags':
-        control = tagsInput({ id, values: v || [], placeholder: f.placeholder, mono: f.mono, describedBy, validate: f.validate });
+        control = tagsInput({ id, values: v || [], placeholder: f.placeholder, mono: f.mono, describedBy, validate: f.validate, suggest: f.suggest });
         labelEl = h('label', { for: id }, labelText);
         break;
       case 'select': {
@@ -458,7 +483,7 @@ export function form(fields, values = {}) {
       const unknown = [];
       let first = null;
       for (const { field, message } of list) {
-        const name = field.split('.')[0];
+        const name = field.split('.').find((x) => errors[x]);   // sso.gateway.upstream → upstream
         const e = errors[name];
         if (!e || wraps[name].hidden) { unknown.push(message); continue; }
         e.hidden = false;
@@ -475,13 +500,15 @@ export function form(fields, values = {}) {
   return api;
 }
 
-export function tagsInput({ id, values = [], placeholder = 'Введите и нажмите Enter', mono = false, describedBy, validate }) {
+export function tagsInput({ id, values = [], placeholder = 'Введите и нажмите Enter', mono = false, describedBy, validate, suggest }) {
   const list = [...values];
   const input = h('input', { id, type: 'text', placeholder, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': describedBy || null });
   const box = h('div', { class: 'tags' + (mono ? ' mono' : '') });
+  if (suggest) input.setAttribute('list', id + '-s');
+  const hints = suggest ? h('datalist', { id: id + '-s' }, suggest.map((value) => h('option', { value }))) : null;
   const render = () => {
     fill(box, ...list.map((t, i) => h('span', { class: 'tag' }, h('span', { class: 't-text', text: t, title: t }),
-      iconButton('x', `Убрать ${t}`, () => { list.splice(i, 1); render(); input.focus(); }))), input);
+      iconButton('x', `Убрать ${t}`, () => { list.splice(i, 1); render(); input.focus(); }))), input, hints);
   };
   const commit = () => {
     const parts = input.value.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
@@ -561,6 +588,44 @@ export async function changePassword(v) {
   }
 }
 
+// ------------------------------------------------------------------ код по SMS (вход в кабинет и в панель)
+// send() → {request_id}, check(id, код) завершает вход; onError(err) → true, если ошибку уже показали иначе
+export function smsCode({ send, check, onError, alt }) {
+  let id = '', timer = 0;
+  const errBox = h('div', { 'aria-live': 'polite' });
+  const code = h('input', { class: 'input otp-input', id: 'sms-code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '000000', 'aria-describedby': 'sms-code-h' });
+  const submit = button('Войти', { kind: 'primary', type: 'submit' });
+  const again = button('Отправить ещё раз', { kind: 'ghost', iconName: 'refresh-cw', onClick: () => start() });
+  const left = h('p', { class: 'hint' });
+  const fail = (err) => { if (!onError(err)) fill(errBox, notice('error', err.message)); };
+  const wait = (s) => {
+    clearInterval(timer);
+    const show = () => { again.disabled = s > 0; left.textContent = s > 0 ? `Отправить ещё раз можно через ${s} с` : ''; if (s-- <= 0) clearInterval(timer); };
+    show();
+    timer = setInterval(show, 1000);
+  };
+  async function start() {
+    clear(errBox);
+    again.disabled = true;
+    try { id = (await send()).request_id; wait(60); code.value = ''; code.focus(); } catch (err) { wait(0); fail(err); }
+  }
+  const el = h('form', { class: 'auth-panel', novalidate: true },
+    h('div', { class: 'field' }, h('label', { for: 'sms-code', text: 'Код из SMS' }), code,
+      h('p', { class: 'hint', id: 'sms-code-h', text: 'Шесть цифр. Сообщение приходит на номер, который записан у администратора, обычно в течение минуты. Не пришло — попробуйте другой способ или обратитесь к администратору.' })),
+    errBox, submit, left, h('div', { class: 'auth-alt' }, again, alt));
+  el.addEventListener('submit', (e) => {
+    e.preventDefault();
+    clear(errBox);
+    const value = code.value.replace(/\D/g, '');
+    if (value.length !== 6 || !id) { errBox.append(notice('error', id ? 'Введите шесть цифр из SMS' : 'Сначала запросите код')); code.focus(); return; }
+    busy(submit, async () => {
+      try { await check(id, value); } catch (err) { if (err.code === 'sms_over') { id = ''; wait(0); } fail(err); code.select(); }
+    });
+  });
+  start();
+  return { el, stop: () => clearInterval(timer), input: code };
+}
+
 // ------------------------------------------------------------------ заголовок страницы
 export function pageHead({ title, count, back, desc, actions, meta }) {
   document.title = `${title} — MFA Gate`;
@@ -596,7 +661,7 @@ export function themeSwitch() {
 
 // ------------------------------------------------------------------ ожидание push (вход в панель и в портал)
 // start() открывает запрос, poll(id, signal) ждёт решения; onError(err) возвращает true, если ошибку обработал вызывающий.
-export function pushWait({ start, poll, text, doneText, onApproved, onError, retry, alt }) {
+export function pushWait({ start, poll, text, okTitle = 'Вход подтверждён', doneText, onApproved, onError, retry, alt }) {
   const ac = new AbortController();
   let timer = 0;
   const stop = () => { ac.abort(); clearInterval(timer); };
@@ -615,6 +680,7 @@ export function pushWait({ start, poll, text, doneText, onApproved, onError, ret
   const fail = (t, d) => {
     stop();
     box.classList.add('is-fail');
+    box.querySelector('.pw-number')?.remove();
     title.textContent = t; textEl.textContent = d; time.textContent = '';
     say(`${t}. ${d}`);
     const again = button('Отправить снова', { kind: 'primary', iconName: 'refresh-cw', onClick: retry });
@@ -627,7 +693,11 @@ export function pushWait({ start, poll, text, doneText, onApproved, onError, ret
       const end = new Date(r.expires_at).getTime();
       const total = Math.max(1000, end - Date.now());
       title.textContent = 'Ждём подтверждения';
-      say(`Запрос отправлен. ${text}`);
+      if (r.number != null) {
+        textEl.before(h('p', { class: 'pw-number', text: String(r.number) }));
+        textEl.textContent = 'Введите это число в приложении MFA Gate, когда телефон его спросит, и подтвердите вход. Никому его не называйте.';
+        say(`Запрос отправлен. Число для телефона: ${r.number}`);
+      } else say(`Запрос отправлен. ${text}`);
       const tick = () => {
         const left = Math.max(0, end - Date.now());
         bar.style.setProperty('--p', String(left / total));
@@ -642,15 +712,15 @@ export function pushWait({ start, poll, text, doneText, onApproved, onError, ret
         if (s.status === 'approved') {
           clearInterval(timer);
           box.classList.add('is-ok');
-          title.textContent = 'Вход подтверждён';
-          say('Вход подтверждён');
+          title.textContent = okTitle;
+          say(okTitle);
           textEl.textContent = doneText;
           time.textContent = '';
           setTimeout(() => onApproved(s.me), 600);
           return;
         }
         if (s.status === 'consumed') return fail('Подтверждение уже использовано', 'Этот запрос подтвердили в другой вкладке или сессии. Отправьте новый.');
-        if (s.status === 'denied') return fail('Запрос отклонён', 'Если вход пытались выполнить не вы — смените пароль и сообщите ответственному за безопасность.');
+        if (s.status === 'denied') return fail('Запрос отклонён', 'На телефоне нажали «Отклонить» или трижды ввели не то число. Если вход пытались выполнить не вы — смените пароль и сообщите ответственному за безопасность.');
         if (s.status !== 'pending' || Date.now() > end + 3000) return fail('Время ожидания вышло', 'Ответа не было. Проверьте, что на телефоне есть интернет, и отправьте запрос снова.');
       }
     } catch (err) {

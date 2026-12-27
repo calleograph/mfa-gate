@@ -78,6 +78,7 @@ const ASK = {
   push: ['smartphone', 'Запрос на телефон', 'Одно касание в приложении MFA Gate'],
   telegram: ['send', 'Telegram', 'Кнопка в сообщении бота компании'],
   max: ['message-circle', 'MAX', 'Кнопка в сообщении бота компании'],
+  sms: ['message-circle', 'Код по SMS', 'Придёт на номер, который знает администратор'],
 };
 function challenge() {
   const m = S.status.methods ?? ['totp'];
@@ -92,7 +93,7 @@ function challenge() {
   code.addEventListener('input', () => { code.value = code.value.replace(/\D/g, ''); if (code.value.length === 6) f.requestSubmit(); });
   const f = h('form', { class: 'panel card', on: { submit: (e) => { e.preventDefault(); if (/^\d{6}$/.test(code.value)) vpn.answer(code.value); } } }, field('Код из шести цифр', code), btn('Подтвердить', 'primary'));
   queueMicrotask(() => code.focus());
-  return [state('off', 'key-round', 'Введите код', 'Откройте приложение-аутентификатор на телефоне'), f, asks.length ? btn('Другой способ', 'ghost', () => { codeStep = false; render(); }, 'arrow-left') : btn('Отмена', 'ghost', () => vpn.disconnect())];
+  return [state('off', 'key-round', 'Введите код', m.includes('sms_code') ? S.status.text : 'Откройте приложение-аутентификатор на телефоне'), f, asks.length ? btn('Другой способ', 'ghost', () => { codeStep = false; render(); }, 'arrow-left') : btn('Отмена', 'ghost', () => vpn.disconnect())];
 }
 function connected() {
   const s = S.status;

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -22,8 +23,10 @@ const (
 	uninstKey = `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MFA Gate Login`
 
 	platformUsage = `
-  --console skip|mfa              вход с консоли, не по RDP: обычный (по умолчанию) или тоже со вторым фактором`
-	done = `
+  --console skip|mfa              вход с консоли, не по RDP: обычный (по умолчанию) или тоже со вторым фактором
+  --allow-smartcard=true|false    оставить на экране вход по смарт-карте; он идёт без второго фактора MFA Gate (по умолчанию скрыт)
+  --uac skip|mfa                  запрос пароля администратора (UAC): обычный (по умолчанию) или тоже со вторым фактором`
+	doneText = `
 Готово: вход по удалённому рабочему столу требует второй фактор.
 НЕ ЗАКРЫВАЙТЕ этот сеанс. Подключитесь ещё раз с другого компьютера и убедитесь, что вас пускает.
 Не пускает — выполните здесь (PowerShell): & "$env:ProgramFiles\MFA Gate\mfa-gate-login.exe" remove`
@@ -33,6 +36,34 @@ var keys = []string{auth + `Credential Provider Filters\` + clsid, auth + `Crede
 
 func platformFlags(fs *flag.FlagSet, cfg *Config) {
 	fs.StringVar(&cfg.Console, "console", cfg.Console, "")
+	fs.StringVar(&cfg.UAC, "uac", cfg.UAC, "")
+	fs.BoolFunc("allow-smartcard", "", func(s string) error {
+		allow, err := strconv.ParseBool(s)
+		cfg.Smartcard = map[bool]string{true: "allow", false: "deny"}[allow]
+		return err
+	})
+}
+
+func done(cfg *Config) string {
+	if cfg.UAC == "mfa" {
+		return doneText + "\nЗапрос пароля администратора (UAC) тоже требует второй фактор. Не закрывайте это окно PowerShell, пока не проверите запуск программы от имени администратора: без него remove не выполнить."
+	}
+	return doneText
+}
+
+func verify(*Config) error {
+	if run("reg", "query", keys[0]) != nil {
+		return errors.New("второй фактор не включён — выполните mfa-gate-login setup")
+	}
+	fmt.Println("Второй фактор включён")
+	return nil
+}
+
+func flag01(on bool) string {
+	if on {
+		return "1"
+	}
+	return "0"
 }
 
 func programDir() string { return filepath.Join(os.Getenv("ProgramFiles"), "MFA Gate") }
@@ -75,6 +106,9 @@ func install(cfg *Config) error {
 	if cfg.Console != "skip" && cfg.Console != "mfa" {
 		return errors.New("--console: skip или mfa")
 	}
+	if cfg.UAC != "skip" && cfg.UAC != "mfa" {
+		return errors.New("--uac: skip или mfa")
+	}
 	dir := programDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -96,14 +130,11 @@ func install(cfg *Config) error {
 	if err := put(dll, provider); err != nil {
 		return err
 	}
-	console := "0"
-	if cfg.Console == "mfa" {
-		console = "1"
-	}
 	// фильтр прячет обычный вход, поэтому включается последним, когда поставщик уже на месте
 	for _, v := range [][]string{
 		{classKey, "/ve", "REG_SZ", "MFA Gate"}, {classKey + `\InprocServer32`, "/ve", "REG_SZ", dll}, {classKey + `\InprocServer32`, "ThreadingModel", "REG_SZ", "Apartment"},
-		{loginKey, "Console", "REG_DWORD", console},
+		{loginKey, "Console", "REG_DWORD", flag01(cfg.Console == "mfa")}, {loginKey, "Smartcard", "REG_DWORD", flag01(cfg.Smartcard == "allow")},
+		{loginKey, "UAC", "REG_DWORD", flag01(cfg.UAC == "mfa")},
 		{uninstKey, "DisplayName", "REG_SZ", "MFA Gate — вход в Windows"}, {uninstKey, "DisplayVersion", "REG_SZ", version}, {uninstKey, "Publisher", "REG_SZ", "MFA Gate"},
 		{uninstKey, "UninstallString", "REG_SZ", `"` + exe + `" remove`}, {uninstKey, "NoModify", "REG_DWORD", "1"},
 		{keys[1], "/ve", "REG_SZ", "MFA Gate"}, {keys[0], "/ve", "REG_SZ", "MFA Gate"},

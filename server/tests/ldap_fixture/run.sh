@@ -2,6 +2,7 @@
 # Поднимает изолированный OpenLDAP в Docker (порты только на 127.0.0.1), засевает тестовый каталог,
 # прогоняет `pytest -m ldap` и удаляет контейнер и временные файлы при любом исходе.
 # Использование: tests/ldap_fixture/run.sh [аргументы pytest]
+# MFA_GATE_LDAP_KEEP=<файл> — не запускать тесты, оставить контейнер и записать переменные в файл; MFA_GATE_LDAP_BIND — адрес портов (для стенда).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,10 +11,12 @@ IMAGE="${MFA_GATE_LDAP_IMAGE:-osixia/openldap:1.5.0}"
 PYTHON="${PYTHON:-$SERVER/.venv/bin/python}"
 NAME="mfa-gate-test-ldap-$(openssl rand -hex 4)"
 WORK="$(mktemp -d)"
+BIND="${MFA_GATE_LDAP_BIND:-127.0.0.1}"
+KEEP="${MFA_GATE_LDAP_KEEP:-}"
 BASE_DN="dc=example,dc=org"
 
 cleanup() {
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  [[ -n "$KEEP" && -s "$KEEP" ]] || docker rm -f "$NAME" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM
@@ -30,7 +33,7 @@ chmod 755 "$WORK" "$WORK/certs" && chmod 644 "$WORK"/certs/*   # однораз�
 
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull "$IMAGE" >/dev/null
 docker run -d --name "$NAME" \
-  -p 127.0.0.1::389 -p 127.0.0.1::636 \
+  -p "$BIND::389" -p "$BIND::636" \
   -e LDAP_ORGANISATION="Example" -e LDAP_DOMAIN="example.org" \
   -e LDAP_ADMIN_PASSWORD="$ADMIN_PW" -e LDAP_CONFIG_PASSWORD="$ADMIN_PW" \
   -e LDAP_READONLY_USER=true -e LDAP_READONLY_USER_USERNAME=readonly -e LDAP_READONLY_USER_PASSWORD="$RO_PW" \
@@ -56,12 +59,19 @@ docker exec "$NAME" ldapmodify -Y EXTERNAL -H ldapi:/// -Q -f /tmp/acl.ldif >/de
 PORT="$(docker port "$NAME" 389/tcp | head -1 | sed 's/.*://')"
 TLS_PORT="$(docker port "$NAME" 636/tcp | head -1 | sed 's/.*://')"
 
+if [[ -n "$KEEP" ]]; then
+  printf '%s\n' "MFA_GATE_TEST_OPENLDAP=$BIND:$TLS_PORT" "MFA_GATE_TEST_OPENLDAP_BIND_PASSWORD=$RO_PW" "MFA_GATE_TEST_OPENLDAP_USER_PASSWORD=$USER_PW" \
+    "MFA_GATE_TEST_OPENLDAP_CONTAINER=$NAME" > "$KEEP"
+  exit 0
+fi
+
 export MFA_GATE_TEST_LDAP_URL="ldap://127.0.0.1:$PORT"
 export MFA_GATE_TEST_LDAPS_PORT="$TLS_PORT"
 export MFA_GATE_TEST_LDAP_BASE_DN="$BASE_DN"
 export MFA_GATE_TEST_LDAP_BIND_DN="cn=readonly,$BASE_DN"
 export MFA_GATE_TEST_LDAP_BIND_PASSWORD="$RO_PW"
 export MFA_GATE_TEST_LDAP_USER_PASSWORD="$USER_PW"
+export MFA_GATE_TEST_LDAP_ADMIN_PASSWORD="$ADMIN_PW"
 export MFA_GATE_TEST_LDAP_CA="$WORK/certs/ca.crt"
 export MFA_GATE_TEST_LDAP_WRONG_CA="$WORK/certs/other-ca.crt"
 

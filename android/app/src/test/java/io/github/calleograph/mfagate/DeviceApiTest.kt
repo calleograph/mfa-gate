@@ -103,10 +103,26 @@ class DeviceApiTest {
         val req = web.takeRequest()
         assertEquals("/base/api/device/v1/requests/r%201/decision", req.path)
         assertEquals("""{"decision":"approve","signature":"c2ln"}""", req.body.readUtf8())
+        assertEquals("1", req.getHeader("X-MFA-Gate-Number"))
 
         web.enqueue(json("""{"items":[]}"""))
         assertEquals(0, api.history(auth).size)
         assertEquals("/base/api/device/v1/requests?limit=50", web.takeRequest().path)
+    }
+
+    @Test fun `сверка числа`() = runTest {
+        web.enqueue(json("""{"id":"r1","login":"ivanov","challenge":"Y2g","status":"pending","number_required":true}"""))
+        assertTrue(api.request(auth, "r1").numberRequired)
+        web.takeRequest()
+
+        web.enqueue(json("""{"code":"wrong_number","message":"Число не совпало. Осталось попыток: 2"}""", 422))
+        val wrong = assertFailsWith<ApiException> { api.decide(auth, "r1", DecisionBody("approve", "c2ln", 47)) }
+        assertEquals("""{"decision":"approve","signature":"c2ln","number":47}""", web.takeRequest().body.readUtf8())
+        assertEquals("Число не совпало. Осталось попыток: 2", wrong.userMessage)
+        assertTrue(!wrong.requestClosed)   // можно ввести ещё раз
+
+        web.enqueue(json("""{"code":"number_closed","message":"Запрос закрыт"}""", 422))
+        assertTrue(assertFailsWith<ApiException> { api.decide(auth, "r1", DecisionBody("approve", "c2ln", 48)) }.requestClosed)
     }
 
     @Test fun `ошибки протокола с понятными текстами`() = runTest {

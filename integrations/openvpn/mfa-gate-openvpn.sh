@@ -19,6 +19,14 @@
 # пароль — в теле запроса через stdin. Любая ошибка (сеть, ответ сервера, таймаут) — отказ во входе.
 set -euo pipefail
 
+# При смене ключей клиент присылает вместо пароля токен auth-gen-token; проверил его уже сам OpenVPN.
+# Authenticated — вход с MFA уже был; любое другое состояние, кроме первого входа, — отказ (клиент спросит пароль заново).
+case "${session_state:-Initial}" in
+  Authenticated) exit 0 ;;
+  Initial) ;;
+  *) exit 1 ;;
+esac
+
 CONF="${MFA_GATE_OPENVPN_CONF:-/etc/openvpn/mfa-gate.conf}"
 # shellcheck disable=SC1090
 . "$CONF"

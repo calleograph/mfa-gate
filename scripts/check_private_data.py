@@ -56,7 +56,7 @@ _REF_FILE = HERE / "reference-products-local.txt"
 _REF = [ln.strip() for ln in _REF_FILE.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.startswith("#")] \
     if _REF_FILE.exists() else []
 REFERENCE_PRODUCTS = re.compile("|".join(_REF), re.IGNORECASE) if _REF else None
-HOME_PATH = re.compile(r"/home/(?!<)[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+/|/srv/projects\b|[A-Z]:\\Users\\[A-Za-z0-9._-]+",
+HOME_PATH = re.compile(r"/home/(?!<)[A-Za-z0-9._-]+|(?-i:/Users/)[A-Za-z0-9._-]+/|/srv/projects\b|[A-Z]:\\Users\\[A-Za-z0-9._-]+",
                        re.IGNORECASE)
 
 

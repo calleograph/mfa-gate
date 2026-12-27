@@ -14,7 +14,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 
-from .config import INTERNAL_PORT, settings
+from .config import DESK_PORT, INTERNAL_PORT, METRICS_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
 
 
 def _logging() -> None:
@@ -42,18 +42,63 @@ def cmd_migrate(_args) -> None:
 
     from alembic import command   # noqa: PLC0415
     from alembic.config import Config   # noqa: PLC0415
+
+    from .db import engine, sessionmaker   # noqa: PLC0415
+    from .services import cluster   # noqa: PLC0415
+    if settings().node:
+        return _check_node()
+
+    async def stamp() -> bool:
+        async with sessionmaker()() as session:
+            ok = await cluster.stamp(session)
+            await session.commit()
+            return ok
     asyncio.run(_wait_db())
     cfg = Config(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
     command.upgrade(cfg, "head")
     print("миграции применены")
+    engine.cache_clear()   # пул соединений привязан к циклу событий, а каждый asyncio.run создаёт новый
+    sessionmaker.cache_clear()
+    if not asyncio.run(stamp()):
+        print("ВНИМАНИЕ: мастер-ключ не тот, которым зашифрованы данные в базе. Верните прежний data/secrets/master.key")
+
+
+def _check_node() -> None:
+    """Второй узел базу не меняет: только проверяет, что ему можно с ней работать."""
+    from .db import sessionmaker   # noqa: PLC0415
+    from .services import cluster   # noqa: PLC0415
+    from .services.health import migration_head   # noqa: PLC0415
+
+    async def run() -> list[str]:
+        await _wait_db()
+        async with sessionmaker()() as session:
+            return await cluster.problems(session, migration_head())
+    if found := asyncio.run(run()):
+        raise SystemExit("\n".join(f"узел «{settings().node}» не запущен: {p}" for p in found))
+    print(f"узел «{settings().node}»: база, версия, мастер-ключ и часы проверены")
+
+
+def cmd_forget_node(args) -> None:
+    from .db import sessionmaker   # noqa: PLC0415
+    from .services import cluster   # noqa: PLC0415
+
+    async def run() -> None:
+        async with sessionmaker()() as session:
+            await cluster.forget(session, args.name)
+            await session.commit()
+    asyncio.run(run())
 
 
 def cmd_api(_args) -> None:
     import uvicorn   # noqa: PLC0415
     host, ports = os.environ.get("MFA_GATE_HTTP_HOST", "0.0.0.0"), [int(os.environ.get("MFA_GATE_HTTP_PORT", "8080"))]   # noqa: S104 — в контейнере, наружу публикует compose
+    if settings().published_metrics:
+        ports.append(METRICS_PORT)
     if settings().published_internal:
         ports.append(INTERNAL_PORT)
-    server = uvicorn.Server(uvicorn.Config("mfa_gate.api.app:app", proxy_headers=False, log_level=settings().log_level.lower(), access_log=False))
+    if settings().web_url:
+        ports += [WEB_PORT, WEB_CONTROL_PORT]
+    server = uvicorn.Server(uvicorn.Config("mfa_gate.api.app:app", proxy_headers=False, ws="none", log_level=settings().log_level.lower(), access_log=False))
     server.run(sockets=[socket.create_server((host, p)) for p in ports])
     if not server.started:
         sys.exit(3)   # как uvicorn.run: сбой запуска — ненулевой код
@@ -71,6 +116,19 @@ def cmd_vpn(_args) -> None:
     asyncio.run(serve())
 
 
+def cmd_desk(_args) -> None:
+    import uvicorn   # noqa: PLC0415
+    _logging()
+    uvicorn.run("mfa_gate.desk.server:app", host="0.0.0.0", port=DESK_PORT, proxy_headers=False, log_level="warning", access_log=False,   # noqa: S104
+                ws_max_size=1 << 20)
+
+
+def cmd_ldap_proxy(_args) -> None:
+    from .ldap_proxy.server import serve   # noqa: PLC0415
+    _logging()
+    asyncio.run(serve())
+
+
 def cmd_worker(_args) -> None:
     from .worker import run   # noqa: PLC0415
     _logging()
@@ -84,6 +142,7 @@ async def _create_admin(login: str, password: str, display_name: str, temporary:
     from .db import sessionmaker   # noqa: PLC0415
     from .models import AdminSession, User   # noqa: PLC0415
     from .security.crypto import hash_password   # noqa: PLC0415
+    from .services import authflow   # noqa: PLC0415
     from .services.audit import audit   # noqa: PLC0415
     async with sessionmaker()() as session:
         user = await session.scalar(select(User).where(User.login == login))
@@ -95,6 +154,7 @@ async def _create_admin(login: str, password: str, display_name: str, temporary:
             raise SystemExit("пользователь из каталога: назначьте роль в панели, пароль меняется в каталоге")
         user.password_hash, user.admin_role, user.status = hash_password(password), "superadmin", "active"
         user.must_change_password, user.failed_attempts, user.locked_until = temporary, 0, None
+        authflow.forget(user)
         if user.id:   # восстановление доступа: сеансы, открытые со старым паролем, закрываются
             await session.execute(delete(AdminSession).where(AdminSession.user_id == user.id))
         audit(session, "admin.created_cli", target=login, severity="warning", kind=kind)
@@ -228,9 +288,12 @@ def cmd_gen_key(_args) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mfa_gate")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("api", cmd_api), ("radius", cmd_radius), ("worker", cmd_worker), ("vpn", cmd_vpn), ("migrate", cmd_migrate),
-                     ("diagnose", cmd_diagnose), ("gen-master-key", cmd_gen_key)):
+    for name, fn in (("api", cmd_api), ("radius", cmd_radius), ("worker", cmd_worker), ("vpn", cmd_vpn), ("desk", cmd_desk), ("ldap-proxy", cmd_ldap_proxy),
+                     ("migrate", cmd_migrate), ("diagnose", cmd_diagnose), ("gen-master-key", cmd_gen_key)):
         sub.add_parser(name).set_defaults(fn=fn)
+    p = sub.add_parser("forget-node", help="второй узел выведен из работы: не ждать его сигналов")
+    p.add_argument("name")
+    p.set_defaults(fn=cmd_forget_node)
     p = sub.add_parser("create-admin", help="создать/восстановить главного администратора (локального)")
     p.add_argument("login")
     p.add_argument("--name", default="")

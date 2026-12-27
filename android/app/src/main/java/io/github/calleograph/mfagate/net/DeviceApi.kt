@@ -77,6 +77,7 @@ class HttpDeviceApi(private val userAgent: String, base: OkHttpClient = OkHttpCl
 
     private suspend fun exec(c: OkHttpClient, method: String, url: HttpUrl, auth: DeviceAuth?, body: String? = null): Reply {
         val rb = Request.Builder().url(url).header("User-Agent", userAgent).header("Accept", "application/json")
+            .header("X-MFA-Gate-Number", "1")   // приложение умеет спросить число с экрана входа (§3)
         auth?.let { rb.header("Authorization", "Device ${it.deviceId}:${it.secret}") }
         rb.method(method, body?.toRequestBody(JSON_MT))
         val (resp, text) = try { c.newCall(rb.build()).await() } catch (e: IOException) { throw ApiException(0, e.javaClass.simpleName) }

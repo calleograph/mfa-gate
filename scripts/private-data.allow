@@ -89,3 +89,8 @@ domain apple.com
 
 # Мессенджеры как второй фактор
 domain max.ru
+
+# Публичные почтовые службы и сервисы входа из инструкций
+domain yandex.ru
+domain mail.ru
+domain gmail.com

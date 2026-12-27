@@ -11,15 +11,22 @@ ACCESS_REQUEST, ACCESS_ACCEPT, ACCESS_REJECT, ACCESS_CHALLENGE, STATUS_SERVER = 
 
 USER_NAME, USER_PASSWORD, CHAP_PASSWORD, NAS_IP_ADDRESS = 1, 2, 3, 4
 REPLY_MESSAGE, STATE, CLASS, SESSION_TIMEOUT = 18, 24, 25, 27
-CALLING_STATION_ID, NAS_IDENTIFIER, PROXY_STATE, MESSAGE_AUTHENTICATOR = 31, 32, 33, 80
+CALLING_STATION_ID, NAS_IDENTIFIER, PROXY_STATE, CHAP_CHALLENGE = 31, 32, 33, 60
+TUNNEL_PASSWORD, EAP_MESSAGE, MESSAGE_AUTHENTICATOR = 69, 79, 80
 
 MAX_PACKET = 4096
 
 # атрибуты, которые группа может передать шлюзу: имя → (тип, код производителя, повторяется ли в одном ответе)
+# номера сверены со словарями FreeRADIUS; только строковые атрибуты
 VENDOR_SPECIFIC, MIKROTIK = 26, 14988
+MICROSOFT, MS_CHAP_MPPE_KEYS, MS_MPPE_KEYS = 311, 12, (16, 17)   # RFC 2548: зашифрованы общим секретом
 REPLY_ATTRIBUTES: dict[str, tuple[int, int | None, bool]] = {
     "Filter-Id": (11, None, True), "Class": (CLASS, None, True), "Framed-Pool": (88, None, False),
     "Mikrotik-Group": (3, MIKROTIK, False), "Mikrotik-Address-List": (19, MIKROTIK, True),
+    "Fortinet-Group-Name": (1, 12356, True), "Cisco-AVPair": (1, 9, True), "ASA-Group-Policy": (25, 3076, False),
+    "PaloAlto-User-Group": (5, 25461, True), "PaloAlto-Admin-Role": (1, 25461, False), "SonicWall-User-Group": (3, 8741, True),
+    "CP-Gaia-User-Role": (229, 2620, False), "Juniper-Local-User-Name": (1, 2636, False), "NS-User-Group": (3, 3224, True),
+    "Aruba-User-Role": (1, 14823, False), "Citrix-User-Groups": (16, 66, True),
 }
 
 
@@ -40,6 +47,11 @@ class Packet:
     def text(self, attr: int) -> str | None:
         value = self.get(attr)
         return value.decode("utf-8", "replace").replace("\0", "") if value is not None else None
+
+
+    @property
+    def eap(self) -> bytes:
+        return b"".join(v for t, v in self.attributes if t == EAP_MESSAGE)
 
 
 def decode(data: bytes) -> Packet:
@@ -100,26 +112,69 @@ def _md5(*parts: bytes) -> bytes:
     return hashlib.md5(b"".join(parts), usedforsecurity=False).digest()
 
 
-def decrypt_password(value: bytes, secret: bytes, authenticator: bytes) -> str:
-    if not value or len(value) % 16 or len(value) > 128:
-        raise PacketError("неверная длина User-Password")
-    out, prev = b"", authenticator
+def _chain(value: bytes, secret: bytes, seed: bytes, *, decrypt: bool) -> bytes:
+    """Шифр RADIUS (RFC 2865 §5.2, RFC 2868 §3.5): ключ каждого блока зависит от предыдущего зашифрованного."""
+    if not value or len(value) % 16:
+        raise PacketError("неверная длина зашифрованного значения")
+    out, prev = b"", seed
     for i in range(0, len(value), 16):
-        block = value[i:i + 16]
-        out += bytes(a ^ b for a, b in zip(block, _md5(secret, prev), strict=True))
-        prev = block
-    return out.rstrip(b"\x00").decode("utf-8", "replace")
-
-
-def encrypt_password(password: str, secret: bytes, authenticator: bytes) -> bytes:
-    raw = password.encode()
-    raw += b"\x00" * (-len(raw) % 16 or (16 if not raw else 0))
-    out, prev = b"", authenticator
-    for i in range(0, len(raw), 16):
-        block = bytes(a ^ b for a, b in zip(raw[i:i + 16], _md5(secret, prev), strict=True))
+        block = bytes(a ^ b for a, b in zip(value[i:i + 16], _md5(secret, prev), strict=True))
         out += block
-        prev = block
+        prev = value[i:i + 16] if decrypt else block
     return out
+
+
+def decrypt_password_bytes(value: bytes, secret: bytes, authenticator: bytes) -> bytes:
+    if len(value) > 128:
+        raise PacketError("неверная длина User-Password")
+    return _chain(value, secret, authenticator, decrypt=True).rstrip(b"\x00")
+
+
+def decrypt_password(value: bytes, secret: bytes, authenticator: bytes) -> str:
+    return decrypt_password_bytes(value, secret, authenticator).decode("utf-8", "replace")
+
+
+def encrypt_password(password: str | bytes, secret: bytes, authenticator: bytes) -> bytes:
+    raw = password if isinstance(password, bytes) else password.encode()
+    return _chain(raw + b"\x00" * (-len(raw) % 16 or (16 if not raw else 0)), secret, authenticator, decrypt=False)
+
+
+def recrypt(attributes: list[tuple[int, bytes]], old: tuple[bytes, bytes], new: tuple[bytes, bytes]) -> list[tuple[int, bytes]]:
+    """Атрибуты ответа, зашифрованные общим секретом, — под другой секрет и запрос. old и new: (секрет, Request Authenticator)."""
+    salt = secrets.randbits(15)
+
+    def salted(value: bytes) -> bytes:   # соль + блоки (RFC 2548 §2.4.2, RFC 2868 §3.5); соль в пакете не повторяется, старший бит — всегда 1
+        nonlocal salt
+        plain = _chain(value[2:], old[0], old[1] + value[:2], decrypt=True)
+        salt = (salt + 1) & 0x7FFF
+        fresh = (0x8000 | salt).to_bytes(2)
+        return fresh + _chain(plain, new[0], new[1] + fresh, decrypt=False)
+
+    def microsoft(value: bytes) -> bytes:
+        out, pos = b"", 0
+        while pos < len(value):
+            size = value[pos + 1] if pos + 1 < len(value) else 0
+            if size < 2 or pos + size > len(value):
+                raise PacketError("неверный атрибут производителя")
+            kind, body = value[pos], value[pos + 2:pos + size]
+            if kind in MS_MPPE_KEYS:
+                body = salted(body)
+            elif kind == MS_CHAP_MPPE_KEYS:
+                body = _chain(_chain(body, *old, decrypt=True), *new, decrypt=False)
+            out += bytes((kind, size)) + body
+            pos += size
+        return out
+
+    vendor = struct.pack("!I", MICROSOFT)
+    return [(t, v[:1] + salted(v[1:])) if t == TUNNEL_PASSWORD else (t, vendor + microsoft(v[4:])) if t == VENDOR_SPECIFIC and v[:4] == vendor else (t, v)
+            for t, v in attributes]
+
+
+def eap_mschap_name(eap: bytes) -> str | None:
+    """Имя, для которого посчитан ответ EAP-MSCHAPv2 вне туннеля; None — другое сообщение. Шлюз его не сверяет с User-Name."""
+    if len(eap) < 59 or (eap[0], eap[4], eap[5]) != (2, 26, 2):
+        return None
+    return eap[59:int.from_bytes(eap[2:4])].decode("utf-8", "replace")
 
 
 def _with_zeroed_ma(data: bytes) -> bytes | None:
@@ -162,7 +217,7 @@ def encode_request(identifier: int, secret: bytes, attributes: list[tuple[int, b
                    message_authenticator: bool = True) -> bytes:
     """Access-Request (для тестов, диагностики и CLI-проверки). User-Password передаётся открытым и шифруется здесь."""
     authenticator = authenticator or secrets.token_bytes(16)
-    attrs = [(t, encrypt_password(v.decode(), secret, authenticator) if t == USER_PASSWORD else v) for t, v in attributes]
+    attrs = [(t, encrypt_password(v, secret, authenticator) if t == USER_PASSWORD else v) for t, v in attributes]
     if message_authenticator:
         attrs = [(MESSAGE_AUTHENTICATOR, b"\x00" * 16), *attrs]
     body = _encode_attrs(attrs)
@@ -180,3 +235,15 @@ def decode_ip(value: bytes | None) -> str | None:
 def verify_response(data: bytes, request_authenticator: bytes, secret: bytes) -> bool:
     expected = _md5(data[:4], request_authenticator, data[20:], secret)
     return hmac.compare_digest(expected, data[4:20])
+
+
+def verify_response_ma(data: bytes, packet: Packet, request_authenticator: bytes, secret: bytes) -> bool | None:
+    """Message-Authenticator ответа считается от Request Authenticator запроса (RFC 3579 §3.2)."""
+    return verify_message_authenticator(data[:4] + request_authenticator + data[20:], packet, secret)
+
+
+def readdress(response: bytes, first: Packet, second: Packet, secret: bytes) -> bytes:
+    """Готовый ответ на first — для того же запроса, который шлюз прислал новым пакетом."""
+    done = decode(response)
+    attrs = [(t, v) for t, v in done.attributes if t not in (MESSAGE_AUTHENTICATOR, PROXY_STATE)]
+    return encode_response(done.code, second, secret, recrypt(attrs, (secret, first.authenticator), (secret, second.authenticator)))

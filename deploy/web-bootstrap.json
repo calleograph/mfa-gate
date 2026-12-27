@@ -1,0 +1,5 @@
+{
+  "admin": {"disabled": true, "config": {"persist": false, "load": {"module": "http", "url": "http://api:8083/gate/config"}, "load_delay": "2s"}},
+  "logging": {"logs": {"default": {"level": "WARN"}}},
+  "apps": {"http": {"servers": {"health": {"listen": ["127.0.0.1:2020"], "routes": [{"handle": [{"handler": "static_response", "body": "starting"}]}]}}}}
+}

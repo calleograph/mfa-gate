@@ -55,7 +55,7 @@ async def discovery():
     me = sso.issuer()
     return {
         "issuer": me, "authorization_endpoint": f"{me}/sso/authorize", "token_endpoint": f"{me}/sso/token", "userinfo_endpoint": f"{me}/sso/userinfo",
-        "jwks_uri": f"{me}/sso/jwks.json", "response_types_supported": ["code"], "response_modes_supported": ["query"],
+        "jwks_uri": f"{me}/sso/jwks.json", "end_session_endpoint": f"{me}/sso/logout", "response_types_supported": ["code"], "response_modes_supported": ["query"],
         "grant_types_supported": ["authorization_code"], "subject_types_supported": ["public"], "id_token_signing_alg_values_supported": ["RS256"],
         "scopes_supported": ["openid", "profile", "email", "groups"], "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
@@ -149,6 +149,21 @@ async def token(request: Request, session: AsyncSession = Depends(get_session)):
                         headers={"Cache-Control": "no-store"})
 
 
+@router.get("/sso/logout")
+@router.post("/sso/logout")
+async def end_session(request: Request, session: AsyncSession = Depends(get_session)):
+    """Выход с сайта закрывает и кабинет: OpenID Connect RP-Initiated Logout. Возврат — только на адрес того же сайта, что записан в его настройках."""
+    q = await _form(request) if request.method == "POST" else dict(request.query_params)
+    if q is None:
+        return _to_portal("error:bad_request")
+    client_id = q.get("client_id") or sso.audience(q.get("id_token_hint", ""))
+    app = await _app(session, "oidc", client_id)
+    target = q.get("post_logout_redirect_uri", "")
+    if app is None or (target and (not sso.http_url(target) or not sso.same_site(target, app)) or len(q.get("state", "")) > 4000):
+        return _to_portal("error:unknown_app" if app is None else "error:redirect_uri")
+    return _to_portal("out:" + sso.seal(app, sso.with_query(target, state=q.get("state")) if target else ""))
+
+
 @router.get("/sso/userinfo")
 @router.post("/sso/userinfo")
 async def userinfo(request: Request, session: AsyncSession = Depends(get_session)):
@@ -180,7 +195,7 @@ async def certificate(session: AsyncSession = Depends(get_session)):
 async def saml(request: Request, session: AsyncSession = Depends(get_session)):
     q = await _form(request) if request.method == "POST" else dict(request.query_params)
     try:
-        req = sso.parse_authn_request((q or {}).get("SAMLRequest", ""), deflated=request.method == "GET")
+        req = sso.parse_request((q or {}).get("SAMLRequest", ""), deflated=request.method == "GET")
     except sso.SsoError as exc:
         return _to_portal(f"error:{exc}")
     app = await _app(session, "saml", req["issuer"])
@@ -191,3 +206,18 @@ async def saml(request: Request, session: AsyncSession = Depends(get_session)):
         return _to_portal("error:redirect_uri")
     # shortcut: IsPassive не поддержан — вместо ответа NoPassive сотрудник видит обычный вход; добавить, если встретится такой сайт
     return _to_portal(sso.seal(app, target, state=q.get("RelayState"), request_id=req["id"], max_age=0 if req["force"] else None))
+
+
+@router.get("/sso/saml/logout")
+async def saml_logout(request: Request, session: AsyncSession = Depends(get_session)):
+    """Выход, начатый сайтом. Другие сайты SAML мы не обзваниваем: их сеансы закончатся сами."""
+    try:
+        req = sso.parse_request(request.query_params.get("SAMLRequest", ""), deflated=True, kind="LogoutRequest")
+    except sso.SsoError as exc:
+        return _to_portal(f"error:{exc}")
+    app, state = await _app(session, "saml", req["issuer"]), request.query_params.get("RelayState")
+    if app is None:
+        return _to_portal("error:unknown_app")
+    if len(state or "") > 4000:
+        return _to_portal("error:bad_request")
+    return _to_portal("out:" + sso.seal(app, sso.logout_response(await sso.signer(session), app, req["id"], state) if app.logout_url else ""))

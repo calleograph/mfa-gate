@@ -104,7 +104,7 @@ class VpnClient:
 
 
 @pytest.fixture(scope="module")
-def net(ctx: Ctx):  # noqa: F811
+def net(ctx: Ctx):
     """Настройки шлюза и «сервер компании» за ним."""
     vpn = docker("ps", "-q", "-f", f"label=com.docker.compose.project={PROJECT}", "-f", "label=com.docker.compose.service=vpn")
     image = docker("inspect", "-f", "{{.Config.Image}}", vpn)
@@ -132,7 +132,7 @@ def net(ctx: Ctx):  # noqa: F811
     docker("rm", "-f", target, check=False)
 
 
-def totp_user(ctx: Ctx, name: str) -> tuple[str, bytes]:  # noqa: F811
+def totp_user(ctx: Ctx, name: str) -> tuple[str, bytes]:
     user = ctx.user(name)
     issued = ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp"))
     secret = issued["secret"]
@@ -146,7 +146,7 @@ def answer(client: VpnClient, login: str, challenge: str, code: str) -> None:
     client.credentials(login, f"CRV1::{state}::{code}")
 
 
-def test_password_then_code_in_separate_step(ctx, net):  # noqa: F811
+def test_password_then_code_in_separate_step(ctx, net):
     login, secret = totp_user(ctx, "vpn-totp")
     client = net()
     client.credentials(login, "wrong-password")
@@ -183,7 +183,7 @@ def test_password_then_code_in_separate_step(ctx, net):  # noqa: F811
     assert {r["channel"] for r in history} == {"vpn"} and "approved" in {r["status"] for r in history}
 
 
-def test_push(ctx, net):  # noqa: F811
+def test_push(ctx, net):
     login = ctx.user("vpn-push")["login"]
     phone = ctx.enroll("vpn-push")
     client = net()
@@ -200,7 +200,7 @@ def test_push(ctx, net):  # noqa: F811
     assert client.reaches(TARGET)
 
 
-def test_choice_between_phone_and_code(ctx, net):  # noqa: F811
+def test_choice_between_phone_and_code(ctx, net):
     login, secret = totp_user(ctx, "vpn-both")
     phone = ctx.enroll("vpn-both")
     client = net()
@@ -216,7 +216,7 @@ def test_choice_between_phone_and_code(ctx, net):  # noqa: F811
     other.connected()
 
 
-def test_policy_and_settings_validation(ctx, net):  # noqa: F811
+def test_policy_and_settings_validation(ctx, net):
     login, _ = totp_user(ctx, "vpn-denied")
     resource = next(r for r in ctx.ok(ctx.api.get("/api/v1/resources"))["items"] if r["name"] == "VPN MFA Gate")
     group = ctx.ok(ctx.api.post("/api/v1/groups", json={"name": f"vpn-denied-{secrets.token_hex(3)}"}), 201)

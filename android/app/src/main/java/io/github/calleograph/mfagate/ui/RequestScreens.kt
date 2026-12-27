@@ -12,16 +12,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -135,9 +141,9 @@ fun RequestScreen(vm: RequestViewModel, onBack: () -> Unit) {
                 if (s.decision == Decision.APPROVE) "Можно вернуться к устройству, на котором вы входите." else "Попытка входа заблокирована. Если это были не вы, смените пароль и сообщите администратору.",
                 Modifier.padding(pad), "Готово", onBack,
             )
-            is RequestViewModel.State.Ready -> RequestDetails(s.account, s.request, now, busy, message, Modifier.padding(pad)) { d ->
+            is RequestViewModel.State.Ready -> RequestDetails(s.account, s.request, now, busy, message, Modifier.padding(pad)) { d, number ->
                 val subtitle = "${s.request.login} → ${s.request.resource ?: s.account.host}"
-                vm.decide(d) { sig ->
+                vm.decide(d, number) { sig ->
                     Biometrics.unlockSignature(activity, if (d == Decision.APPROVE) "Подтвердить вход" else "Отклонить вход", subtitle, sig)
                 }
             }
@@ -146,7 +152,8 @@ fun RequestScreen(vm: RequestViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun RequestDetails(a: Account, r: AuthRequest, now: Long, busy: Boolean, message: String?, modifier: Modifier, onDecide: (Decision) -> Unit) {
+private fun RequestDetails(a: Account, r: AuthRequest, now: Long, busy: Boolean, message: String?, modifier: Modifier, onDecide: (Decision, Int?) -> Unit) {
+    var typed by rememberSaveable(r.id) { mutableStateOf("") }
     // таймер по времени сервера (server_time / Date): сбитые часы телефона не прячут и не продлевают запрос
     val expired = r.expiresAtMillis?.let { it <= now + r.clockOffset } == true
     val pending = r.status == "pending" && !expired
@@ -180,6 +187,15 @@ private fun RequestDetails(a: Account, r: AuthRequest, now: Long, busy: Boolean,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (pending && r.numberRequired) {
+                OutlinedTextField(
+                    typed, { v -> typed = v.filter { it in '0'..'9' }.take(2) }, Modifier.fillMaxWidth(),
+                    label = { Text("Число с экрана входа") },
+                    supportingText = { Text("Две цифры там, где вы входите. Числа нет — это не ваш вход: нажмите «Отклонить».") },
+                    singleLine = true, enabled = !busy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
             message?.let { ErrorText(it) }
         }
         if (pending) {
@@ -189,8 +205,8 @@ private fun RequestDetails(a: Account, r: AuthRequest, now: Long, busy: Boolean,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // после нажатия обе кнопки заблокированы до ответа сервера: второе решение по тому же запросу не уйдёт
-                SecondaryButton(if (busy) "Отправка…" else "Отклонить", { onDecide(Decision.DENY) }, Modifier.weight(1f), enabled = !busy)
-                PrimaryButton(if (busy) "Отправка…" else "Подтвердить", { onDecide(Decision.APPROVE) }, Modifier.weight(1f), enabled = !busy)
+                SecondaryButton(if (busy) "Отправка…" else "Отклонить", { onDecide(Decision.DENY, null) }, Modifier.weight(1f), enabled = !busy)
+                PrimaryButton(if (busy) "Отправка…" else "Подтвердить", { onDecide(Decision.APPROVE, if (r.numberRequired) typed.toIntOrNull() else null) }, Modifier.weight(1f), enabled = !busy && (!r.numberRequired || typed.length == 2))
             }
         }
     }

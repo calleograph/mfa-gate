@@ -2,14 +2,16 @@
 import asyncio
 import base64
 import os
+import subprocess
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-from mfa_gate.models import Group, Policy
+from mfa_gate.models import Group, Policy, User
 from mfa_gate.security import crypto, totp
 from mfa_gate.security.secretbox import SecretBox, SecretBoxError
 from mfa_gate.services.audit import scrub
@@ -24,9 +26,16 @@ def policy(**kw) -> Policy:
     return Policy(**{**base, **kw})
 
 
+MONDAY = datetime(2026, 12, 28, 12, 0)
+
+
+def verdict(rules, resource_id, groups, ip=None, at=MONDAY):
+    return evaluate(rules, resource_id, groups, ip, at)
+
+
 def test_no_policy_means_mfa_required():
-    d = evaluate([], R1, {"staff"})
-    assert d.action == "mfa" and d.methods == ["push", "telegram", "max", "totp"] and d.on_unavailable == "deny"
+    d = verdict([], R1, {"staff"})
+    assert d.action == "mfa" and d.methods == ["push", "telegram", "max", "totp", "webauthn"] and d.on_unavailable == "deny"
 
 
 def test_first_match_by_priority_and_scope():
@@ -34,17 +43,109 @@ def test_first_match_by_priority_and_scope():
     allow_admins = policy(priority=5, groups=["Admins"], action="allow")
     totp_all = policy(priority=10, methods=["totp"])
     rules = [totp_all, allow_admins, deny_r2]
-    assert evaluate(rules, R2, set()).action == "deny"
-    assert evaluate(rules, R1, {"admins"}).action == "allow"          # группы без учёта регистра
-    assert evaluate(rules, R1, {"staff"}).methods == ["totp"]
-    assert evaluate([policy(enabled=False, action="deny")], R1, set()).action == "mfa"
+    assert verdict(rules, R2, set()).action == "deny"
+    assert verdict(rules, R1, {"admins"}).action == "allow"          # группы без учёта регистра
+    assert verdict(rules, R1, {"staff"}).methods == ["totp"]
+    assert verdict([policy(enabled=False, action="deny")], R1, set()).action == "mfa"
 
 
 def test_exclude_groups_and_unknown_methods():
     rule = policy(groups=["vpn"], exclude_groups=["contractors"], action="allow")
-    assert evaluate([rule], R1, {"vpn"}).action == "allow"
-    assert evaluate([rule], R1, {"vpn", "contractors"}).action == "mfa"
-    assert evaluate([policy(methods=["sms"])], R1, set()).methods == ["push", "telegram", "max", "totp"]
+    assert verdict([rule], R1, {"vpn"}).action == "allow"
+    assert verdict([rule], R1, {"vpn", "contractors"}).action == "mfa"
+    assert verdict([policy(methods=["fax"])], R1, set()).methods == ["push", "telegram", "max", "totp", "webauthn"], "SMS сама не появляется"
+    assert verdict([policy(methods=["sms"])], R1, set()).methods == ["sms"]
+
+
+OFFICE, HOME = "192.0.2.10", "198.51.100.7"
+
+
+def test_networks_known_address():
+    office = policy(priority=1, networks=["192.0.2.0/24", "2001:db8::/32"], action="allow")
+    for ip, action in ((OFFICE, "allow"), ("::ffff:192.0.2.10", "allow"), ("2001:db8::5", "allow"), (HOME, "mfa"), ("203.0.113.1", "mfa")):
+        assert verdict([office], R1, set(), ip).action == action, ip
+
+
+@pytest.mark.parametrize("unknown", [None, "", "aa-bb-cc-dd-ee-ff", "79990000000", "198.51.100.7:500"])
+def test_networks_unknown_address_takes_the_stricter_decision(unknown):
+    net = {"priority": 1, "networks": ["192.0.2.0/24"]}
+    allow_all, deny_all = policy(priority=9, action="allow"), policy(priority=9, action="deny")
+    for rules, action in (([policy(**net, action="allow")], "mfa"), ([policy(**net, action="deny")], "deny"), ([policy(**net, action="deny"), allow_all], "deny"),
+                          ([policy(**net), allow_all], "mfa"), ([policy(**net), deny_all], "deny"), ([policy(**net, action="allow"), deny_all], "deny"), ([allow_all], "allow")):
+        assert verdict(rules, R1, set(), unknown).action == action, [(r.action, r.networks) for r in rules]
+    # из двух правил со вторым фактором — то, где способов меньше и нет входа по одному паролю
+    only_code = policy(**net, methods=["totp"])
+    assert verdict([only_code, policy(priority=9)], R1, set(), unknown).methods == ["totp"]
+    assert verdict([policy(**net), policy(priority=9, on_unavailable="allow")], R1, set(), unknown).on_unavailable == "deny"
+    # правило, которое не подошло и без адреса, ничего не меняет
+    assert verdict([policy(**net, action="deny", groups=["other"]), allow_all], R1, set(), unknown).action == "allow"
+
+
+def test_days_and_hours():
+    at = lambda day, clock: datetime.fromisoformat(f"2026-12-{day}T{clock}")   # noqa: E731 — 28 декабря 2026 года — понедельник
+    work = policy(action="allow", weekdays=[1, 2, 3, 4, 5], time_from="09:00", time_to="18:00")
+    for day, clock, ok in ((28, "08:59:59", False), (28, "09:00", True), (28, "17:59:59", True), (28, "18:00", False), (27, "12:00", False)):
+        assert (verdict([work], R1, set(), at=at(day, clock)).action == "allow") is ok, (day, clock)
+    night = policy(action="allow", weekdays=[1], time_from="22:00", time_to="06:00")   # ночь с понедельника на вторник
+    for day, clock, ok in ((28, "05:59", False), (28, "21:59", False), (28, "22:00", True), (29, "00:00", True), (29, "05:59", True), (29, "06:00", False), (29, "22:00", False)):
+        assert (verdict([night], R1, set(), at=at(day, clock)).action == "allow") is ok, (day, clock)
+    evening = policy(action="allow", time_from="18:00", time_to="00:00")
+    assert verdict([evening], R1, set(), at=at(28, "23:59")).action == "allow" and verdict([evening], R1, set(), at=at(29, "00:00")).action == "mfa"
+    weekend = policy(action="deny", weekdays=[6, 7])
+    assert verdict([weekend], R1, set(), at=at(27, "00:00")).action == "deny" and verdict([weekend], R1, set(), at=at(28, "00:00")).action == "mfa"
+
+
+def test_policy_form_checks_conditions():
+    from pydantic import ValidationError
+
+    from mfa_gate.api.manage import PolicyIn
+    ok = PolicyIn(name="n", networks=["192.0.2.7/24", "192.0.2.0/24", " "], weekdays=[5, 1, 5], time_from="22:00", time_to="06:00", remember_hours=8)
+    assert ok.networks == ["192.0.2.0/24"] and ok.weekdays == [1, 5]
+    assert PolicyIn(name="n", time_from="", time_to="").time_from is None
+    for bad in ({"networks": ["office"]}, {"weekdays": [0]}, {"time_from": "9:00", "time_to": "18:00"}, {"time_from": "09:00"}, {"time_to": "09:00"},
+                {"time_from": "09:00", "time_to": "09:00"}, {"time_from": "24:00", "time_to": "09:00"}, {"remember_hours": -1}, {"remember_hours": 721}):
+        with pytest.raises(ValidationError):
+            PolicyIn(name="n", **bad)
+
+
+def test_directory_password_change_time():
+    from types import SimpleNamespace
+
+    from mfa_gate.services.ldap import password_changed_at
+    ad, openldap = SimpleNamespace(kind="ad"), SimpleNamespace(kind="openldap")
+    entry = lambda name, value: {"raw_attributes": {name: [value]}}   # noqa: E731
+    assert password_changed_at(ad, entry("pwdLastSet", b"133485408000000000")) == datetime(2024, 1, 1, tzinfo=UTC)
+    assert password_changed_at(openldap, entry("pwdChangedTime", b"20261227120000Z")) == datetime(2026, 12, 27, 12, tzinfo=UTC)
+    for cfg, e in ((ad, {}), (ad, entry("pwdLastSet", b"0")), (ad, entry("pwdLastSet", b"x")), (ad, entry("pwdLastSet", b"9" * 30)), (openldap, entry("pwdChangedTime", b"?"))):
+        assert password_changed_at(cfg, e) is None
+
+
+def test_user_csv_plan():
+    from mfa_gate.api import user_csv
+    from mfa_gate.api.manage import csv_cell
+    groups = [Group(name="Бухгалтерия"), Group(name="VPN", directory_group="CN=VPN,DC=example,DC=org")]
+    users = {u.login: u for u in (User(login="anna", source="local", status="active", display_name="Анна", email=None, phone=None, groups=[groups[0]]),
+                                  User(login="boris", source="ldap", status="active", display_name="Борис", groups=[]),
+                                  User(login="root", source="local", status="active", display_name="", admin_role="superadmin", groups=[]))}
+
+    def plan(text, admins=False):
+        return user_csv.plan(user_csv.parse(text)[0], users, groups, admins)
+    good = plan("\ufefflogin;display_name;phone;groups;password\nNew;Новый;'+7 900;бухгалтерия|cn=vpn, dc=example,dc=org;Correct-Horse-1\nanna;;;VPN;\nboris;;;VPN;\nroot;;;;\n")
+    assert [(r.line, r.login, r.action) for r in good] == [(2, "new", "create"), (3, "anna", "update"), (4, "boris", "update"), (5, "root", "same")]
+    assert good[0].changes == {"display_name": [None, "Новый"], "phone": [None, "+7 900"], "groups": [None, ["VPN", "Бухгалтерия"]]}
+    assert good[1].changes == {"groups": [["Бухгалтерия"], ["VPN"]]}, "пустая ячейка ничего не меняет"
+    assert "Correct-Horse-1" not in repr(good[0])
+    for line, part in (("new,,,", "пароль"), ("new,,,short", "12 символов"), ("a b,,,Correct-Horse-1", "логин"), (",x,,", "Нет логина"), ("anna,,Нет такой,", "Нет такой"),
+                       ("boris,Другое имя,,", "каталога"), ("root,Имя,,", "главный администратор")):
+        row = plan("login,display_name,groups,password\n" + line + "\n")[0]
+        assert row.action == "error" and any(part in e for e in row.errors), (line, row.errors)
+    assert plan("login,status\nroot,disabled\n", admins=True)[0].action == "error" and plan("login,status\nanna,off\n")[0].action == "error"
+    assert plan("login,source,password\nnew,ldap,\n")[0].action == "error"
+    assert [r.action for r in plan("login\tdisplay_name\nanna\tА\nANNA\tБ\n")] == ["update", "error"], "повтор логина"
+    for bad in ("", "anna;Анна\n", "login;login\na;b\n", "login\na;b\n", 'login\n"a\n', "login\n" + "\n".join(f"u{i}" for i in range(501))):
+        with pytest.raises(ValueError):
+            user_csv.parse(bad)
+    assert [csv_cell(v) for v in ("=1+1", "+7", "-1", "@x", "\t=1", "a=1", "", None, 5)] == ["'=1+1", "'+7", "'-1", "'@x", "'\t=1", "a=1", "", None, 5]
 
 
 def test_effective_groups_maps_directory_groups():
@@ -118,7 +219,6 @@ async def test_unifiedpush_rejects_bad_and_foreign_urls():
 
 def test_env_example_is_valid_shell():
     """deploy/.env.example читают и docker compose, и bash (install.sh, mfagatectl): значения с пробелами — только в кавычках."""
-    import subprocess
     from pathlib import Path
     env = Path(__file__).resolve().parents[2] / "deploy" / ".env.example"
     res = subprocess.run(["bash", "-c", f'set -euo pipefail; set -a; . "{env}"; echo "$MFA_GATE_SERVER_NAME"'], capture_output=True, text=True)
@@ -140,7 +240,7 @@ def test_compose_database_url_matches_postgres_service():
     import re
     from pathlib import Path
     compose = (Path(__file__).resolve().parents[2] / "deploy" / "compose.yml").read_text()
-    user, db = re.search(r"postgresql\+asyncpg://([^:]+):\$\{POSTGRES_PASSWORD:\?\}@postgres:5432/(\S+)", compose).groups()
+    user, db = re.search(r"postgresql\+asyncpg://([^:]+):\$\{POSTGRES_PASSWORD:\?\}@postgres:5432/(\w+)", compose).groups()
     assert f"POSTGRES_USER: {user}" in compose and f"POSTGRES_DB: {db}" in compose
 
 
@@ -269,6 +369,7 @@ async def test_provision_conflict_and_rename():
     from mfa_gate.services import authflow
 
     corp = SimpleNamespace(id=uuid.uuid4(), name="corp")
+    changed_at = datetime(2026, 12, 1, tzinfo=UTC)
 
     async def provision(login, *answers):
         events, queue = [], list(answers)
@@ -279,7 +380,7 @@ async def test_provision_conflict_and_rename():
         async def flush():
             return None
         session = SimpleNamespace(scalar=scalar, flush=flush, add=events.append)
-        found = SimpleNamespace(login=login, external_id="guid-1", display_name="", email=None, phone=None, groups=[])
+        found = SimpleNamespace(login=login, external_id="guid-1", display_name="", email=None, phone=None, groups=[], password_changed_at=changed_at)
         return await authflow._provision(session, corp, found), [(e.event, e.result) for e in events if hasattr(e, "event")]
 
     def user(**kw):
@@ -289,7 +390,10 @@ async def test_provision_conflict_and_rename():
                     user(directory_id=uuid.uuid4())):
         assert await provision("Ivanov", None, foreign) == (None, [("auth.identity_conflict", "fail")])
     same = user()
-    assert await provision("Ivanov", same) == (same, [])
+    assert await provision("Ivanov", same) == (same, []) and same.remember_from == changed_at, "сменённый в домене пароль прерывает «не спрашивать повторно»"
+    same.remember_from = changed_at + timedelta(days=1)
+    await provision("Ivanov", same)
+    assert same.remember_from == changed_at + timedelta(days=1), "более поздний отзыв фактора остаётся в силе"
     assert await provision("Petrov", same, None) == (same, [("user.renamed", "ok")]) and same.login == "petrov"
     assert await provision("Sidorov", same, uuid.uuid4()) == (same, [("user.renamed", "fail")]) and same.login == "petrov"
 
@@ -332,15 +436,23 @@ def test_group_dn_is_compared_the_same_way_everywhere():
     directory, spaced = ["CN=Blocked,OU=Groups,DC=example,DC=org"], "cn=blocked, ou=Groups, dc=example, dc=org"
     assert group_allowed(directory, [spaced])
     groups = effective_groups([], directory, [Group(name="Запрет", directory_group=spaced)])
-    assert "запрет" in groups and evaluate([policy(groups=[spaced], action="deny")], R1, groups).action == "deny"
+    assert "запрет" in groups and verdict([policy(groups=[spaced], action="deny")], R1, groups).action == "deny"
 
 
 def test_portal_app_links_match_server_version():
     from mfa_gate.api import portal
+
+    class NoRows:
+        async def scalar(self, _stmt):
+            return None
+
+        async def get(self, *_a, **_kw):
+            return None
+
     d = portal._app_links("9.8.7")
     assert [i["flavor"] for i in d["android"]] == ["gms", "foss"]
     assert d["android"][0]["url"].endswith("/download/v9.8.7/mfa-gate-authenticator-9.8.7-gms.apk") and "<svg" in d["android"][1]["qr_svg"]
-    assert [i["flavor"] for i in asyncio.run(portal.app_download())["android"]] == ["foss"]   # FCM в тестах не настроен
+    assert [i["flavor"] for i in asyncio.run(portal.app_download(NoRows()))["android"]] == ["foss"]   # FCM в тестах не настроен
 
 
 def test_untrusted_proxy_address_is_not_taken_for_company_network(monkeypatch):
@@ -382,17 +494,18 @@ async def test_impossible_login_is_unknown_not_a_crash():
         assert await authflow.find_user(None, login) is None
 
 
-def test_messenger_session_does_not_give_admin_a_stronger_factor():
+async def test_messenger_session_does_not_give_admin_a_stronger_factor():
     from types import SimpleNamespace as Row
 
     from fastapi import HTTPException
 
     from mfa_gate.api.portal import _need_strong
     for role, method in ((None, "telegram"), ("admin", "totp"), ("admin", "push"), ("admin", None)):
-        _need_strong(Row(method=method), Row(admin_role=role))
-    for kind in ("telegram", "max"):
+        await _need_strong(None, Row(method=method), Row(admin_role=role))
+    await _need_strong(None, Row(method="sms"), Row(admin_role=None, mfa_enrolled_at=None))   # первый настоящий способ
+    for kind in ("telegram", "max", "sms"):
         with pytest.raises(HTTPException):
-            _need_strong(Row(method=kind), Row(admin_role="auditor"))
+            await _need_strong(None, Row(method=kind), Row(admin_role="auditor"))
 
 
 def test_tls_help_tells_what_to_do():
@@ -400,3 +513,75 @@ def test_tls_help_tells_what_to_do():
     assert "корневой сертификат домена" in tls_help("[SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate")
     assert "другое имя" in tls_help("certificate verify failed: IP address mismatch, certificate is not valid for '192.0.2.1'")
     assert tls_help("wrong version number") == "wrong version number"
+
+
+def test_hardware_token_vectors():
+    """Контрольные значения RFC 6238: восемь цифр, SHA-1 и SHA-256."""
+    sha1 = totp.normalize_secret("3132333435363738393031323334353637383930")
+    assert sha1 == totp.normalize_secret("GEZD GNBV-GY3TQOJQGEZDGNBVGY3TQOJQ")
+    assert totp.code_at(sha1, 59, digits=8) == "94287082"
+    assert totp.code_at(totp.normalize_secret((b"1234567890" * 3 + b"12").hex()), 1111111109, digits=8, algorithm="sha256") == "68084774"
+    assert totp.verify(sha1, totp.code_at(sha1, 600, period=60), at=655, period=60) == 10
+    assert totp.verify(sha1, totp.code_at(sha1, 600, digits=8), at=600) is None, "код другой длины не подходит"
+    for bad in ("", "short", "0189", "A" * 200):
+        with pytest.raises(ValueError):
+            totp.normalize_secret(bad)
+
+
+@pytest.mark.parametrize("state,code", [("Authenticated", 0), ("Invalid", 1), ("Expired", 1), ("AuthenticatedEmptyUser", 1)])
+def test_openvpn_script_token_states(state, code, tmp_path):
+    """Смена ключей OpenVPN: вместо пароля приходит токен, и в MFA Gate он уходить не должен."""
+    script = Path(__file__).resolve().parents[2] / "integrations" / "openvpn" / "mfa-gate-openvpn.sh"
+    env = {"PATH": os.environ["PATH"], "session_state": state, "MFA_GATE_OPENVPN_CONF": str(tmp_path / "none")}
+    assert subprocess.run(["bash", str(script), "creds"], env=env, timeout=10).returncode == code
+
+
+def test_hotp_token_by_counter():
+    """RFC 4226, приложение D. У нового токена счётчик неизвестен; дальше — только вперёд и не дальше 20 нажатий."""
+    secret = base64.b32encode(b"12345678901234567890").decode()
+    assert totp.verify(secret, "755224", period=0) == 0 and totp.verify(secret, "520489", period=0) == 9
+    assert totp.verify(secret, "287082", 0, period=0) == 1
+    assert totp.verify(secret, "287082", 1, period=0) is None, "принятый код второй раз не проходит"
+    far = totp._hotp(secret, 40)
+    assert totp.verify(secret, far, 9, period=0) is None and totp.verify(secret, far, 20, period=0) == 40
+
+
+def test_messenger_text_without_login():
+    from mfa_gate.models import AuthRequest
+    from mfa_gate.services import messenger
+
+    req = AuthRequest(login="i.petrov", client_name="VPN", resource_name="VPN", source_ip="192.0.2.5")
+    assert "i.petrov" in messenger.request_text(req)
+    hidden = messenger.request_text(req, hide_login=True)
+    assert "i.petrov" not in hidden and "192.0.2.5" in hidden and "Вход: VPN" in hidden
+
+
+def test_eap_tunnel_needs_the_inner_name_from_the_server():
+    from mfa_gate.radius.server import _eap_login
+
+    peap, mschap = b"\x02\x01\x00\x06\x19\x00", b"\x02\x01\x00\x06\x1a\x03"
+    assert _eap_login(peap, "victim", "anyone") == "victim" and _eap_login(peap, None, "anyone") is None
+    assert _eap_login(b"\x02\x01\x00\x06\x15\x00", "", "anyone") is None, "TTLS"
+    assert _eap_login(mschap, None, "i.petrov") == "i.petrov", "без туннеля имя проверено раньше"
+
+
+def test_radius_clients_behind_one_address_differ_by_nas_identifier():
+    import ipaddress
+    from types import SimpleNamespace
+
+    from mfa_gate.radius.server import RadiusProtocol
+
+    def client(net, nas):
+        return SimpleNamespace(network=ipaddress.ip_network(net), row=SimpleNamespace(nas_identifier=nas))
+
+    office, branch, rest, wide = client("192.0.2.1/32", "office"), client("192.0.2.1/32", "branch"), client("192.0.2.1/32", None), client("192.0.2.0/24", "x")
+    server = SimpleNamespace(clients=[office, branch, rest, wide])
+
+    def pick(ip, nas):
+        return RadiusProtocol._client_for(server, ip, nas)
+
+    assert pick("192.0.2.1", "branch") is branch and pick("192.0.2.1", "office") is office
+    assert pick("192.0.2.1", "other") is rest and pick("192.0.2.1", None) is rest
+    assert pick("192.0.2.9", "branch") is wide and pick("198.51.100.1", "branch") is None
+    server.clients = [office, branch]
+    assert pick("192.0.2.1", "other") is office, "не совпал ни один — отброс с записью в лог делает _process"

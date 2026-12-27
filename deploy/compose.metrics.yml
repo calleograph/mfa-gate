@@ -1,0 +1,7 @@
+# Подключается mfagatectl, когда включены метрики (mfagatectl metrics on). Внутри контейнера порт всегда 8085.
+services:
+  api:
+    environment:
+      MFA_GATE_PUBLISHED_METRICS: ${MFA_GATE_METRICS_BIND:-127.0.0.1}:${MFA_GATE_METRICS_PORT:?}
+    ports:
+      - "${MFA_GATE_METRICS_BIND:-127.0.0.1}:${MFA_GATE_METRICS_PORT:?}:8085"

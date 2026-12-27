@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import itertools
 import json
@@ -20,6 +21,7 @@ import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -103,17 +105,20 @@ class Ctx:
 
 
 def radius(user: str, password: str, secret: str, *, state: bytes | None = None, ma: bool = True, timeout: float = 5,
-           calling: str = "198.51.100.7", raw: bytes | None = None, sock: socket.socket | None = None) -> tuple[rp.Packet | None, bytes]:
+           calling: str = "198.51.100.7", raw: bytes | None = None, sock: socket.socket | None = None, addr: tuple[str, int] = RADIUS_ADDR,
+           nas: str | None = None) -> tuple[rp.Packet | None, bytes]:
     attrs = [(rp.USER_NAME, user.encode()), (rp.USER_PASSWORD, password.encode()), (rp.NAS_IDENTIFIER, b"test-nas"),
              (rp.CALLING_STATION_ID, calling.encode())]
     if state:
         attrs.append((rp.STATE, state))
+    if nas:
+        attrs.append((rp.NAS_IP_ADDRESS, socket.inet_aton(nas)))
     data = raw or rp.encode_request(secrets.randbelow(256), secret.encode(), attrs, message_authenticator=ma)
     own = sock is None
     sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)
     try:
-        sock.sendto(data, RADIUS_ADDR)
+        sock.sendto(data, addr)
         reply, _ = sock.recvfrom(4096)
     except TimeoutError:
         return None, data
@@ -135,6 +140,11 @@ def in_thread(fn, *args, **kwargs):
 
 @pytest.fixture(scope="module")
 def ctx() -> Ctx:
+    return _stand()
+
+
+@functools.cache   # один на процесс: другие файлы тестов берут ту же фикстуру, а имена на стенде уже заняты
+def _stand() -> Ctx:
     c = Ctx()
     for old in c.ok(c.api.get("/api/v1/radius-clients"))["items"]:   # клиенты прошлых прогонов на том же адресе
         if old["address"] == str(__import__("ipaddress").ip_network(CIDR, strict=False)) and old["name"].startswith("gw-"):
@@ -405,6 +415,11 @@ def test_radius_client_without_resource_creates_it(ctx):
         assert res["name"] == name and res["kind"] == "vpn"
         upd = ctx.ok(ctx.api.put(f"/api/v1/radius-clients/{rc['id']}", json={"name": name, "address": "198.51.100.77/32", "enabled": False}))
         assert upd["resource_id"] == res["id"]
+        # за тем же адресом второй шлюз: только со своим NAS-Identifier
+        twin = {"name": f"{name}-2", "address": "198.51.100.77/32"}
+        assert ctx.api.post("/api/v1/radius-clients", json=twin).status_code == 409
+        second = ctx.ok(ctx.api.post("/api/v1/radius-clients", json=twin | {"nas_identifier": "branch"}), 201)
+        ctx.api.delete(f"/api/v1/radius-clients/{second['id']}")
     finally:
         ctx.api.delete(f"/api/v1/radius-clients/{rc['id']}")
 
@@ -989,7 +1004,7 @@ def _site(ctx, name: str, **sso) -> dict:
 
 def _signed_in(ctx, name: str) -> tuple[Portal, str]:
     """Сотрудник, вошедший в кабинет по коду. Возвращает и секрет TOTP."""
-    ctx.user(name, email=f"{name}@example.org")
+    ctx.user(name, email=f"{name}-{RUN}@example.org")
     p = Portal()
     p.login(f"{name}-{RUN}")
     setup = ctx.ok(p.post("/totp"))
@@ -1007,7 +1022,7 @@ def _go(path: str, method: str = "GET", **kw) -> str:
 def test_sso_oidc_code_flow(ctx):
     back = "https://site.example.org/callback?tenant=1"
     site = _site(ctx, "Портал", protocol="oidc", redirect_uris=[back], launch_url="https://site.example.org/")
-    assert ctx.ok(ctx.api.get("/api/v1/resources"))["items"] and "secret" not in str(ctx.ok(ctx.api.get("/api/v1/resources")))
+    assert ctx.ok(ctx.api.get("/api/v1/resources"))["items"] and site["secret"] not in str(ctx.ok(ctx.api.get("/api/v1/resources")))
     auth = (site["sso"]["client_id"], site["secret"])
     meta = ctx.ok(ctx.dev.get("/.well-known/openid-configuration"))
     assert meta["token_endpoint"] == meta["issuer"] + "/sso/token"
@@ -1058,7 +1073,7 @@ def test_sso_oidc_code_flow(ctx):
     claims = json.loads(base64.urlsafe_b64decode(body + "=="))
     assert claims["aud"] == auth[0] and claims["iss"] == meta["issuer"] and claims["nonce"] == "n1" and claims["preferred_username"] == f"sso-olga-{RUN}"
     info = ctx.ok(ctx.dev.get("/sso/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"}))
-    assert info["sub"] == claims["sub"] == ctx.users["sso-olga"]["id"] and info["email"] == "sso-olga@example.org" and info["groups"] == []
+    assert info["sub"] == claims["sub"] == ctx.users["sso-olga"]["id"] and info["email"] == f"sso-olga-{RUN}@example.org" and info["groups"] == []
     assert ctx.dev.get("/sso/userinfo", headers={"Authorization": f"Bearer {tokens['id_token']}"}).status_code == 401, "ID-токен — не пропуск"
     assert any(x["channel"] == "sso" and x["resource"] == site["name"] for x in ctx.ok(p.get("/history"))["items"])
 
@@ -1114,8 +1129,63 @@ def test_sso_saml_both_directions(ctx):
         post = ctx.ok(p.post("/sso", body))["post"]
         assert post["url"] == acs and post["fields"].get("RelayState") == ("/tickets?id=5" if reply_to else None)
         signed = XMLVerifier().verify(etree.fromstring(base64.b64decode(post["fields"]["SAMLResponse"])), x509_cert=cert).signed_xml
-        assert signed.findtext(".//{*}NameID") == "sso-sam@example.org" and signed.find(".//{*}SubjectConfirmationData").get("InResponseTo") == reply_to
+        assert signed.findtext(".//{*}NameID") == f"sso-sam-{RUN}@example.org" and signed.find(".//{*}SubjectConfirmationData").get("InResponseTo") == reply_to
     other = base64.b64encode(zlib.compress(xml.replace(acs, "https://evil.example.org/").encode())[2:-4]).decode()
     assert _go("/sso/saml", params={"SAMLRequest": other}) == "/#/sso/error:redirect_uri"
     assert _go("/sso/saml", params={"SAMLRequest": "@@"}) == "/#/sso/error:bad_request"
     assert "EntityDescriptor" in ctx.dev.get("/sso/saml/metadata").text
+
+
+def test_site_logout_closes_the_portal_too(ctx):
+    """Выход с сайта (OpenID Connect и SAML) заканчивает и сеанс кабинета; вернуть можно только на тот же сайт."""
+    res = ctx.ok(ctx.api.post("/api/v1/resources", json={"name": f"Выход {RUN}", "kind": "app", "sso": {
+        "protocol": "oidc", "redirect_uris": ["https://bye.example.org/cb"]}}), 201)
+    client = {"client_id": res["sso"]["client_id"]}
+    assert _go("/sso/logout", params=client | {"post_logout_redirect_uri": "https://evil.example.org/"}) == "/#/sso/error:redirect_uri"
+    assert _go("/sso/logout", params={"client_id": "nobody"}) == "/#/sso/error:unknown_app"
+    portal, _ = _signed_in(ctx, "sso-bye")
+    blob = _go("/sso/logout", params=client | {"post_logout_redirect_uri": "https://bye.example.org/done", "state": "s1"}).removeprefix("/#/sso/out:")
+    assert ctx.ok(portal.get("/me"))["stage"] == "ready", "сам переход по ссылке ещё ничего не закрывает"
+    assert ctx.ok(portal.post("/sso/logout", {"request": blob}))["redirect"] == "https://bye.example.org/done?state=s1"
+    assert portal.get("/me").status_code == 401
+
+
+def test_hardware_token(ctx):
+    """Готовый токен на восемь цифр: привязка только с верным кодом, затем вход этим кодом."""
+    ctx.user("hard-token")
+    uid, secret = ctx.users["hard-token"]["id"], "3132333435363738393031323334353637383930"
+    b32 = totp.normalize_secret(secret)
+    body = {"secret": secret, "name": "SN 1", "digits": 8, "period": 60}
+    now = lambda shift=0: totp.code_at(b32, time.time() + shift, digits=8, period=60)   # noqa: E731
+    assert ctx.api.post(f"/api/v1/users/{uid}/totp/token", json=body | {"code": "00000000" if now() != "00000000" else "11111111"}).status_code == 400
+    assert ctx.api.post(f"/api/v1/users/{uid}/totp/token", json=body | {"secret": "???", "code": now()}).status_code == 422
+    ctx.ok(ctx.api.post(f"/api/v1/users/{uid}/totp/token", json=body | {"code": now()}), 201)
+    portal = Portal()
+    assert portal.login(f"hard-token-{RUN}")["stage"] == "mfa"
+    assert portal.post("/mfa", {"code": now()}).status_code != 200, "код, принятый при привязке, повторно не годится"
+    assert ctx.ok(portal.post("/mfa", {"code": now(60)}))["stage"] == "ready"
+
+
+def test_group_session_custom_fields_and_counter_token(ctx):
+    """Срок кабинета по группе, свои поля карточки и аппаратный токен по счётчику."""
+    user = ctx.user("shortly", extra={"Табельный номер": "00421"})
+    assert user["extra"] == {"Табельный номер": "00421"}
+    assert ctx.ok(ctx.api.patch(f"/api/v1/users/{user['id']}", json={"extra": {"Кабинет": "7"}}))["extra"] == {"Кабинет": "7"}
+    assert ctx.api.patch(f"/api/v1/users/{user['id']}", json={"extra": {f"f{i}": "" for i in range(21)}}).status_code == 422
+
+    secret = base64.b32encode(os.urandom(20)).decode().rstrip("=")
+    token = {"secret": secret, "name": "SN 1", "period": 0, "code": totp._hotp(secret, 3)}
+    ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp/token", json=token), 201)
+
+    group = ctx.ok(ctx.api.post("/api/v1/groups", json={"name": f"short-{RUN}", "session_minutes": 7}), 201)
+    assert group["session_minutes"] == 7
+    assert ctx.api.post("/api/v1/groups", json={"name": f"bad-{RUN}", "session_minutes": 1}).status_code == 422
+    ctx.ok(ctx.api.patch(f"/api/v1/users/{user['id']}", json={"group_ids": [group["id"]]}))
+    p = Portal()
+    p.login(f"shortly-{RUN}")
+    st = ctx.ok(p.post("/mfa", {"code": totp._hotp(secret, 4)}))
+    left = datetime.fromisoformat(st["expires_at"]) - datetime.now(UTC)
+    assert timedelta(minutes=6) < left < timedelta(minutes=8)
+    q = Portal()
+    q.login(f"shortly-{RUN}")
+    assert q.post("/mfa", {"code": totp._hotp(secret, 4)}).status_code == 401, "код счётчика одноразовый"

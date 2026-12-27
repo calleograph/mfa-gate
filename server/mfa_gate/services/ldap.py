@@ -8,7 +8,8 @@
 * Пустой пароль отклоняется до обращения к серверу (иначе это анонимный bind). Анонимный bind не выполняется никогда.
 * Пароли (пользователя и сервисной записи) не логируются и не попадают в detail ошибок и шагов диагностики.
 * Вложенные группы: AD — LDAP_MATCHING_RULE_IN_CHAIN с постраничным поиском и откатом к memberOf; OpenLDAP — обход member/uniqueMember
-  вверх до глубины 10 с защитой от циклов."""
+  вверх до глубины 10 с защитой от циклов.
+* Запись в каталог — только смена пароля (раздел «пароль»): соединение для неё открывается отдельно, остальные — read_only."""
 from __future__ import annotations
 
 import asyncio
@@ -22,10 +23,14 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 from ldap3 import (
     BASE,
     FIRST,
+    MODIFY_ADD,
+    MODIFY_DELETE,
+    MODIFY_REPLACE,
     NONE,
     SIMPLE,
     SUBTREE,
@@ -34,7 +39,7 @@ from ldap3 import (
     ServerPool,
     Tls,
 )
-from ldap3.core.exceptions import LDAPCertificateError, LDAPException, LDAPStartTLSError
+from ldap3.core.exceptions import LDAPCertificateError, LDAPException, LDAPInvalidDnError, LDAPStartTLSError
 from ldap3.utils.config import set_config_parameter
 from ldap3.utils.conv import escape_filter_chars
 from ldap3.utils.dn import escape_rdn, parse_dn
@@ -56,7 +61,8 @@ _UAC_DISABLED = 0x2
 _GROUP_CLASSES = "(|(objectClass=group)(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))"
 
 CODES = frozenset({"invalid_credentials", "account_disabled", "account_locked", "password_expired", "must_change_password", "not_found",
-                   "not_allowed_group", "unavailable", "tls_error", "config_error"})
+                   "not_allowed_group", "unavailable", "tls_error", "config_error", "password_rejected", "change_denied", "protected"})
+EXPIRED = ("password_expired", "must_change_password")   # пароль верный, но без смены каталог не пускает
 
 # подкоды AD в diagnosticMessage ответа bind (код 49): «… data 52e, v4563»
 AD_SUBCODES = {"525": "пользователь не найден", "52e": "неверный пароль", "52f": "ограничение учётной записи", "530": "вход запрещён в это время",
@@ -67,9 +73,11 @@ _AD_CODE = {"525": "not_found", "52e": "invalid_credentials", "52f": "account_di
 
 
 class LdapError(Exception):
-    """code — машинная причина (CODES); detail — для журнала администратора, без паролей; external_id — чей пароль не подошёл."""
+    """code — машинная причина (CODES); detail — для журнала администратора, без паролей (у password_rejected — объяснение сотруднику);
+    external_id — чей пароль не подошёл; user — кто вошёл бы, если бы пароль не истёк (EXPIRED)."""
 
     external_id: str | None = None
+    user: DirectoryUser | None = None
 
     def __init__(self, code: str, detail: str = ""):
         if code not in CODES:
@@ -87,6 +95,7 @@ class DirectoryUser:
     email: str | None
     phone: str | None
     groups: list[str]   # CN и DN групп (оба), включая вложенные
+    password_changed_at: datetime | None = None
 
 
 # ------------------------------------------------------------------------------------------------ чистые функции (юнит-тесты)
@@ -279,12 +288,12 @@ def _close(conn: Connection | None) -> None:
         conn.server_pool.pool_states.pop(conn, None)   # ldap3 сам не удаляет соединения из пула — без этого утечка памяти
 
 
-def _connect(cfg: _Cfg, user: str, password: str, server: Server | ServerPool | None = None) -> Connection:
+def _connect(cfg: _Cfg, user: str, password: str, server: Server | ServerPool | None = None, *, write: bool = False) -> Connection:
     """Открытое соединение после успешного simple bind. Пустой пароль — отказ без обращения к серверу."""
     if not password:
         raise LdapError("invalid_credentials", "пустой пароль")
     conn = Connection(server or _pool(cfg), user=user, password=password, authentication=SIMPLE, auto_bind=False, raise_exceptions=False,
-                      read_only=True, receive_timeout=cfg.timeout, auto_referrals=False)
+                      read_only=not write, receive_timeout=cfg.timeout, auto_referrals=False)
     try:
         conn.open(read_server_info=False)
         if cfg.encryption == "starttls" and not conn.start_tls(read_server_info=False):
@@ -305,10 +314,10 @@ def _connect(cfg: _Cfg, user: str, password: str, server: Server | ServerPool | 
     return conn
 
 
-def _service(cfg: _Cfg, server=None) -> Connection:
+def _service(cfg: _Cfg, server=None, *, write: bool = False) -> Connection:
     """Bind сервисной записью. Её отказ — ошибка настройки, а не «неверный пароль» пользователя."""
     try:
-        return _connect(cfg, cfg.bind_dn, cfg.bind_password, server)
+        return _connect(cfg, cfg.bind_dn, cfg.bind_password, server, write=write)
     except LdapError as exc:
         if exc.code in ("unavailable", "tls_error"):
             raise
@@ -346,7 +355,9 @@ def _first(entry: dict, attr: str) -> str | None:
 def _attrs(cfg: _Cfg) -> list[str]:
     names = [cfg.login_attr, cfg.id_attr, cfg.name_attr, cfg.email_attr, cfg.phone_attr, "memberOf"]
     if cfg.kind == "ad":
-        names += ["userAccountControl", "userPrincipalName", "accountExpires"]
+        names += ["userAccountControl", "userPrincipalName", "accountExpires", "adminCount", "lockoutTime", "pwdLastSet"]
+    else:
+        names.append("pwdChangedTime")   # служебный атрибут: сам по себе в ответ не попадает
     return list(dict.fromkeys(names))
 
 
@@ -371,6 +382,8 @@ def _search_failed(conn: Connection, what: str) -> LdapError:
         return LdapError("unavailable", f"{what}: LDAP {code} {res.get('description', '')}")
     if code == 32:
         return LdapError("config_error", f"{what}: base DN не найден")
+    if code == 4:
+        return LdapError("unavailable", f"{what}: каталог отдал не всё (предел размера ответа для сервисной учётной записи)")
     return LdapError("config_error", f"{what}: LDAP {code} {res.get('description', '')}".strip())
 
 
@@ -392,6 +405,24 @@ def _find(conn: Connection, cfg: _Cfg, login: str) -> dict | None:
     return entries[0] if entries else None
 
 
+def _paged(conn: Connection, cfg: _Cfg, flt: str, attributes: list[str], what: str) -> list[dict]:
+    """Все записи постранично. Любой сбой посередине — ошибка целиком: неполный список приняли бы за увольнения."""
+    found: list[dict] = []
+    cookie = None
+    while True:
+        try:
+            conn.search(cfg.base_dn, flt, search_scope=SUBTREE, attributes=attributes, paged_size=500, paged_cookie=cookie)
+        except LDAPException as exc:
+            raise _transport_error(exc) from None
+        if (conn.result or {}).get("result") != 0:
+            raise _search_failed(conn, what)
+        found += [e for e in (conn.response or []) if e.get("type") == "searchResEntry"]
+        page = (conn.result.get("controls") or {}).get("1.2.840.113556.1.4.319") or {}
+        cookie = (page.get("value") or {}).get("cookie")
+        if not cookie:
+            return found
+
+
 def _find_self(conn: Connection, cfg: _Cfg, login: str) -> dict | None:
     """Своя запись после bind пользователем. OpenLDAP: DN известен — читаем его (правила «by self read» не открывают base_dn)."""
     if cfg.kind == "ad":
@@ -403,13 +434,22 @@ def _find_self(conn: Connection, cfg: _Cfg, login: str) -> dict | None:
     return next((e for e in (conn.response or []) if e.get("type") == "searchResEntry"), None)
 
 
+def _unix(filetime: int) -> float:
+    return filetime / 10**7 - 11_644_473_600
+
+
+def _raw_int(entry: dict, attr: str) -> int:
+    """Число AD как есть: ldap3 превращает счётчики времени в даты."""
+    return int(((entry.get("raw_attributes") or {}).get(attr) or [b"0"])[0])
+
+
 def _check_enabled(cfg: _Cfg, entry: dict) -> None:
     uac = _first(entry, "userAccountControl") if cfg.kind == "ad" else None
     if uac and uac.isdigit() and int(uac) & _UAC_DISABLED:
         raise LdapError("account_disabled", "userAccountControl: ACCOUNTDISABLE")
-    # срок записи AD сам проверяет только при входе с паролем; 0 и 2^63-1 — бессрочно. Берётся исходное число: ldap3 превращает его в дату
-    expires = ((entry.get("raw_attributes") or {}).get("accountExpires") or [b"0"])[0] if cfg.kind == "ad" else b"0"
-    if 0 < int(expires) < 2**63 - 1 and int(expires) / 10**7 - 11_644_473_600 <= time.time():
+    # срок записи AD сам проверяет только при входе с паролем; 0 и 2^63-1 — бессрочно
+    expires = _raw_int(entry, "accountExpires") if cfg.kind == "ad" else 0
+    if 0 < expires < 2**63 - 1 and _unix(expires) <= time.time():
         raise LdapError("account_disabled", "accountExpires: срок учётной записи истёк")
 
 
@@ -473,10 +513,22 @@ def external_id(cfg: _Cfg, entry: dict) -> str:
     raise LdapError("config_error", f"у записи нет атрибута-идентификатора {cfg.id_attr}")
 
 
+def password_changed_at(cfg: _Cfg, entry: dict) -> datetime | None:
+    """Когда сменили пароль. Каталог не отдаёт или значение не разобрать — None: на сам вход это не влияет."""
+    raw = ((entry.get("raw_attributes") or {}).get("pwdLastSet" if cfg.kind == "ad" else "pwdChangedTime") or [b""])[0]
+    try:
+        if cfg.kind == "ad":   # сотни наносекунд с 1601 года; 0 — «сменить при следующем входе»
+            return datetime(1601, 1, 1, tzinfo=UTC) + timedelta(microseconds=int(raw) // 10) if int(raw) > 0 else None
+        return datetime.strptime(raw.decode()[:14], "%Y%m%d%H%M%S").replace(tzinfo=UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
 def _user(cfg: _Cfg, entry: dict, groups: list[str], login: str) -> DirectoryUser:
     name = _first(entry, cfg.login_attr) or parse_login(login)[0]
     return DirectoryUser(dn=str(entry["dn"]), external_id=external_id(cfg, entry), login=name, display_name=_first(entry, cfg.name_attr) or name,
-                         email=_first(entry, cfg.email_attr), phone=_first(entry, cfg.phone_attr), groups=groups)
+                         email=_first(entry, cfg.email_attr), phone=_first(entry, cfg.phone_attr), groups=groups,
+                         password_changed_at=password_changed_at(cfg, entry))
 
 
 def _finish(conn: Connection, cfg: _Cfg, entry: dict, login: str) -> DirectoryUser:
@@ -508,6 +560,8 @@ def _authenticate(cfg: _Cfg, login: str, password: str) -> DirectoryUser:
             _close(_connect(cfg, str(entry["dn"]), password))
         except LdapError as exc:
             exc.external_id = ident
+            if exc.code in EXPIRED:   # AD отвечает так только на верный пароль
+                exc.user = _finish(svc, cfg, entry, login)
             raise
         return _finish(svc, cfg, entry, login)
     finally:
@@ -526,6 +580,260 @@ def _lookup(cfg: _Cfg, login: str, check: bool) -> DirectoryUser | None:
             _check_enabled(cfg, entry)
             return _finish(svc, cfg, entry, login)
         return _user(cfg, entry, _groups(svc, cfg, entry), login)
+    finally:
+        _close(svc)
+
+
+# ------------------------------------------------------------------------------------------------ пароль
+@dataclass
+class PasswordRules:
+    """Общие правила домена (атрибуты корня домена). Правила для отдельных групп обычной записи не видны — решает всегда каталог."""
+    min_length: int = 0
+    complex: bool = False
+    history: int = 0
+    min_age: float = 0       # секунды
+    max_age: float = 0
+
+    def lines(self, reset: bool = False) -> list[str]:
+        """Требования для экрана. При сбросе сервисной записью домен не смотрит на прежние пароли и дату смены."""
+        def days(seconds: float) -> str:
+            n = round(seconds / 86400)
+            one, few = n % 10 == 1 and n % 100 != 11, n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14)
+            return f"{n} {'день' if one else 'дня' if few else 'дней'}" if n else f"{seconds / 3600:.0f} ч"
+
+        return [text for show, text in (
+            (self.min_length, f"Не короче {self.min_length} символов."),
+            (self.complex, "Не меньше трёх видов символов: заглавные буквы, строчные буквы, цифры, знаки."),
+            (self.complex, "Без вашего логина и имени."),
+            (self.history and not reset, f"Не совпадает с прежними паролями (домен помнит последние {self.history})."),
+            (self.min_age and not reset, f"Менять можно не чаще, чем раз в {days(self.min_age)}."),
+            (self.max_age, f"Действует {days(self.max_age)}, потом его нужно сменить снова."),
+        ) if show]
+
+    def explain(self, new: str, login: str, name: str, changed_at: float | None) -> str:
+        """Почему домен отказал: на любое нарушение AD отвечает одним кодом 52D, поэтому причину ищем сами. changed_at=None — сброс."""
+        if len(new) < self.min_length:
+            return f"Пароль слишком короткий: нужно не меньше {self.min_length} символов."
+        if self.complex:
+            kinds = [any(c.isupper() for c in new), any(c.islower() for c in new), any(c.isdigit() for c in new),
+                     any(not c.isalnum() for c in new), any(c.isalpha() and not c.isupper() and not c.islower() for c in new)]
+            if sum(kinds) < 3:
+                return "Пароль слишком простой: нужны хотя бы три вида символов — заглавные буквы, строчные буквы, цифры, знаки."
+            words = [login, *re.split(r"[,.\-_ #\t]+", name)]
+            if any(len(w) > 2 and w.lower() in new.lower() for w in words):
+                return "В пароле не должно быть вашего логина или имени."
+        if changed_at and changed_at + self.min_age > time.time():
+            return f"Пароль меняли недавно. Снова сменить его можно через {(changed_at + self.min_age - time.time()) / 3600 + 1:.0f} ч."
+        return "Домен не принял этот пароль: он уже был у вас раньше или слишком простой. Придумайте другой."
+
+
+def _need_tls(cfg: _Cfg) -> None:
+    if cfg.encryption == "none":
+        raise LdapError("config_error", "смена пароля возможна только по шифрованному соединению (LDAPS или StartTLS)")
+
+
+def _rules(conn: Connection, cfg: _Cfg) -> PasswordRules:
+    """Недоступные правила — не ошибка: пароль всё равно проверит каталог."""
+    if cfg.kind != "ad":
+        return PasswordRules()
+    root = ",".join(f"{a}={v}" for a, v, _s in parse_dn(cfg.base_dn) if a.lower() == "dc") or cfg.base_dn
+    with contextlib.suppress(LDAPException):
+        conn.search(root, "(objectClass=*)", search_scope=BASE,
+                    attributes=["minPwdLength", "pwdProperties", "pwdHistoryLength", "minPwdAge", "maxPwdAge"])
+        entry = next((e for e in (conn.response or []) if e.get("type") == "searchResEntry"), None)
+        if entry:
+            age = lambda attr: 0 if (v := _raw_int(entry, attr)) == -2**63 else -v / 10**7   # noqa: E731 — в AD срок отрицательный
+            return PasswordRules(_raw_int(entry, "minPwdLength"), bool(_raw_int(entry, "pwdProperties") & 1),
+                                 _raw_int(entry, "pwdHistoryLength"), age("minPwdAge"), age("maxPwdAge"))
+    return PasswordRules()
+
+
+def _known(cfg: _Cfg, entry: dict | None, ident: str) -> dict:
+    """Запись под этим логином — тот же человек, что в MFA Gate: логин уволенного могли отдать другому."""
+    if entry is None or external_id(cfg, entry) != ident:
+        raise LdapError("not_found", "под этим логином в каталоге нет записи этого сотрудника")
+    _check_enabled(cfg, entry)
+    return entry
+
+
+def _check_reset(svc: Connection, cfg: _Cfg, entry: dict) -> None:
+    """Забытый пароль не сбрасывается у защищённых записей AD (администраторы домена и подобные) и у тех, кому вход не разрешён."""
+    if cfg.kind == "ad":
+        # adminCount у нового члена группы появляется с задержкой до часа, поэтому смотрим и сами защищённые группы
+        flt = f"(&(objectClass=group)(adminCount=1)(member:{LDAP_MATCHING_RULE_IN_CHAIN}:={escape_filter_chars(str(entry['dn']))}))"
+        if _raw_int(entry, "adminCount") or _paged(svc, cfg, flt, _NO_ATTRS, "поиск защищённых групп"):
+            raise LdapError("protected", "запись входит в защищённую группу домена (adminCount=1)")
+    _finish(svc, cfg, entry, str(_first(entry, cfg.login_attr)))
+
+
+# тексты ppolicy OpenLDAP → по-русски
+_PPOLICY = (("history", "Такой пароль у вас уже был. Придумайте другой."), ("too young", "Пароль меняли недавно, сейчас сменить его нельзя."),
+            ("quality", "Пароль слишком короткий или простой."), ("too short", "Пароль слишком короткий."))
+
+
+def _set_password(conn: Connection, cfg: _Cfg, entry: dict, old: str | None, new: str) -> None:
+    """old=None — сброс правами сервисной записи, иначе обычная смена: каталог сам сверяет старый пароль и правила."""
+    if not new:   # OpenLDAP на пустой пароль придумал бы свой
+        raise LdapError("password_rejected", "Введите новый пароль.")
+    dn = str(entry["dn"])
+    try:
+        if cfg.kind == "ad":
+            quoted = lambda p: f'"{p}"'.encode("utf-16-le")   # noqa: E731
+            conn.modify(dn, {"unicodePwd": [(MODIFY_REPLACE, [quoted(new)])] if old is None else
+                             [(MODIFY_DELETE, [quoted(old)]), (MODIFY_ADD, [quoted(new)])]})
+        else:
+            conn.extend.standard.modify_password(dn, old, new)
+        result = conn.result or {}
+    except LDAPException as exc:
+        raise _transport_error(exc) from None
+    code, message = result.get("result"), str(result.get("message") or "")
+    if code == 0:
+        return
+    win = re.match(r"([0-9A-Fa-f]{8}):", message)
+    win = int(win.group(1), 16) if win and cfg.kind == "ad" else 0
+    detail = f"LDAP {code} {result.get('description', '')}" + (f"; AD {win:X}" if win else "")
+    if win == 0x56:
+        raise LdapError("invalid_credentials", detail)
+    if win == 0x775:
+        raise LdapError("account_locked", detail)
+    if win == 0x52D or (code == 19 and cfg.kind == "ad"):
+        changed = None if old is None else _unix(_raw_int(entry, "pwdLastSet")) if _raw_int(entry, "pwdLastSet") else None
+        raise LdapError("password_rejected", _rules(conn, cfg).explain(new, _first(entry, cfg.login_attr) or "", _first(entry, "displayName") or "", changed))
+    if code == 19:
+        raise LdapError("password_rejected", next((ru for en, ru in _PPOLICY if en in message.lower()), "Каталог не принял этот пароль. Придумайте другой."))
+    if code in (51, 52, 81, 85):
+        raise LdapError("unavailable", detail)
+    raise LdapError("change_denied", detail)
+
+
+def _change_password(cfg: _Cfg, login: str, ident: str, old: str, new: str) -> None:
+    _need_tls(cfg)
+    svc = _service(cfg, write=True) if cfg.bind_dn else None
+    own = None
+    try:
+        if svc is None:
+            own = _connect(cfg, _self_bind_name(cfg, login), old, write=True)
+            entry = _known(cfg, _find_self(own, cfg, login), ident)
+        else:
+            entry = _known(cfg, _find(svc, cfg, login), ident)
+            try:
+                own = _connect(cfg, str(entry["dn"]), old, write=True)
+            except LdapError as exc:
+                if exc.code not in EXPIRED:
+                    raise
+        # с истёкшим паролем AD не пускает по LDAP самого сотрудника. Ту же смену «старый → новый» передаёт сервисная запись: права сброса
+        # ей не нужны, «Смена пароля» в домене по умолчанию разрешена всем, а старый пароль проверяет контроллер
+        _set_password(own or svc, cfg, entry, old, new)
+    finally:
+        _close(own)
+        _close(svc)
+
+
+def _reset_password(cfg: _Cfg, login: str, ident: str, new: str) -> bool:
+    """True — запись свободна; False — пароль новый, но блокировку домена снять не хватило прав."""
+    _need_tls(cfg)
+    svc = _service(cfg, write=True)
+    try:
+        entry = _known(cfg, _find(svc, cfg, login), ident)
+        _check_reset(svc, cfg, entry)
+        _set_password(svc, cfg, entry, None, new)
+        return _clear_lock(svc, cfg, entry)
+    finally:
+        _close(svc)
+
+
+def _clear_lock(svc: Connection, cfg: _Cfg, entry: dict) -> bool:
+    """True — запись свободна; False — снять блокировку домена не хватило прав."""
+    if cfg.kind != "ad" or not _raw_int(entry, "lockoutTime"):
+        return True
+    try:
+        svc.modify(str(entry["dn"]), {"lockoutTime": [(MODIFY_REPLACE, ["0"])]})
+        return (svc.result or {}).get("result") == 0
+    except LDAPException:
+        return False
+
+
+def _unlock(cfg: _Cfg, login: str, ident: str) -> None:
+    _need_tls(cfg)
+    svc = _service(cfg, write=True)
+    try:
+        entry = _known(cfg, _find(svc, cfg, login), ident)
+        _check_reset(svc, cfg, entry)
+        if not _clear_lock(svc, cfg, entry):
+            raise LdapError("change_denied", "нет права менять lockoutTime")
+    finally:
+        _close(svc)
+
+
+def _password_rules(cfg: _Cfg, login: str, ident: str, reset: bool) -> list[str]:
+    _need_tls(cfg)
+    if not cfg.bind_dn:
+        return []
+    svc = _service(cfg)
+    try:
+        if reset:
+            _check_reset(svc, cfg, _known(cfg, _find(svc, cfg, login), ident))
+        return _rules(svc, cfg).lines(reset)
+    finally:
+        _close(svc)
+
+
+# ------------------------------------------------------------------------------------------------ состав групп (синхронизация)
+def _members(cfg: _Cfg, wanted: list[str]) -> list[tuple[DirectoryUser, bool]]:
+    """Все сотрудники указанных групп с учётом вложенных; второе значение — включена ли запись в домене. Членство считается в памяти
+    по полному списку групп: отдельный вложенный поиск на каждого сотрудника был бы слишком дорог."""
+    if not cfg.bind_dn:
+        raise LdapError("config_error", "для синхронизации нужна учётная запись домена (bind_dn)")
+    svc = _service(cfg)
+    try:
+        ad = cfg.kind == "ad"
+        parents: dict[str, list[str]] = {}   # запись → группы, в которых она состоит
+        dns: dict[str, str] = {}
+        for e in _paged(svc, cfg, "(objectClass=group)" if ad else _GROUP_CLASSES, ["memberOf"] if ad else ["member", "uniqueMember"], "список групп"):
+            dn = str(e["dn"])
+            dns[norm_name(dn)] = dn
+            if ad:
+                parents[norm_name(dn)] = [str(v) for v in _values(e, "memberOf")]
+            else:
+                for member in (*_values(e, "member"), *_values(e, "uniqueMember")):
+                    parents.setdefault(norm_name(str(member)), []).append(dn)
+
+        def above(direct: list[str]) -> list[str]:
+            found, queue = {norm_name(g): g for g in direct}, list(direct)
+            while cfg.nested and queue:
+                for g in parents.get(norm_name(queue.pop()), []):
+                    if norm_name(g) not in found:
+                        found[norm_name(g)] = g
+                        queue.append(g)
+            return list(found.values())
+
+        missing = [w for w in wanted if not any(group_allowed(_with_cn([dn]), [w]) for dn in dns.values())]
+        if missing:
+            raise LdapError("config_error", f"группы не найдены в каталоге: {', '.join(missing)}")
+        base = cfg.user_filter or f"({cfg.login_attr}=*)"
+        base = base if base.startswith("(") else f"({base})"
+        filters = [base]
+        if ad:   # только члены нужных групп, а не весь домен
+            inner = [dn for dn in dns.values() if group_allowed(_with_cn(above([dn])), wanted)]
+            filters = [f"(&{base}(|{''.join(f'(memberOf={escape_filter_chars(g)})' for g in inner[i:i + 50])}))" for i in range(0, len(inner), 50)]
+        out: dict[str, tuple[DirectoryUser, bool]] = {}
+        for flt in filters:
+            for e in _paged(svc, cfg, flt, _attrs(cfg), "список сотрудников"):
+                dn = str(e["dn"])
+                groups = _with_cn(above([str(v) for v in _values(e, "memberOf")] + ([] if ad else parents.get(norm_name(dn), []))))
+                if not group_allowed(groups, wanted):
+                    continue
+                login = _first(e, cfg.login_attr)
+                if not login:
+                    raise LdapError("config_error", f"у записи {dn} нет атрибута логина {cfg.login_attr}")
+                try:
+                    _check_enabled(cfg, e)
+                    enabled = True
+                except LdapError:
+                    enabled = False
+                user = _user(cfg, e, groups, login)
+                out[user.external_id] = (user, enabled)
+        return list(out.values())
     finally:
         _close(svc)
 
@@ -659,6 +967,77 @@ def _diagnose(cfg: _Cfg, login: str | None, password: str | None) -> list[dict]:
         _close(conn)
 
 
+# ------------------------------------------------------------------------------------------------ посредник LDAP
+def _resolve(cfg: _Cfg, name: str) -> tuple[str, str] | None:
+    """(DN, логин) записи, под именем которой входит программа: DN, логин, UPN или DOMAIN\\user. Вне base_dn и user_filter — None."""
+    if not cfg.bind_dn:
+        raise LdapError("config_error", "посреднику LDAP нужна учётная запись домена (bind_dn)")
+    svc = _service(cfg)
+    try:
+        login = name
+        if "=" in name:
+            try:
+                svc.search(name, "(objectClass=*)", search_scope=BASE, attributes=[cfg.login_attr])
+            except LDAPInvalidDnError:
+                return None
+            except LDAPException as exc:
+                raise _transport_error(exc) from None
+            own = next((e for e in (svc.response or []) if e.get("type") == "searchResEntry"), None)
+            login = _first(own, cfg.login_attr) if own else None
+            if not login:
+                return None
+        entry = _find(svc, cfg, login)
+        # дальше запись ищется по логину: он обязан вести к той же записи, под чьим DN программа войдёт в каталог
+        if entry is None or (login is not name and str(entry["dn"]).lower() != str(own["dn"]).lower()):
+            return None
+        return str(entry["dn"]), _first(entry, cfg.login_attr) or parse_login(login)[0]
+    except LdapError as exc:
+        if exc.code == "not_found":
+            return None
+        raise
+    finally:
+        _close(svc)
+
+
+_alive: dict[str, str] = {}   # каталог → контроллер, ответивший последним: с него и начинаем
+
+
+async def open_stream(directory) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Соединение с каталогом для пересылки чужих запросов: те же контроллеры, шифрование и проверка сертификата, bind не выполнен."""
+    from ..ldap_proxy import ber   # noqa: PLC0415
+
+    cfg = _snapshot(directory)
+    context = None
+    if cfg.encryption != "none":
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        if not cfg.verify_tls:
+            context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+        elif cfg.ca_cert:
+            context.load_verify_locations(cadata=cfg.ca_cert)
+        else:
+            context.load_default_certs()
+    error: LdapError | None = None
+    for host in sorted(cfg.hosts, key=lambda h: h != _alive.get(cfg.id)):
+        writer = None
+        try:
+            async with asyncio.timeout(cfg.timeout):
+                reader, writer = await asyncio.open_connection(host, cfg.port, ssl=context if cfg.encryption == "ldaps" else None)
+                if cfg.encryption == "starttls":
+                    writer.write(ber.encode(ber.SEQUENCE, ber.encode(ber.INTEGER, b"\x01"), ber.encode(ber.EXTENDED, ber.encode(0x80, ber.START_TLS))))
+                    answer = await ber.read(reader, 65536)
+                    if answer is None or answer.op != ber.EXTENDED_RESPONSE or ber.result_code(answer) != 0:
+                        raise LdapError("tls_error", "сервер отклонил STARTTLS")
+                    await writer.start_tls(context, server_hostname=host)
+            _alive[cfg.id] = host
+            return reader, writer
+        except (OSError, TimeoutError, ber.BerError, LdapError) as exc:
+            if writer is not None:
+                writer.transport.abort()
+            error = exc if isinstance(exc, LdapError) else _transport_error(exc)
+            log.warning("каталог %s, контроллер %s: %s", directory.name, host, error)
+    raise error or LdapError("unavailable")
+
+
 # ------------------------------------------------------------------------------------------------ асинхронный интерфейс
 async def authenticate(directory, login: str, password: str) -> DirectoryUser:
     """Проверка пароля: поиск сервисной записью (или bind пользователем, если bind_dn пуст), bind DN пользователя его паролем,
@@ -668,6 +1047,11 @@ async def authenticate(directory, login: str, password: str) -> DirectoryUser:
     parse_login(login)
     cfg = _snapshot(directory)
     return await asyncio.get_running_loop().run_in_executor(_executor, _authenticate, cfg, login, password)
+
+
+async def resolve(directory, name: str) -> tuple[str, str] | None:
+    cfg = _snapshot(directory)
+    return await asyncio.get_running_loop().run_in_executor(_executor, _resolve, cfg, name)
 
 
 async def lookup(directory, login: str, check: bool = False) -> DirectoryUser | None:
@@ -686,3 +1070,35 @@ async def diagnose(directory, login: str | None = None, password: str | None = N
     Неверная настройка каталога — LdapError(config_error) до сетевых шагов."""
     cfg = _snapshot(directory)
     return await asyncio.get_running_loop().run_in_executor(_executor, _diagnose, cfg, (login or "").strip() or None, password or None)
+
+
+async def change_password(directory, login: str, external_id: str, old: str, new: str) -> None:
+    """Смена пароля самим сотрудником: старый → новый. Отказ каталога — LdapError(password_rejected) с объяснением по-русски."""
+    if not old:
+        raise LdapError("invalid_credentials", "пустой пароль")
+    cfg = _snapshot(directory)
+    await asyncio.get_running_loop().run_in_executor(_executor, _change_password, cfg, login, external_id, old, new)
+
+
+async def reset_password(directory, login: str, external_id: str, new: str) -> bool:
+    """Новый пароль вместо забытого, правами сервисной записи. False — пароль сменён, но блокировку домена снять не удалось."""
+    cfg = _snapshot(directory)
+    return await asyncio.get_running_loop().run_in_executor(_executor, _reset_password, cfg, login, external_id, new)
+
+
+async def unlock(directory, login: str, external_id: str) -> None:
+    """Снять блокировку записи AD, не меняя пароль."""
+    cfg = _snapshot(directory)
+    await asyncio.get_running_loop().run_in_executor(_executor, _unlock, cfg, login, external_id)
+
+
+async def password_rules(directory, login: str, external_id: str, reset: bool = False) -> list[str]:
+    """Требования домена к паролю. reset=True — заодно проверяет, что этой записи пароль сбрасывать можно (LdapError protected)."""
+    cfg = _snapshot(directory)
+    return await asyncio.get_running_loop().run_in_executor(_executor, _password_rules, cfg, login, external_id, reset)
+
+
+async def members(directory, groups: list[str]) -> list[tuple[DirectoryUser, bool]]:
+    """Сотрудники групп каталога и признак «включён в домене». Только целиком: любая неполнота — LdapError."""
+    cfg = _snapshot(directory)
+    return await asyncio.get_running_loop().run_in_executor(_executor, _members, cfg, groups)

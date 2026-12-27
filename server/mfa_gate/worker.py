@@ -1,4 +1,4 @@
-"""Фоновый процесс: доставка push, истечение запросов, очистка по срокам хранения, пульс."""
+"""Фоновый процесс: доставка push, уведомления, истечение запросов, очистка по срокам хранения, пульс."""
 from __future__ import annotations
 
 import asyncio
@@ -7,19 +7,19 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import delete, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import delete, func, select, update
 
 from .config import settings
 from .db import sessionmaker
 from .models import AdminSession, AuditEvent, RateLimit, AuthRequest, Device, Heartbeat, OneTimeToken, PushOutbox, TotpFactor
 from .security.crypto import box
-from .services import authflow, events, messenger
+from .services import authflow, cluster, dirsync, events, messenger, notify, sms
 from .services.push import PushError, build_providers
 
 log = logging.getLogger("mfa_gate.worker")
 MAX_ATTEMPTS = 3
 BATCH = 50
+LOCK_HOUSEKEEPING = 0x4D464148   # «MFAH»
 
 
 async def _send_one(providers: dict, http: httpx.AsyncClient, item: PushOutbox, device: Device, req: AuthRequest) -> bool:
@@ -61,6 +61,10 @@ async def housekeeping() -> None:
     cfg = settings()
     now = datetime.now(UTC)
     async with sessionmaker()() as session:
+        await cluster.beat(session, "worker", {})
+        await session.commit()   # пульс — отдельно: долгая уборка или сосед с ней не должны выглядеть остановкой
+        if not await session.scalar(select(func.pg_try_advisory_xact_lock(LOCK_HOUSEKEEPING))):   # уборку уже ведёт другой узел
+            return
         stale = (await session.scalars(select(AuthRequest.id).where(AuthRequest.status == "pending", AuthRequest.expires_at < now))).all()
         for request_id in stale:
             await authflow.expire(session, request_id)
@@ -68,19 +72,20 @@ async def housekeeping() -> None:
         await session.execute(delete(AdminSession).where(AdminSession.expires_at < now))
         await session.execute(delete(OneTimeToken).where(OneTimeToken.expires_at < now - timedelta(days=30)))
         await session.execute(delete(TotpFactor).where(TotpFactor.status == "pending", TotpFactor.created_at < now - timedelta(days=7)))
-        await session.execute(delete(RateLimit).where(RateLimit.window_start < now - timedelta(hours=1)))
+        await session.execute(delete(RateLimit).where(RateLimit.window_start < now - timedelta(hours=25)))
         await session.execute(delete(AuditEvent).where(AuditEvent.at < now - timedelta(days=cfg.audit_retention_days)))
         await session.execute(update(PushOutbox).where(PushOutbox.status == "queued", PushOutbox.created_at < now - timedelta(minutes=10))
                               .values(status="failed", error="timeout"))
-        stmt = insert(Heartbeat).values(service="worker", seen_at=now, info={})
-        await session.execute(stmt.on_conflict_do_update(index_elements=["service"], set_={"seen_at": stmt.excluded.seen_at}))
+        await notify.housekeeping(session)
+        await session.execute(delete(Heartbeat).where(Heartbeat.service.contains("@"), Heartbeat.seen_at < now - timedelta(days=7)))   # узел давно убран
         await session.commit()
 
 
 async def run() -> None:
     events.hub.start()
     providers = build_providers()
-    bots = messenger.start()   # noqa: F841 — ссылка держит задачи живыми
+    sync = asyncio.create_task(dirsync.forever())   # noqa: F841 — отдельно от доставки push: большой каталог читается минутами
+    tasks = messenger.start() + notify.start() + [asyncio.create_task(sms.forever())]   # noqa: F841 — ссылка держит задачи живыми
     log.info("worker запущен, push-провайдеры: %s", ", ".join(providers) or "нет (только long-poll)")
     last_housekeeping = 0.0
     async with httpx.AsyncClient(timeout=5) as http:

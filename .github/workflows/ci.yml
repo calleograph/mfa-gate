@@ -20,6 +20,7 @@ jobs:
       - run: python3 scripts/check_private_data.py --self-test
       - run: python3 scripts/check_private_data.py
       - run: python3 scripts/check_wiki.py --self-test && python3 scripts/check_wiki.py
+      - run: python3 scripts/build_manual.py --self-test && python3 scripts/build_manual.py "$RUNNER_TEMP/manual.md"
 
   server:
     name: Сервер — ruff, pytest, LDAP
@@ -45,7 +46,7 @@ jobs:
   e2e:
     name: Сквозной стенд (Docker Compose)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

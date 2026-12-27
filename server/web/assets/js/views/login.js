@@ -1,6 +1,7 @@
 // Вход администратора: пароль → второй фактор (push с живым ожиданием, TOTP-код) или первичное подключение TOTP.
 import { api, post, setCsrf } from '../api.js';
-import { h, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, form, pushWait, PASSWORD_FIELDS, passwordErrors, changePassword } from '../ui.js';
+import { useKey, keysSupported } from '../keys.js';
+import { h, brandBox, contactBox, button, busy, notice, qrImage, secretBox, clear, fill, form, pushWait, smsCode, PASSWORD_FIELDS, passwordErrors, changePassword } from '../ui.js';
 
 export function renderLogin(root, { onDone, message, themeSwitch }) {
   let stop = () => {};
@@ -8,9 +9,9 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
   const foldB = h('div', { class: 'fold', text: 'Подтверждение' });
   const stage = h('div');
   const card = h('div', { class: 'auth-card' },
-    h('div', { class: 'brand' }, brandMark(), 'MFA Gate'),
+    brandBox(),
     h('div', { class: 'folds', role: 'img', 'aria-label': 'Вход в два шага' }, foldA, foldB),
-    stage);
+    stage, contactBox());
   fill(root, h('div', { class: 'auth' },
     h('main', { class: 'auth-main' }, card),
     h('footer', { class: 'auth-foot' }, themeSwitch())));
@@ -99,8 +100,29 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
   // -------------------------------------------------------------- шаг 2: второй фактор
   function mfaStep(methods, prefer) {
     setStep(2);
+    if (methods.includes('webauthn') && keysSupported() && !prefer) { keyStep(methods); return; }
     const usePush = methods.includes('push') && prefer !== 'totp';
-    if (usePush) pushStep(methods); else codeStep(methods);
+    if (usePush) pushStep(methods); else if (methods.includes('sms') && !methods.includes('totp') && !prefer) smsStep(methods); else codeStep(methods);
+  }
+  const smsButton = (methods) => (methods.includes('sms') ? button('Код по SMS', { kind: 'ghost', iconName: 'message-circle', onClick: () => smsStep(methods) }) : null);
+  const codeButton = (methods) => button(methods.includes('totp') ? 'Ввести код вместо этого' : 'Ввести аварийный код', { kind: 'ghost', iconName: 'key', onClick: () => codeStep(methods) });
+  const pushButton = (methods) => (methods.includes('push') ? button('Отправить запрос на телефон', { kind: 'ghost', iconName: 'smartphone', onClick: () => pushStep(methods) }) : null);
+
+  function smsStep(methods) {
+    stop();
+    const w = smsCode({
+      send: () => post('/auth/mfa/sms'),
+      check: async (id, code) => finish(await post(`/auth/mfa/sms/${encodeURIComponent(id)}`, { code })),
+      onError: (err) => {
+        if (err.code === 'password_change_required') { passwordChangeStep(); return true; }
+        if (err.status === 401 && !['invalid_otp', 'sms_over', 'locked'].includes(err.code)) { sessionLost(err); return true; }
+        return false;
+      },
+      alt: [pushButton(methods), codeButton(methods)],
+    });
+    stop = w.stop;
+    fill(stage, ...head('Подтвердите вход', 'Пароль принят. Остался второй фактор.'), w.el);
+    w.input.focus();
   }
 
   function codeStep(methods) {
@@ -113,7 +135,7 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
       h('div', { class: 'field' }, h('label', { for: 'lg-code', text: totp ? 'Код из приложения' : 'Аварийный код' }), code,
         h('p', { class: 'hint', id: 'lg-code-h', text: totp ? 'Шесть цифр из приложения-аутентификатора. Аварийный код, выданный на сервере, тоже подходит.' : 'Одноразовый код, выданный на сервере командой mfagatectl emergency.' })),
       errBox, submit,
-      methods.includes('push') ? h('div', { class: 'auth-alt' }, button('Отправить запрос на телефон', { kind: 'ghost', iconName: 'smartphone', onClick: () => pushStep(methods) })) : null);
+      methods.includes('push') || methods.includes('sms') ? h('div', { class: 'auth-alt' }, pushButton(methods), smsButton(methods)) : null);
     frm.addEventListener('submit', (e) => {
       e.preventDefault();
       clear(errBox);
@@ -132,6 +154,22 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
     code.focus();
   }
 
+  function keyStep(methods) {
+    stop();
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const go = button('Использовать ключ', { kind: 'primary', iconName: 'fingerprint', onClick: () => busy(go, async () => {
+      clear(errBox);
+      try { finish(await post('/auth/mfa/key', await useKey(await post('/auth/mfa/key/begin')))); } catch (err) {
+        if (err.status === 401) return sessionLost(err);
+        errBox.append(notice('error', err.message));
+      }
+    }) });
+    fill(stage, ...head('Подтвердите вход', 'Вставьте USB-ключ и коснитесь его или подтвердите отпечатком, лицом или ПИН-кодом компьютера.'), h('div', { class: 'auth-panel' }, errBox, go,
+      h('div', { class: 'auth-alt' }, pushButton(methods), smsButton(methods),
+        button('Ввести код', { kind: 'ghost', iconName: 'key', onClick: () => codeStep(methods) }))));
+    go.focus();
+  }
+
   function pushStep(methods) {
     stop();
     const w = pushWait({
@@ -147,7 +185,7 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
         return false;
       },
       // без TOTP — для аварийного кода (mfagatectl emergency), иначе при потерянном телефоне его некуда ввести
-      alt: button(methods.includes('totp') ? 'Ввести код вместо этого' : 'Ввести аварийный код', { kind: 'ghost', iconName: 'key', onClick: () => codeStep(methods) }),
+      alt: [codeButton(methods), smsButton(methods)],
     });
     stop = w.stop;
     fill(stage, ...head('Подтвердите вход', 'Пароль принят. Остался второй фактор.'), w.el);

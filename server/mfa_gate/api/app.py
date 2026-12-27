@@ -7,17 +7,20 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from ..config import INTERNAL_PORT, settings
+from ..config import INTERNAL_PORT, METRICS_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
 from ..db import sessionmaker
-from ..services import events
-from . import auth, device, manage, portal, sso
+from ..services import events, metrics
+from . import auth, branding, device, gate, ldap_proxy, manage, notify, portal, roles, sso, user_csv
 
 log = logging.getLogger("mfa_gate.api")
+DEVICE_PATHS = ("/api/device/", "/health/")
+# что отдаёт порт, на который приходит веб-шлюз из интернета: кабинет без панели и REST API; всё остальное — 404
+WEB_PATHS = ("/api/device/", "/api/v1/portal/", "/assets/", "/sso/", "/.well-known/openid-configuration")
 
 
 @asynccontextmanager
@@ -25,6 +28,10 @@ async def lifespan(_app: FastAPI):
     events.hub.start()
     yield
     await events.hub.stop()
+
+
+def _port(request: Request) -> int | None:
+    return (request.scope.get("server") or (None, None))[1]
 
 
 def create_app() -> FastAPI:
@@ -55,16 +62,24 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def device_host_only(request: Request, call_next):
         # внешний адрес телефонов отдаёт только Device API: ошибка в конфигурации прокси не откроет портал и панель из интернета
-        if split_hosts and (request.headers.get("host") or "").split(":")[0].rstrip(".").lower() == device_host \
-                and not request.url.path.startswith(("/api/device/", "/health/")):
+        if split_hosts and _port(request) not in (WEB_PORT, WEB_CONTROL_PORT, METRICS_PORT) \
+                and (request.headers.get("host") or "").split(":")[0].rstrip(".").lower() == device_host and not request.url.path.startswith(DEVICE_PATHS):
             return JSONResponse({"code": "not_found", "message": "Не найдено"}, status_code=404)
         return await call_next(request)
 
     @app.middleware("http")
-    async def internal_port_only(request: Request, call_next):
+    async def paths_of_port(request: Request, call_next):
         # порт берётся из самого соединения: заголовком Host или X-Forwarded-* его не подделать
-        if cfg.published_internal and (request.scope.get("server") or (None, None))[1] != INTERNAL_PORT \
-                and not request.url.path.startswith(("/api/device/", "/health/")):
+        port, path = _port(request), request.url.path
+        if port == WEB_CONTROL_PORT:
+            ok = path.startswith("/gate/")
+        elif port == METRICS_PORT or path == "/metrics":   # только метрики, и только на своём порту
+            ok = port == METRICS_PORT and path == "/metrics"
+        elif port == WEB_PORT:
+            ok = path == "/" or path.startswith(WEB_PATHS)
+        else:
+            ok = not path.startswith("/gate/") and (not cfg.published_internal or port == INTERNAL_PORT or path.startswith(DEVICE_PATHS))
+        if not ok:
             return JSONResponse({"code": "not_found", "message": "Не найдено"}, status_code=404)
         return await call_next(request)
 
@@ -94,11 +109,22 @@ def create_app() -> FastAPI:
             return JSONResponse({"status": "error", "database": "unavailable"}, status_code=503)
         return {"status": "ok", "version": cfg.version, "events": events.hub.connected}
 
+    @app.get("/metrics", include_in_schema=False)
+    async def prometheus():
+        async with sessionmaker()() as session:
+            return PlainTextResponse(await metrics.render(session), media_type="text/plain; version=0.0.4; charset=utf-8")
+
     app.include_router(auth.router)
+    app.include_router(user_csv.router)   # раньше manage: иначе export.csv сочли бы номером пользователя
     app.include_router(manage.router)
+    app.include_router(notify.router)
+    app.include_router(roles.router)
+    app.include_router(branding.router)
+    app.include_router(ldap_proxy.router)
     app.include_router(device.router)
     app.include_router(portal.router)
     app.include_router(sso.router)
+    app.include_router(gate.router)
 
     static = Path(cfg.static_dir)
     if static.is_dir():

@@ -3,7 +3,7 @@
  "info": {
   "title": "MFA Gate API",
   "description": "REST API MFA Gate. Интеграции: Basic-аутентификация `key_id:secret` API-клиента, права — scopes. Панель управления использует те же методы с сессией администратора.",
-  "version": "0.8.2"
+  "version": "0.9.0"
  },
  "paths": {
   "/health/live": {
@@ -163,6 +163,64 @@
     }
    }
   },
+  "/api/v1/auth/mfa/key/begin": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Mfa Key Begin",
+    "operationId": "mfa_key_begin_api_v1_auth_mfa_key_begin_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/auth/mfa/key": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Mfa Key",
+    "operationId": "mfa_key_api_v1_auth_mfa_key_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/KeyAnswer"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/auth/mfa/push": {
    "post": {
     "tags": [
@@ -213,6 +271,77 @@
       }
      }
     ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/auth/mfa/sms": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Mfa Sms",
+    "description": "Код по SMS для входа в панель; работает, только если это разрешено в настройках SMS.",
+    "operationId": "mfa_sms_api_v1_auth_mfa_sms_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/auth/mfa/sms/{request_id}": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Mfa Sms Answer",
+    "operationId": "mfa_sms_answer_api_v1_auth_mfa_sms__request_id__post",
+    "parameters": [
+     {
+      "name": "request_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Request Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CodeIn"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -490,6 +619,65 @@
     }
    }
   },
+  "/api/v1/users/export.csv": {
+   "get": {
+    "tags": [
+     "users"
+    ],
+    "summary": "Export Users",
+    "operationId": "export_users_api_v1_users_export_csv_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/users/import": {
+   "post": {
+    "tags": [
+     "users"
+    ],
+    "summary": "Import Users",
+    "description": "Загрузка пользователей из CSV: login, display_name, email, phone, groups (через |), status, password (только новым).",
+    "operationId": "import_users_api_v1_users_import_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ImportIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/users": {
    "get": {
     "tags": [
@@ -539,6 +727,42 @@
         }
        ],
        "title": "Factor"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "enum": [
+          "never",
+          "stale",
+          "locked",
+          "disabled"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "never — ни разу не входили; stale — не входили days дней",
+       "title": "State"
+      },
+      "description": "never — ни разу не входили; stale — не входили days дней"
+     },
+     {
+      "name": "days",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 3650,
+       "minimum": 1,
+       "default": 90,
+       "title": "Days"
       }
      },
      {
@@ -950,6 +1174,105 @@
     }
    }
   },
+  "/api/v1/users/{user_id}/keys/{key_id}": {
+   "delete": {
+    "tags": [
+     "devices"
+    ],
+    "summary": "Key Delete",
+    "description": "Удалить ключ безопасности сотрудника.",
+    "operationId": "key_delete_api_v1_users__user_id__keys__key_id__delete",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "key_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Key Id"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/users/{user_id}/totp/token": {
+   "post": {
+    "tags": [
+     "devices"
+    ],
+    "summary": "Totp Token",
+    "description": "Привязать сотруднику аппаратный токен. Код проверяется сразу: так видно, что секрет введён верно и часы токена не ушли.",
+    "operationId": "totp_token_api_v1_users__user_id__totp_token_post",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TokenIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/users/{user_id}/totp/{factor_id}/confirm": {
    "post": {
     "tags": [
@@ -1089,6 +1412,80 @@
     "responses": {
      "204": {
       "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/users/{user_id}/access": {
+   "get": {
+    "tags": [
+     "users"
+    ],
+    "summary": "User Access",
+    "description": "Что получится, если сотрудник с верным паролем войдёт на каждый ресурс с этого адреса в это время.",
+    "operationId": "user_access_api_v1_users__user_id__access_get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "ip",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 64,
+       "description": "Адрес сотрудника; пусто — неизвестен",
+       "default": "",
+       "title": "Ip"
+      },
+      "description": "Адрес сотрудника; пусто — неизвестен"
+     },
+     {
+      "name": "at",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date-time"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Когда; без пояса — местное время организации, пусто — сейчас",
+       "title": "At"
+      },
+      "description": "Когда; без пояса — местное время организации, пусто — сейчас"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
      },
      "422": {
       "description": "Validation Error",
@@ -1480,6 +1877,46 @@
     }
    }
   },
+  "/api/v1/resources/saml-metadata": {
+   "post": {
+    "tags": [
+     "resources"
+    ],
+    "summary": "Read Saml Metadata",
+    "description": "Разобрать метаданные сайта: Entity ID, адреса ACS и выхода для формы. Ничего не сохраняет.",
+    "operationId": "read_saml_metadata_api_v1_resources_saml_metadata_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MetadataIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/resources/{resource_id}/sso-secret": {
    "post": {
     "tags": [
@@ -1508,6 +1945,63 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/gateway": {
+   "get": {
+    "tags": [
+     "resources"
+    ],
+    "summary": "Get Gateway",
+    "description": "Внешний адрес, доступны ли рабочие столы и открытые сейчас сеансы сайтов, рабочих столов и терминалов.",
+    "operationId": "get_gateway_api_v1_gateway_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/gateway/sessions/{session_id}": {
+   "delete": {
+    "tags": [
+     "resources"
+    ],
+    "summary": "Close Gateway Session",
+    "description": "Закрыть сеанс. Сайт закроется за 10 секунд, рабочий стол — за 15; войти снова сотрудник сможет, если правила разрешают.",
+    "operationId": "close_gateway_session_api_v1_gateway_sessions__session_id__delete",
+    "parameters": [
+     {
+      "name": "session_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{16}$",
+       "title": "Session Id"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
      },
      "422": {
       "description": "Validation Error",
@@ -1845,6 +2339,63 @@
     }
    }
   },
+  "/api/v1/organization": {
+   "get": {
+    "tags": [
+     "policies"
+    ],
+    "summary": "Get Organization",
+    "description": "Часовой пояс организации: по нему считаются дни и часы в правилах входа и даты в журналах. Сверка числа при подтверждении на телефоне:\nold_phones — у скольких активных телефонов приложение ещё не умеет спросить число.",
+    "operationId": "get_organization_api_v1_organization_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "policies"
+    ],
+    "summary": "Put Organization",
+    "operationId": "put_organization_api_v1_organization_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OrganizationIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/policies": {
    "get": {
     "tags": [
@@ -2127,6 +2678,110 @@
     }
    }
   },
+  "/api/v1/ldap/{directory_id}/sync": {
+   "put": {
+    "tags": [
+     "ldap"
+    ],
+    "summary": "Update Sync",
+    "description": "Расписание синхронизации. После сохранения первый запуск — в течение минуты.",
+    "operationId": "update_sync_api_v1_ldap__directory_id__sync_put",
+    "parameters": [
+     {
+      "name": "directory_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Directory Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SyncIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ldap/{directory_id}/sync/preview": {
+   "post": {
+    "tags": [
+     "ldap"
+    ],
+    "summary": "Preview Sync",
+    "description": "Что изменил бы запуск с такими настройками. Ничего не сохраняет и не меняет.",
+    "operationId": "preview_sync_api_v1_ldap__directory_id__sync_preview_post",
+    "parameters": [
+     {
+      "name": "directory_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Directory Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SyncIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/ldap/{directory_id}/diagnose": {
    "post": {
     "tags": [
@@ -2187,6 +2842,29 @@
     "operationId": "list_requests_api_v1_auth_requests_get",
     "parameters": [
      {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1,
+       "title": "Page"
+      }
+     },
+     {
+      "name": "size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Size"
+      }
+     },
+     {
       "name": "login",
       "in": "query",
       "required": false,
@@ -2227,29 +2905,241 @@
       }
      },
      {
-      "name": "page",
+      "name": "method",
       "in": "query",
       "required": false,
       "schema": {
-       "type": "integer",
-       "minimum": 1,
-       "default": 1,
-       "title": "Page"
+       "type": "string",
+       "default": "",
+       "title": "Method"
       }
      },
      {
-      "name": "size",
+      "name": "resource",
       "in": "query",
       "required": false,
       "schema": {
-       "type": "integer",
-       "maximum": 200,
-       "minimum": 1,
-       "default": 50,
-       "title": "Size"
+       "type": "string",
+       "description": "Часть названия ресурса",
+       "default": "",
+       "title": "Resource"
+      },
+      "description": "Часть названия ресурса"
+     },
+     {
+      "name": "date_from",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Date From"
+      }
+     },
+     {
+      "name": "date_to",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Date To"
       }
      }
     ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/auth-requests/export.csv": {
+   "get": {
+    "tags": [
+     "requests"
+    ],
+    "summary": "Export Requests",
+    "operationId": "export_requests_api_v1_auth_requests_export_csv_get",
+    "parameters": [
+     {
+      "name": "login",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Login"
+      }
+     },
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Status"
+      }
+     },
+     {
+      "name": "channel",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Channel"
+      }
+     },
+     {
+      "name": "reason",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Reason"
+      }
+     },
+     {
+      "name": "method",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Method"
+      }
+     },
+     {
+      "name": "resource",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "description": "Часть названия ресурса",
+       "default": "",
+       "title": "Resource"
+      },
+      "description": "Часть названия ресурса"
+     },
+     {
+      "name": "date_from",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Date From"
+      }
+     },
+     {
+      "name": "date_to",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Date To"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/auth-requests/{request_id}/skip": {
+   "post": {
+    "tags": [
+     "requests"
+    ],
+    "summary": "Skip Request",
+    "description": "Пропустить один ожидающий вход без второго фактора: сотрудник без телефона, личность проверена иначе.",
+    "operationId": "skip_request_api_v1_auth_requests__request_id__skip_post",
+    "parameters": [
+     {
+      "name": "request_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Request Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SkipIn"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -2324,6 +3214,29 @@
     "operationId": "list_audit_api_v1_audit_get",
     "parameters": [
      {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1,
+       "title": "Page"
+      }
+     },
+     {
+      "name": "size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Size"
+      }
+     },
+     {
       "name": "event",
       "in": "query",
       "required": false,
@@ -2364,26 +3277,59 @@
       }
      },
      {
-      "name": "page",
+      "name": "method",
       "in": "query",
       "required": false,
       "schema": {
-       "type": "integer",
-       "minimum": 1,
-       "default": 1,
-       "title": "Page"
+       "type": "string",
+       "default": "",
+       "title": "Method"
       }
      },
      {
-      "name": "size",
+      "name": "resource",
       "in": "query",
       "required": false,
       "schema": {
-       "type": "integer",
-       "maximum": 200,
-       "minimum": 1,
-       "default": 50,
-       "title": "Size"
+       "type": "string",
+       "description": "Часть названия ресурса или другого объекта",
+       "default": "",
+       "title": "Resource"
+      },
+      "description": "Часть названия ресурса или другого объекта"
+     },
+     {
+      "name": "date_from",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Date From"
+      }
+     },
+     {
+      "name": "date_to",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Date To"
       }
      }
     ],
@@ -2455,6 +3401,62 @@
        "type": "string",
        "default": "",
        "title": "Result"
+      }
+     },
+     {
+      "name": "method",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Method"
+      }
+     },
+     {
+      "name": "resource",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "description": "Часть названия ресурса или другого объекта",
+       "default": "",
+       "title": "Resource"
+      },
+      "description": "Часть названия ресурса или другого объекта"
+     },
+     {
+      "name": "date_from",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Date From"
+      }
+     },
+     {
+      "name": "date_to",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Date To"
       }
      }
     ],
@@ -2671,6 +3673,103 @@
     }
    }
   },
+  "/api/v1/sms": {
+   "get": {
+    "tags": [
+     "sms"
+    ],
+    "summary": "Get Sms",
+    "description": "Настройки SMS-шлюза. Ключ не возвращается.",
+    "operationId": "get_sms_api_v1_sms_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "sms"
+    ],
+    "summary": "Put Sms",
+    "operationId": "put_sms_api_v1_sms_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SmsIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/sms/test": {
+   "post": {
+    "tags": [
+     "sms"
+    ],
+    "summary": "Test Sms",
+    "description": "Проверочное сообщение по сохранённым настройкам, даже если способ ещё выключен.",
+    "operationId": "test_sms_api_v1_sms_test_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SmsProbeIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/dashboard": {
    "get": {
     "tags": [
@@ -2722,6 +3821,778 @@
       "content": {
        "application/json": {
         "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notifications": {
+   "get": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Get Notifications",
+    "description": "Настройки уведомлений, состояние отправки и последние сообщения. Пароль почты не возвращается.",
+    "operationId": "get_notifications_api_v1_notifications_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notifications/mail": {
+   "put": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Put Mail",
+    "operationId": "put_mail_api_v1_notifications_mail_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MailIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notifications/messages": {
+   "put": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Put Messages",
+    "description": "Приглашение и письма сотрудникам.",
+    "operationId": "put_messages_api_v1_notifications_messages_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Messages"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notifications/alerts": {
+   "put": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Put Alerts",
+    "description": "Сообщения администраторам.",
+    "operationId": "put_alerts_api_v1_notifications_alerts_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Alerts"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notifications/syslog": {
+   "put": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Put Syslog",
+    "description": "Отправка журнала. После включения уходят только новые события.",
+    "operationId": "put_syslog_api_v1_notifications_syslog_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Syslog"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notifications/test/{what}": {
+   "post": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Probe",
+    "description": "Проверочная отправка по сохранённым настройкам: отправляет worker, ответ — итог по каждому получателю.",
+    "operationId": "probe_api_v1_notifications_test__what__post",
+    "parameters": [
+     {
+      "name": "what",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "mail",
+        "alerts",
+        "syslog"
+       ],
+       "type": "string",
+       "title": "What"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ProbeIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notifications/preview": {
+   "post": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Preview",
+    "description": "Как будет выглядеть приглашение для сотрудника Ивана Петрова.",
+    "operationId": "preview_api_v1_notifications_preview_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PreviewIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notifications/invites": {
+   "get": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Invite Info",
+    "description": "Сколько писем уйдёт всем без второго фактора и текст письма для ручной рассылки.",
+    "operationId": "invite_info_api_v1_notifications_invites_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Send Invites",
+    "description": "Ставит приглашения в очередь. Письмо не заменяет пароль: в нём адрес кабинета и, если отмечено, сообщение о разрешении.",
+    "operationId": "send_invites_api_v1_notifications_invites_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/InviteIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/roles": {
+   "get": {
+    "tags": [
+     "roles"
+    ],
+    "summary": "List Roles",
+    "description": "Свои роли. code — значение admin_role сотрудника.",
+    "operationId": "list_roles_api_v1_roles_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "roles"
+    ],
+    "summary": "Create Role",
+    "operationId": "create_role_api_v1_roles_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RoleIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/roles/{role_id}": {
+   "put": {
+    "tags": [
+     "roles"
+    ],
+    "summary": "Update Role",
+    "description": "Действует сразу, в том числе в открытых сеансах администраторов с этой ролью.",
+    "operationId": "update_role_api_v1_roles__role_id__put",
+    "parameters": [
+     {
+      "name": "role_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Role Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RoleIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "roles"
+    ],
+    "summary": "Delete Role",
+    "operationId": "delete_role_api_v1_roles__role_id__delete",
+    "parameters": [
+     {
+      "name": "role_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Role Id"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/branding": {
+   "get": {
+    "tags": [
+     "branding"
+    ],
+    "summary": "Get Branding",
+    "description": "adjusted — темы (light, dark), в которых цвет сдвинут ради контраста.",
+    "operationId": "get_branding_api_v1_branding_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "branding"
+    ],
+    "summary": "Put Branding",
+    "operationId": "put_branding_api_v1_branding_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/BrandingIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/brand.css": {
+   "get": {
+    "tags": [
+     "branding"
+    ],
+    "summary": "Brand Css",
+    "description": "Цвет организации поверх app.css. Без входа: нужен уже на странице входа.",
+    "operationId": "brand_css_api_v1_portal_brand_css_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/logo": {
+   "get": {
+    "tags": [
+     "branding"
+    ],
+    "summary": "Logo",
+    "operationId": "logo_api_v1_portal_logo_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ldap-proxy": {
+   "get": {
+    "tags": [
+     "ldap-proxy"
+    ],
+    "summary": "List Clients",
+    "description": "Включён ли посредник, его порты и сертификат, подключённые программы.",
+    "operationId": "list_clients_api_v1_ldap_proxy_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "ldap-proxy"
+    ],
+    "summary": "Create Client",
+    "operationId": "create_client_api_v1_ldap_proxy_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ProxyClientIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ldap-proxy/certificate": {
+   "put": {
+    "tags": [
+     "ldap-proxy"
+    ],
+    "summary": "Put Certificate",
+    "description": "Свой сертификат. Посредник начнёт предъявлять его в течение 10 секунд, открытые соединения не прерываются.",
+    "operationId": "put_certificate_api_v1_ldap_proxy_certificate_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CertificateIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "ldap-proxy"
+    ],
+    "summary": "Reset Certificate",
+    "description": "Новый самоподписанный сертификат вместо текущего.",
+    "operationId": "reset_certificate_api_v1_ldap_proxy_certificate_delete",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ldap-proxy/{client_id}": {
+   "put": {
+    "tags": [
+     "ldap-proxy"
+    ],
+    "summary": "Update Client",
+    "operationId": "update_client_api_v1_ldap_proxy__client_id__put",
+    "parameters": [
+     {
+      "name": "client_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Client Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ProxyClientIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "ldap-proxy"
+    ],
+    "summary": "Delete Client",
+    "operationId": "delete_client_api_v1_ldap_proxy__client_id__delete",
+    "parameters": [
+     {
+      "name": "client_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Client Id"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
        }
       }
      }
@@ -3033,7 +4904,7 @@
      "portal"
     ],
     "summary": "App Download",
-    "description": "Android-приложение той же версии, что и сервер: ссылки на APK и QR-коды для скачивания с экрана компьютера. Без входа.",
+    "description": "Android-приложение той же версии, что и сервер: ссылки на APK и QR-коды для скачивания с экрана компьютера; вид страниц входа. Без входа.",
     "operationId": "app_download_api_v1_portal_app_get",
     "responses": {
      "200": {
@@ -3118,6 +4989,46 @@
       "content": {
        "application/json": {
         "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/sso/logout": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Sso Logout",
+    "description": "Сайт попросил закончить и общий сеанс: закрывает кабинет с открытыми из него сайтами и возвращает адрес, куда вернуть браузер.",
+    "operationId": "sso_logout_api_v1_portal_sso_logout_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SsoOutIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
        }
       }
      }
@@ -3263,6 +5174,275 @@
     }
    }
   },
+  "/api/v1/portal/mfa/sms": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Mfa Sms",
+    "description": "Отправляет код по SMS на номер из карточки. Повтор раньше чем через минуту нового сообщения не отправляет.",
+    "operationId": "mfa_sms_api_v1_portal_mfa_sms_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/mfa/sms/{request_id}": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Mfa Sms Answer",
+    "operationId": "mfa_sms_answer_api_v1_portal_mfa_sms__request_id__post",
+    "parameters": [
+     {
+      "name": "request_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Request Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CodeIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/password/reset/code": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Reset By Code",
+    "description": "«Не помню пароль»: логин и код из приложения вместо пароля.",
+    "operationId": "reset_by_code_api_v1_portal_password_reset_code_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ResetCodeIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/password/reset/push": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Reset By Push",
+    "description": "Запрос на телефон. Ответ одинаков для любого логина: если подтвердить некому, запрос просто «истечёт».",
+    "operationId": "reset_by_push_api_v1_portal_password_reset_push_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ResetIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/password/reset/wait": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Reset Wait",
+    "description": "Ждёт подтверждения. Отказ на телефоне выглядит как молчание: он выдал бы, что логин существует.",
+    "operationId": "reset_wait_api_v1_portal_password_reset_wait_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ResetWaitIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/password/unlock": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Password Unlock",
+    "description": "Пароль помнят, но домен заблокировал запись: после подтверждения телефоном или кодом снимается только блокировка.",
+    "operationId": "password_unlock_api_v1_portal_password_unlock_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/password": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Password Rules",
+    "description": "Требования домена к новому паролю.",
+    "operationId": "password_rules_api_v1_portal_password_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Password Change",
+    "description": "Новый доменный пароль. Свой и истёкший — со старым паролем; забытый — без него, после подтверждения телефоном или кодом.",
+    "operationId": "password_change_api_v1_portal_password_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NewPasswordIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/portal/sso": {
    "get": {
     "tags": [
@@ -3357,6 +5537,256 @@
       "content": {
        "application/json": {
         "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/desk/{resource_id}": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Desk Info",
+    "description": "Что спросить перед подключением. Закрытый для сотрудника ресурс неотличим от несуществующего.",
+    "operationId": "desk_info_api_v1_portal_desk__resource_id__get",
+    "parameters": [
+     {
+      "name": "resource_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Resource Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Desk Enter",
+    "description": "Одноразовый билет для WebSocket: пароль уходит в него зашифрованным и стирается при подключении.",
+    "operationId": "desk_enter_api_v1_portal_desk__resource_id__post",
+    "parameters": [
+     {
+      "name": "resource_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Resource Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DeskIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/mfa/key/begin": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Mfa Key Begin",
+    "description": "Вызов для ключа безопасности: его подписывает сам ключ, браузер добавляет адрес страницы.",
+    "operationId": "mfa_key_begin_api_v1_portal_mfa_key_begin_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/mfa/key": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Mfa Key",
+    "operationId": "mfa_key_api_v1_portal_mfa_key_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/KeyAnswer"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/keys/begin": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Key Begin",
+    "operationId": "key_begin_api_v1_portal_keys_begin_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/keys": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Key Add",
+    "operationId": "key_add_api_v1_portal_keys_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/KeyIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/keys/{key_id}": {
+   "delete": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Key Delete",
+    "operationId": "key_delete_api_v1_portal_keys__key_id__delete",
+    "parameters": [
+     {
+      "name": "key_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Key Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
        }
       }
      }
@@ -3814,6 +6244,12 @@
       "title": "Choose",
       "description": "Приложение умеет спросить: при нескольких способах вернётся status=choice и methods",
       "default": false
+     },
+     "number": {
+      "type": "boolean",
+      "title": "Number",
+      "description": "Приложение покажет сотруднику число из поля number ответа: его спросит телефон, если включена сверка числа",
+      "default": false
      }
     },
     "type": "object",
@@ -3822,6 +6258,87 @@
     ],
     "title": "AccessRequestIn"
    },
+   "Alerts": {
+    "properties": {
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": false
+     },
+     "events": {
+      "items": {
+       "type": "string",
+       "enum": [
+        "locked",
+        "denied",
+        "admin_login",
+        "emergency",
+        "changes",
+        "service"
+       ]
+      },
+      "type": "array",
+      "title": "Events",
+      "default": [
+       "locked",
+       "denied",
+       "admin_login",
+       "emergency",
+       "changes",
+       "service"
+      ]
+     },
+     "channels": {
+      "items": {
+       "type": "string",
+       "enum": [
+        "email",
+        "telegram",
+        "max"
+       ]
+      },
+      "type": "array",
+      "title": "Channels",
+      "default": [
+       "email",
+       "telegram",
+       "max"
+      ]
+     },
+     "recipients": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "title": "Recipients",
+      "description": "Кому из администраторов; пусто — всем",
+      "default": []
+     },
+     "emails": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 20,
+      "title": "Emails",
+      "description": "Дополнительные адреса, например общий ящик",
+      "default": []
+     },
+     "minutes": {
+      "type": "integer",
+      "maximum": 1440.0,
+      "minimum": 1.0,
+      "title": "Minutes",
+      "description": "Об одном и том же — не чаще раза в столько минут",
+      "default": 15
+     }
+    },
+    "type": "object",
+    "title": "Alerts",
+    "description": "Сообщения администраторам."
+   },
    "AnswerIn": {
     "properties": {
      "code": {
@@ -3829,7 +6346,13 @@
       "maxLength": 64,
       "minLength": 3,
       "title": "Code",
-      "description": "Код, а при status=choice — ещё и выбранный способ: push, telegram или max"
+      "description": "Код, а при status=choice — ещё и выбранный способ: push, telegram, max или sms"
+     },
+     "number": {
+      "type": "boolean",
+      "title": "Number",
+      "description": "То же, что в запросе доступа: приложение покажет число из ответа",
+      "default": false
      }
     },
     "type": "object",
@@ -3888,6 +6411,89 @@
     ],
     "title": "ApiClientIn"
    },
+   "BrandingIn": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 60,
+      "title": "Name",
+      "description": "Вместо «MFA Gate» в кабинете и на страницах входа",
+      "default": ""
+     },
+     "color": {
+      "type": "string",
+      "pattern": "^(#[0-9a-fA-F]{6})?$",
+      "title": "Color",
+      "description": "Основной цвет: #0a7d5a; пусто — обычный синий",
+      "default": ""
+     },
+     "contact": {
+      "type": "string",
+      "maxLength": 200,
+      "title": "Contact",
+      "description": "К кому обратиться: «Служба поддержки, с 9 до 18»",
+      "default": ""
+     },
+     "phone": {
+      "type": "string",
+      "maxLength": 40,
+      "pattern": "^[0-9+()\\-., доб]*$",
+      "title": "Phone",
+      "default": ""
+     },
+     "email": {
+      "type": "string",
+      "maxLength": 255,
+      "title": "Email",
+      "default": ""
+     },
+     "url": {
+      "type": "string",
+      "maxLength": 500,
+      "pattern": "^(https?://[^\\s\\\"'<>]+)?$",
+      "title": "Url",
+      "description": "Страница поддержки",
+      "default": ""
+     },
+     "logo": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 300000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Logo",
+      "description": "PNG или SVG до 200 КБ в base64; пустая строка — убрать, не указан — оставить прежний"
+     }
+    },
+    "type": "object",
+    "title": "BrandingIn"
+   },
+   "CertificateIn": {
+    "properties": {
+     "certificate": {
+      "type": "string",
+      "maxLength": 65536,
+      "title": "Certificate",
+      "description": "PEM: сертификат сервера, за ним промежуточные"
+     },
+     "key": {
+      "type": "string",
+      "maxLength": 16384,
+      "title": "Key",
+      "description": "Закрытый ключ PEM без пароля; обратно не выдаётся"
+     }
+    },
+    "type": "object",
+    "required": [
+     "certificate",
+     "key"
+    ],
+    "title": "CertificateIn"
+   },
    "CodeIn": {
     "properties": {
      "code": {
@@ -3914,6 +6520,20 @@
       "type": "string",
       "maxLength": 256,
       "title": "Signature"
+     },
+     "number": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 99.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Number",
+      "description": "Число с экрана входа, если в запросе number_required"
      }
     },
     "type": "object",
@@ -3922,6 +6542,158 @@
      "signature"
     ],
     "title": "DecisionIn"
+   },
+   "DeskIn": {
+    "properties": {
+     "login": {
+      "type": "string",
+      "maxLength": 255,
+      "title": "Login",
+      "default": ""
+     },
+     "password": {
+      "type": "string",
+      "maxLength": 256,
+      "title": "Password",
+      "default": ""
+     },
+     "width": {
+      "type": "integer",
+      "maximum": 8192.0,
+      "minimum": 200.0,
+      "title": "Width",
+      "default": 1280
+     },
+     "height": {
+      "type": "integer",
+      "maximum": 8192.0,
+      "minimum": 200.0,
+      "title": "Height",
+      "default": 720
+     },
+     "dpi": {
+      "type": "integer",
+      "maximum": 384.0,
+      "minimum": 48.0,
+      "title": "Dpi",
+      "default": 96
+     },
+     "timezone": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_+/\\-]*$",
+      "title": "Timezone",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "title": "DeskIn"
+   },
+   "DeskSettings": {
+    "properties": {
+     "host": {
+      "type": "string",
+      "maxLength": 253,
+      "title": "Host",
+      "description": "Имя или адрес компьютера в сети компании"
+     },
+     "port": {
+      "type": "integer",
+      "maximum": 65535.0,
+      "minimum": 0.0,
+      "title": "Port",
+      "description": "0 — обычный: 3389 для RDP, 22 для SSH",
+      "default": 0
+     },
+     "login_mode": {
+      "type": "string",
+      "enum": [
+       "ask",
+       "saved"
+      ],
+      "title": "Login Mode",
+      "description": "ask — сотрудник вводит логин и пароль сам; saved — одна сохранённая запись на всех",
+      "default": "ask"
+     },
+     "username": {
+      "type": "string",
+      "maxLength": 255,
+      "title": "Username",
+      "default": ""
+     },
+     "secret": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 20000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Secret",
+      "description": "Пароль или закрытый ключ SSH для saved. Не указан — прежний; в ответах не возвращается"
+     },
+     "domain": {
+      "type": "string",
+      "maxLength": 255,
+      "title": "Domain",
+      "description": "RDP: домен, если его нет в логине",
+      "default": ""
+     },
+     "fingerprint": {
+      "type": "string",
+      "maxLength": 300,
+      "title": "Fingerprint",
+      "description": "RDP: отпечаток сертификата; пусто — не проверяется",
+      "default": ""
+     },
+     "host_key": {
+      "type": "string",
+      "maxLength": 4000,
+      "title": "Host Key",
+      "description": "SSH: открытый ключ сервера, строка из ssh-keyscan; пусто — не проверяется",
+      "default": ""
+     },
+     "copy_out": {
+      "type": "boolean",
+      "title": "Copy Out",
+      "description": "Разрешить копировать текст с удалённого компьютера",
+      "default": false
+     },
+     "paste_in": {
+      "type": "boolean",
+      "title": "Paste In",
+      "description": "Разрешить вставлять текст на удалённый компьютер",
+      "default": true
+     },
+     "sound": {
+      "type": "boolean",
+      "title": "Sound",
+      "default": false
+     },
+     "layout": {
+      "type": "string",
+      "maxLength": 40,
+      "pattern": "^[a-z\\-]+$",
+      "title": "Layout",
+      "description": "RDP: раскладка клавиатуры на компьютере",
+      "default": "en-us-qwerty"
+     },
+     "session_hours": {
+      "type": "integer",
+      "maximum": 24.0,
+      "minimum": 1.0,
+      "title": "Session Hours",
+      "default": 8
+     }
+    },
+    "type": "object",
+    "required": [
+     "host"
+    ],
+    "title": "DeskSettings",
+    "description": "Компьютер, который открывается в браузере (services/desk.py)."
    },
    "DiagnoseIn": {
     "properties": {
@@ -3998,6 +6770,75 @@
     ],
     "title": "EnrollIn"
    },
+   "GatewaySettings": {
+    "properties": {
+     "upstream": {
+      "type": "string",
+      "maxLength": 300,
+      "title": "Upstream",
+      "description": "Внутренний адрес: https://mail.example.org или http://192.0.2.10:8080"
+     },
+     "verify_tls": {
+      "type": "boolean",
+      "title": "Verify Tls",
+      "description": "Проверять сертификат внутреннего сайта",
+      "default": true
+     },
+     "ca_cert": {
+      "type": "string",
+      "maxLength": 20000,
+      "title": "Ca Cert",
+      "description": "Сертификат своего центра сертификации, PEM",
+      "default": ""
+     },
+     "inner_host": {
+      "type": "boolean",
+      "title": "Inner Host",
+      "description": "Передавать сайту его внутреннее имя вместо внешнего (заголовок Host)",
+      "default": false
+     },
+     "send_user": {
+      "type": "boolean",
+      "title": "Send User",
+      "description": "Передавать сайту логин, имя, почту и группы (X-Remote-User, X-Remote-Name, X-Remote-Email, X-Remote-Groups)",
+      "default": false
+     },
+     "paths": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Paths",
+      "description": "Доступны только эти разделы: /owa/*; пусто — весь сайт",
+      "default": []
+     },
+     "open_paths": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Open Paths",
+      "description": "Разделы без входа и второго фактора: /webhook/*",
+      "default": []
+     },
+     "session_hours": {
+      "type": "integer",
+      "maximum": 168.0,
+      "minimum": 1.0,
+      "title": "Session Hours",
+      "description": "Через сколько часов войти заново",
+      "default": 8
+     }
+    },
+    "type": "object",
+    "required": [
+     "upstream"
+    ],
+    "title": "GatewaySettings",
+    "description": "Внутренний сайт за веб-шлюзом (services/webgate.py)."
+   },
    "GroupIn": {
     "properties": {
      "name": {
@@ -4032,6 +6873,20 @@
       "maxItems": 16,
       "title": "Radius Attributes",
       "default": []
+     },
+     "session_minutes": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 1440.0,
+        "minimum": 5.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Session Minutes",
+      "description": "Сколько минут бездействия живёт сеанс кабинета; из групп сотрудника действует меньшее"
      }
     },
     "type": "object",
@@ -4052,6 +6907,116 @@
     },
     "type": "object",
     "title": "HTTPValidationError"
+   },
+   "ImportIn": {
+    "properties": {
+     "csv": {
+      "type": "string",
+      "maxLength": 2000000,
+      "title": "Csv",
+      "description": "Содержимое файла: первая строка — названия столбцов, разделитель — точка с запятой, запятая или табуляция"
+     },
+     "apply": {
+      "type": "boolean",
+      "title": "Apply",
+      "description": "false — только показать, что изменится",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "csv"
+    ],
+    "title": "ImportIn"
+   },
+   "InviteIn": {
+    "properties": {
+     "user_ids": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "maxItems": 1000,
+      "title": "User Ids",
+      "default": []
+     },
+     "everyone": {
+      "type": "boolean",
+      "title": "Everyone",
+      "description": "Всем действующим сотрудникам без второго фактора",
+      "default": false
+     },
+     "expected": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected",
+      "description": "everyone: число писем, которое подтвердил администратор"
+     },
+     "reenroll": {
+      "type": "boolean",
+      "title": "Reenroll",
+      "description": "Разрешить настроить вход заново в течение 24 часов тем, у кого способ уже был; нужно право devices:write",
+      "default": false
+     }
+    },
+    "type": "object",
+    "title": "InviteIn"
+   },
+   "KeyAnswer": {
+    "properties": {
+     "ticket": {
+      "type": "string",
+      "maxLength": 64,
+      "title": "Ticket"
+     },
+     "response": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Response",
+      "description": "Ответ navigator.credentials в виде JSON"
+     }
+    },
+    "type": "object",
+    "required": [
+     "ticket",
+     "response"
+    ],
+    "title": "KeyAnswer"
+   },
+   "KeyIn": {
+    "properties": {
+     "ticket": {
+      "type": "string",
+      "maxLength": 64,
+      "title": "Ticket"
+     },
+     "response": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Response",
+      "description": "Ответ navigator.credentials в виде JSON"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Name",
+      "default": "Ключ безопасности"
+     }
+    },
+    "type": "object",
+    "required": [
+     "ticket",
+     "response"
+    ],
+    "title": "KeyIn"
    },
    "LdapIn": {
     "properties": {
@@ -4204,6 +7169,18 @@
       "type": "boolean",
       "title": "Enabled",
       "default": true
+     },
+     "password_change": {
+      "type": "boolean",
+      "title": "Password Change",
+      "description": "Сотрудник меняет свой доменный пароль в кабинете, в том числе истёкший",
+      "default": false
+     },
+     "password_reset": {
+      "type": "boolean",
+      "title": "Password Reset",
+      "description": "«Не помню пароль»: сброс после подтверждения телефоном или кодом",
+      "default": false
      }
     },
     "type": "object",
@@ -4236,6 +7213,118 @@
     ],
     "title": "LoginIn"
    },
+   "MailIn": {
+    "properties": {
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": false
+     },
+     "host": {
+      "type": "string",
+      "maxLength": 253,
+      "title": "Host",
+      "default": ""
+     },
+     "port": {
+      "type": "integer",
+      "maximum": 65535.0,
+      "minimum": 1.0,
+      "title": "Port",
+      "default": 587
+     },
+     "verify_tls": {
+      "type": "boolean",
+      "title": "Verify Tls",
+      "default": true
+     },
+     "ca_cert": {
+      "type": "string",
+      "maxLength": 65536,
+      "title": "Ca Cert",
+      "description": "Сертификат своего центра сертификации, PEM",
+      "default": ""
+     },
+     "security": {
+      "type": "string",
+      "enum": [
+       "starttls",
+       "tls",
+       "none"
+      ],
+      "title": "Security",
+      "default": "starttls"
+     },
+     "login": {
+      "type": "string",
+      "maxLength": 320,
+      "title": "Login",
+      "default": ""
+     },
+     "sender": {
+      "type": "string",
+      "maxLength": 320,
+      "title": "Sender",
+      "description": "Адрес отправителя",
+      "default": ""
+     },
+     "sender_name": {
+      "type": "string",
+      "maxLength": 100,
+      "title": "Sender Name",
+      "description": "Имя отправителя; пусто — название сервера",
+      "default": ""
+     },
+     "password": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 1024
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Password",
+      "description": "Пусто — оставить прежний; при смене сервера нужен заново"
+     }
+    },
+    "type": "object",
+    "title": "MailIn"
+   },
+   "Messages": {
+    "properties": {
+     "subject": {
+      "type": "string",
+      "maxLength": 200,
+      "title": "Subject",
+      "description": "Тема приглашения; пусто — стандартная",
+      "default": ""
+     },
+     "body": {
+      "type": "string",
+      "maxLength": 10000,
+      "title": "Body",
+      "description": "Текст приглашения; пусто — стандартный",
+      "default": ""
+     },
+     "auto_invite": {
+      "type": "boolean",
+      "title": "Auto Invite",
+      "description": "Приглашать новых сотрудников без второго фактора",
+      "default": false
+     },
+     "security": {
+      "type": "boolean",
+      "title": "Security",
+      "description": "Сообщать сотруднику о новом способе входа, запасном коде и отклонённом входе",
+      "default": false
+     }
+    },
+    "type": "object",
+    "title": "Messages",
+    "description": "Письма сотрудникам."
+   },
    "MessengerIn": {
     "properties": {
      "token": {
@@ -4252,6 +7341,91 @@
      "token"
     ],
     "title": "MessengerIn"
+   },
+   "MetadataIn": {
+    "properties": {
+     "xml": {
+      "type": "string",
+      "maxLength": 500000,
+      "title": "Xml"
+     }
+    },
+    "type": "object",
+    "required": [
+     "xml"
+    ],
+    "title": "MetadataIn"
+   },
+   "NewPasswordIn": {
+    "properties": {
+     "current_password": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 1024
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Current Password",
+      "description": "Не нужен только при сбросе забытого"
+     },
+     "new_password": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "New Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "new_password"
+    ],
+    "title": "NewPasswordIn"
+   },
+   "OrganizationIn": {
+    "properties": {
+     "timezone": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Timezone"
+     },
+     "number_match": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Number Match",
+      "description": "Телефон спрашивает двузначное число с экрана входа"
+     },
+     "hide_login": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Hide Login",
+      "description": "Не писать логин сотрудника в запросах Telegram и MAX"
+     }
+    },
+    "type": "object",
+    "title": "OrganizationIn",
+    "description": "Меняются только переданные поля."
    },
    "PasswordIn": {
     "properties": {
@@ -4337,7 +7511,9 @@
         "push",
         "telegram",
         "max",
-        "totp"
+        "totp",
+        "sms",
+        "webauthn"
        ]
       },
       "type": "array",
@@ -4346,7 +7522,8 @@
        "push",
        "telegram",
        "max",
-       "totp"
+       "totp",
+       "webauthn"
       ]
      },
      "on_unavailable": {
@@ -4357,6 +7534,59 @@
       ],
       "title": "On Unavailable",
       "default": "deny"
+     },
+     "networks": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 100,
+      "title": "Networks",
+      "description": "Сети сотрудника, CIDR; пусто — любые",
+      "default": []
+     },
+     "weekdays": {
+      "items": {
+       "type": "integer",
+       "maximum": 7.0,
+       "minimum": 1.0
+      },
+      "type": "array",
+      "title": "Weekdays",
+      "description": "1 — понедельник … 7 — воскресенье; пусто — любые",
+      "default": []
+     },
+     "time_from": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Time From",
+      "description": "«09:00» по часовому поясу организации; пусто — круглосуточно"
+     },
+     "time_to": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Time To",
+      "description": "Не включая. Меньше начала — до утра следующего дня"
+     },
+     "remember_hours": {
+      "type": "integer",
+      "maximum": 720.0,
+      "minimum": 0.0,
+      "title": "Remember Hours",
+      "description": "Не спрашивать второй фактор повторно на том же ресурсе с того же адреса; 0 — всегда спрашивать",
+      "default": 0
      }
     },
     "type": "object",
@@ -4364,6 +7594,112 @@
      "name"
     ],
     "title": "PolicyIn"
+   },
+   "PreviewIn": {
+    "properties": {
+     "subject": {
+      "type": "string",
+      "title": "Subject",
+      "default": ""
+     },
+     "body": {
+      "type": "string",
+      "title": "Body",
+      "default": ""
+     },
+     "reenroll": {
+      "type": "boolean",
+      "title": "Reenroll",
+      "default": false
+     }
+    },
+    "type": "object",
+    "title": "PreviewIn"
+   },
+   "ProbeIn": {
+    "properties": {
+     "to": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 320
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "To",
+      "description": "mail: кому отправить"
+     }
+    },
+    "type": "object",
+    "title": "ProbeIn"
+   },
+   "ProxyClientIn": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "addresses": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Addresses",
+      "description": "IP-адреса или сети серверов программы"
+     },
+     "directory_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Directory Id"
+     },
+     "resource_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Resource Id",
+      "description": "Пусто — ресурс с названием программы создаётся сам"
+     },
+     "service_accounts": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Service Accounts",
+      "description": "DN или логин: вход без второго фактора",
+      "default": []
+     },
+     "allow_plain": {
+      "type": "boolean",
+      "title": "Allow Plain",
+      "description": "Принимать пароль без LDAPS и StartTLS",
+      "default": false
+     },
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": true
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "addresses",
+     "directory_id"
+    ],
+    "title": "ProxyClientIn"
    },
    "PushChannel": {
     "properties": {
@@ -4445,10 +7781,34 @@
       "type": "string",
       "enum": [
        "mfa_gate",
-       "gateway"
+       "gateway",
+       "radius"
       ],
       "title": "First Factor",
+      "description": "radius — пароль проверяет другой RADIUS-сервер, см. upstream",
       "default": "mfa_gate"
+     },
+     "upstream": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/UpstreamIn"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "ask_method": {
+      "type": "boolean",
+      "title": "Ask Method",
+      "description": "Предлагать выбор способа через Access-Challenge, если у сотрудника их несколько, и показывать число для сверки",
+      "default": false
+     },
+     "offer_setup": {
+      "type": "boolean",
+      "title": "Offer Setup",
+      "description": "Нет ни одного способа подтверждения — вместо отказа показать через Access-Challenge адрес личного кабинета",
+      "default": false
      },
      "enabled": {
       "type": "boolean",
@@ -4462,6 +7822,65 @@
      "address"
     ],
     "title": "RadiusClientIn"
+   },
+   "ResetCodeIn": {
+    "properties": {
+     "login": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Login"
+     },
+     "code": {
+      "type": "string",
+      "maxLength": 8,
+      "minLength": 6,
+      "title": "Code",
+      "description": "Код из приложения; запасной код не подходит"
+     }
+    },
+    "type": "object",
+    "required": [
+     "login",
+     "code"
+    ],
+    "title": "ResetCodeIn"
+   },
+   "ResetIn": {
+    "properties": {
+     "login": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Login"
+     }
+    },
+    "type": "object",
+    "required": [
+     "login"
+    ],
+    "title": "ResetIn"
+   },
+   "ResetWaitIn": {
+    "properties": {
+     "ticket": {
+      "type": "string",
+      "maxLength": 2000,
+      "title": "Ticket"
+     },
+     "wait": {
+      "type": "integer",
+      "maximum": 25.0,
+      "minimum": 0.0,
+      "title": "Wait",
+      "default": 0
+     }
+    },
+    "type": "object",
+    "required": [
+     "ticket"
+    ],
+    "title": "ResetWaitIn"
    },
    "ResourceIn": {
     "properties": {
@@ -4511,6 +7930,187 @@
     ],
     "title": "ResourceIn"
    },
+   "RoleIn": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "permissions": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Permissions",
+      "description": "«область:read» или «область:write»; изменение включает просмотр"
+     },
+     "group_ids": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "title": "Group Ids",
+      "description": "Только сотрудники этих групп; пусто — все сотрудники",
+      "default": []
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "permissions"
+    ],
+    "title": "RoleIn"
+   },
+   "SkipIn": {
+    "properties": {
+     "reason": {
+      "type": "string",
+      "maxLength": 500,
+      "minLength": 5,
+      "title": "Reason",
+      "description": "Почему вход пропущен; попадает в журнал"
+     }
+    },
+    "type": "object",
+    "required": [
+     "reason"
+    ],
+    "title": "SkipIn"
+   },
+   "SmsIn": {
+    "properties": {
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": false
+     },
+     "panel": {
+      "type": "boolean",
+      "title": "Panel",
+      "description": "Пускать по SMS и в панель управления",
+      "default": false
+     },
+     "url": {
+      "type": "string",
+      "maxLength": 1000,
+      "title": "Url",
+      "default": ""
+     },
+     "method": {
+      "type": "string",
+      "enum": [
+       "POST",
+       "GET",
+       "PUT"
+      ],
+      "title": "Method",
+      "default": "POST"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "form",
+       "json"
+      ],
+      "title": "Format",
+      "default": "form"
+     },
+     "headers": {
+      "type": "string",
+      "maxLength": 4000,
+      "title": "Headers",
+      "description": "По одному на строку: Имя: значение",
+      "default": ""
+     },
+     "body": {
+      "type": "string",
+      "maxLength": 8000,
+      "title": "Body",
+      "description": "Форма: имя=значение по строкам. JSON: текст JSON. Подстановки {phone}, {text}, {secret}",
+      "default": "to={phone}\ntext={text}"
+     },
+     "success_code": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 299.0,
+        "minimum": 200.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Success Code",
+      "description": "Пусто — любой код 200–299"
+     },
+     "success_text": {
+      "type": "string",
+      "maxLength": 200,
+      "title": "Success Text",
+      "description": "Ответ шлюза должен содержать эту строку; пусто — не проверять",
+      "default": ""
+     },
+     "ca_cert": {
+      "type": "string",
+      "maxLength": 65536,
+      "title": "Ca Cert",
+      "description": "Сертификат своего центра сертификации, PEM",
+      "default": ""
+     },
+     "person_limit": {
+      "type": "integer",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "title": "Person Limit",
+      "description": "Сообщений в сутки одному сотруднику и на один номер",
+      "default": 10
+     },
+     "address_limit": {
+      "type": "integer",
+      "maximum": 10000.0,
+      "minimum": 1.0,
+      "title": "Address Limit",
+      "description": "Сообщений в час по входам с одного адреса",
+      "default": 100
+     },
+     "secret": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 1024
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Secret",
+      "description": "Ключ шлюза для подстановки {secret}. Не передан — оставить прежний, пустая строка — убрать"
+     }
+    },
+    "type": "object",
+    "title": "SmsIn"
+   },
+   "SmsProbeIn": {
+    "properties": {
+     "phone": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 5,
+      "title": "Phone"
+     }
+    },
+    "type": "object",
+    "required": [
+     "phone"
+    ],
+    "title": "SmsProbeIn"
+   },
    "SsoIn": {
     "properties": {
      "request": {
@@ -4543,13 +8143,30 @@
     "type": "object",
     "title": "SsoIn"
    },
+   "SsoOutIn": {
+    "properties": {
+     "request": {
+      "type": "string",
+      "maxLength": 20000,
+      "title": "Request"
+     }
+    },
+    "type": "object",
+    "required": [
+     "request"
+    ],
+    "title": "SsoOutIn"
+   },
    "SsoSettings": {
     "properties": {
      "protocol": {
       "type": "string",
       "enum": [
        "oidc",
-       "saml"
+       "saml",
+       "web",
+       "rdp",
+       "ssh"
       ],
       "title": "Protocol"
      },
@@ -4557,7 +8174,7 @@
       "type": "string",
       "maxLength": 512,
       "title": "Client Id",
-      "description": "SAML: Entity ID сайта. OpenID Connect: выдаёт MFA Gate, поле не учитывается",
+      "description": "SAML: Entity ID сайта. web: внешнее имя, mail.example.org. OpenID Connect: выдаёт MFA Gate",
       "default": ""
      },
      "redirect_uris": {
@@ -4566,9 +8183,48 @@
       },
       "type": "array",
       "maxItems": 20,
-      "minItems": 1,
       "title": "Redirect Uris",
-      "description": "Адреса возврата (redirect URI или ACS), сверяются буква в букву"
+      "description": "Адреса возврата (redirect URI или ACS), сверяются буква в букву; для web не нужны",
+      "default": []
+     },
+     "groups": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 100,
+      "title": "Groups",
+      "description": "Кому сайт виден и открывается: группы MFA Gate или домена; пусто — всем сотрудникам",
+      "default": []
+     },
+     "category": {
+      "type": "string",
+      "maxLength": 64,
+      "title": "Category",
+      "description": "Раздел каталога в личном кабинете",
+      "default": ""
+     },
+     "gateway": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/GatewaySettings"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Только для web"
+     },
+     "desk": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DeskSettings"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Только для rdp и ssh"
      },
      "public": {
       "type": "boolean",
@@ -4587,19 +8243,192 @@
       "type": "string",
       "enum": [
        "login",
-       "email"
+       "email",
+       "id"
       ],
       "title": "Name Id",
+      "description": "SAML: NameID — логин, почта или постоянный номер сотрудника",
       "default": "login"
+     },
+     "attributes": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object",
+      "maxProperties": 50,
+      "title": "Attributes",
+      "description": "SAML: свои имена атрибутов. Имя у сайта → login, name, first_name, last_name, email, phone, groups, id или =постоянное значение. Пусто — login, name, email, groups",
+      "default": {}
+     },
+     "logout_url": {
+      "type": "string",
+      "maxLength": 1024,
+      "title": "Logout Url",
+      "description": "SAML: адрес выхода (SLO) сайта, на него уходит ответ на запрос выхода",
+      "default": ""
      }
     },
     "type": "object",
     "required": [
-     "protocol",
-     "redirect_uris"
+     "protocol"
     ],
     "title": "SsoSettings",
-    "description": "Единый вход на сайт. Протокол после создания не меняется."
+    "description": "Сайт каталога: единый вход или публикация через веб-шлюз. Протокол после создания не меняется."
+   },
+   "SyncIn": {
+    "properties": {
+     "groups": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 100,
+      "title": "Groups",
+      "description": "Группы каталога (имя или DN), чьих членов заводить; вложенные учитываются",
+      "default": []
+     },
+     "hours": {
+      "type": "integer",
+      "maximum": 720.0,
+      "minimum": 0.0,
+      "title": "Hours",
+      "description": "Как часто запускать, часов; 0 — выключено",
+      "default": 0
+     },
+     "disable": {
+      "type": "boolean",
+      "title": "Disable",
+      "description": "Отключать тех, кого больше нет в группах или кто отключён в домене",
+      "default": false
+     },
+     "max_loss": {
+      "type": "integer",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "title": "Max Loss",
+      "description": "Пропало больше этой доли, % — никого не отключать и показать ошибку",
+      "default": 20
+     }
+    },
+    "type": "object",
+    "title": "SyncIn"
+   },
+   "Syslog": {
+    "properties": {
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": false
+     },
+     "host": {
+      "type": "string",
+      "maxLength": 253,
+      "title": "Host",
+      "default": ""
+     },
+     "port": {
+      "type": "integer",
+      "maximum": 65535.0,
+      "minimum": 1.0,
+      "title": "Port",
+      "default": 514
+     },
+     "verify_tls": {
+      "type": "boolean",
+      "title": "Verify Tls",
+      "default": true
+     },
+     "ca_cert": {
+      "type": "string",
+      "maxLength": 65536,
+      "title": "Ca Cert",
+      "description": "Сертификат своего центра сертификации, PEM",
+      "default": ""
+     },
+     "transport": {
+      "type": "string",
+      "enum": [
+       "udp",
+       "tcp",
+       "tls"
+      ],
+      "title": "Transport",
+      "default": "udp"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "json",
+       "cef"
+      ],
+      "title": "Format",
+      "default": "json"
+     }
+    },
+    "type": "object",
+    "title": "Syslog"
+   },
+   "TokenIn": {
+    "properties": {
+     "secret": {
+      "type": "string",
+      "maxLength": 256,
+      "title": "Secret",
+      "description": "Секрет токена: Base32 или шестнадцатеричный"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Name",
+      "description": "Например, серийный номер",
+      "default": "Аппаратный токен"
+     },
+     "digits": {
+      "type": "integer",
+      "enum": [
+       6,
+       8
+      ],
+      "title": "Digits",
+      "default": 6
+     },
+     "period": {
+      "type": "integer",
+      "enum": [
+       0,
+       30,
+       60
+      ],
+      "title": "Period",
+      "description": "0 — токен по счётчику (HOTP), код меняется по кнопке",
+      "default": 30
+     },
+     "algorithm": {
+      "type": "string",
+      "enum": [
+       "sha1",
+       "sha256",
+       "sha512"
+      ],
+      "title": "Algorithm",
+      "default": "sha1"
+     },
+     "code": {
+      "type": "string",
+      "maxLength": 8,
+      "minLength": 6,
+      "title": "Code",
+      "description": "Код, который токен показывает сейчас"
+     }
+    },
+    "type": "object",
+    "required": [
+     "secret",
+     "code"
+    ],
+    "title": "TokenIn",
+    "description": "Готовый аппаратный токен: секрет выдаёт поставщик вместе с ним."
    },
    "TotpConfirm": {
     "properties": {
@@ -4643,6 +8472,57 @@
      "code"
     ],
     "title": "TotpConfirmIn"
+   },
+   "UpstreamIn": {
+    "properties": {
+     "host": {
+      "type": "string",
+      "maxLength": 253,
+      "title": "Host",
+      "description": "Имя или адрес RADIUS-сервера, который проверяет пароль"
+     },
+     "port": {
+      "type": "integer",
+      "maximum": 65535.0,
+      "minimum": 1.0,
+      "title": "Port",
+      "default": 1812
+     },
+     "backup": {
+      "type": "string",
+      "maxLength": 253,
+      "title": "Backup",
+      "description": "Запасной сервер: тот же порт и секрет; пусто — нет",
+      "default": ""
+     },
+     "timeout": {
+      "type": "integer",
+      "maximum": 30.0,
+      "minimum": 1.0,
+      "title": "Timeout",
+      "description": "Секунд на ответ каждого сервера",
+      "default": 5
+     },
+     "shared_secret": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 128,
+        "minLength": 8
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Shared Secret",
+      "description": "Общий секрет с тем сервером; пусто при изменении — прежний"
+     }
+    },
+    "type": "object",
+    "required": [
+     "host"
+    ],
+    "title": "UpstreamIn"
    },
    "UserIn": {
     "properties": {
@@ -4709,18 +8589,15 @@
       "anyOf": [
        {
         "type": "string",
-        "enum": [
-         "superadmin",
-         "admin",
-         "operator",
-         "auditor"
-        ]
+        "maxLength": 32,
+        "pattern": "^(superadmin|admin|operator|auditor|[0-9a-f]{32})$"
        },
        {
         "type": "null"
        }
       ],
-      "title": "Admin Role"
+      "title": "Admin Role",
+      "description": "superadmin, admin, operator, auditor или код своей роли из /roles"
      },
      "group_ids": {
       "items": {
@@ -4730,6 +8607,21 @@
       "type": "array",
       "title": "Group Ids",
       "default": []
+     },
+     "extra": {
+      "additionalProperties": {
+       "type": "string",
+       "maxLength": 256
+      },
+      "propertyNames": {
+       "maxLength": 64,
+       "minLength": 1
+      },
+      "type": "object",
+      "maxProperties": 20,
+      "title": "Extra",
+      "description": "Свои поля организации: табельный номер, подразделение и подобное",
+      "default": {}
      }
     },
     "type": "object",
@@ -4795,13 +8687,8 @@
       "anyOf": [
        {
         "type": "string",
-        "enum": [
-         "superadmin",
-         "admin",
-         "operator",
-         "auditor",
-         ""
-        ]
+        "maxLength": 32,
+        "pattern": "^$|^(superadmin|admin|operator|auditor|[0-9a-f]{32})$"
        },
        {
         "type": "null"
@@ -4836,6 +8723,27 @@
        }
       ],
       "title": "Password"
+     },
+     "extra": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "string",
+         "maxLength": 256
+        },
+        "propertyNames": {
+         "maxLength": 64,
+         "minLength": 1
+        },
+        "type": "object",
+        "maxProperties": 20,
+        "description": "Свои поля организации: табельный номер, подразделение и подобное"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Extra"
      }
     },
     "type": "object",

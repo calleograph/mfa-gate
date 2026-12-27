@@ -86,6 +86,9 @@ def test_group_attributes_for_gateway():
     out = rp.encode_reply_attributes(["Filter-Id=staff", "filter-id = admins", "Framed-Pool=a", "Framed-Pool=b", "Mikrotik-Address-List=vpn-staff"])
     assert out[:3] == [(11, b"staff"), (11, b"admins"), (88, b"a")], "пул — только первый"
     assert out[3] == (26, b"\x00\x00\x3a\x8c" + bytes([19, 11]) + b"vpn-staff")   # RFC 2865 §5.26: Vendor-Id 14988, тип, длина, значение
+    vsa = rp.encode_reply_attributes(["Fortinet-Group-Name=staff", "Cisco-AVPair=shell:priv-lvl=15", "cisco-avpair=ip:inacl#1=permit ip any any", "PaloAlto-User-Group=staff"])
+    assert [(v[:4].hex(), v[4], v[6:]) for _, v in vsa] == [("00003044", 1, b"staff"), ("00000009", 1, b"shell:priv-lvl=15"), ("00000009", 1, b"ip:inacl#1=permit ip any any"),
+                                                           ("00006375", 5, b"staff")]
     for bad in ("Filter-Id", "Filter-Id=", "Session-Timeout=1", "Class=" + "я" * 101, "Class=a\nb"):
         with pytest.raises(ValueError):
             rp.parse_reply_attribute(bad)
