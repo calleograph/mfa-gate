@@ -292,3 +292,9 @@
 - Основные файлы: `server/mfa_gate/services/webgate.py`, `server/tests/test_webgate.py`, `deploy/mfagatectl`.
 - Результат: поведение правил проверено на настоящем Caddy; LDAP на OpenLDAP 19 из 19.
 - Известные проблемы: проверка на полном стенде — после слияния следующих веток.
+
+## 2026-12-27 — вход на серверы: sudo, su, консоль, xrdp, .rpm и arm64
+- Сделано: выбор служб Linux, исключения по группам и сетям, запасные адреса сервера; пакеты .rpm и arm64; в Windows — смарт-карты и пробный UAC.
+- Основные файлы: `agents/`, `server/web/assets/js/views/servers.js`, `.github/workflows/{agents,release}.yml`.
+- Результат: проверено с настоящим сервером на Debian 12, Ubuntu 24.04, Rocky 9, Fedora 43, ALT p10/p11, Astra 1.7/1.8; юнит-тесты 169 пройдены.
+- Известные проблемы: РЕД ОС, SELinux enforcing, arm64 и настоящие экраны входа не проверены; новые функции Windows только собраны; workflow на GitHub не запускались.
