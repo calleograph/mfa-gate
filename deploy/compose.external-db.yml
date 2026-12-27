@@ -1,0 +1,6 @@
+# Подключается mfagatectl, когда задан MFA_GATE_DATABASE_URL (mfagatectl external-db): своя база не запускается.
+services:
+  postgres:
+    profiles: [local-db]
+  migrate:
+    depends_on: !reset {}
