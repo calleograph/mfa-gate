@@ -21,7 +21,7 @@ from ..security.crypto import hash_password
 from ..services import authflow
 from ..services.audit import audit
 from ..services.policy import norm_name
-from .deps import Principal, allowed, need
+from .deps import ROLES, Principal, allowed, need, role_labels
 from .manage import FORMULA, UserIn, _dt, csv_download
 
 router = APIRouter(prefix="/api/v1", tags=["users"])
@@ -31,12 +31,14 @@ MAX_ROWS = 500   # пароли новых записей хэшируются �
 
 
 @router.get("/users/export.csv")
-async def export_users(p: Principal = Depends(need("users:read")), session: AsyncSession = Depends(get_session)):
+async def export_users(p: Principal = Depends(need("users:read", scoped=True)), session: AsyncSession = Depends(get_session)):
+    roles = {code: name for code, name in (await role_labels(session)).items() if code not in ROLES}   # встроенные — кодом, свои — названием
     audit(session, "user.exported", actor=p.name, ip=p.ip)
     await session.commit()
-    return csv_download("mfa-gate-users.csv", ["login", *PROFILE, "groups", "status", "source", "admin_role", "last_login_at"], select(User).order_by(User.login),
+    return csv_download("mfa-gate-users.csv", ["login", *PROFILE, "groups", "status", "source", "admin_role", "last_login_at"],
+                        select(User).where(*p.only()).order_by(User.login),
                         lambda u: (u.login, u.display_name, u.email, u.phone, "|".join(sorted(g.name for g in u.groups)), u.status, u.source,
-                                   u.admin_role, _dt(u.last_login_at)))
+                                   roles.get(u.admin_role or "", u.admin_role), _dt(u.last_login_at)))
 
 
 @dataclass

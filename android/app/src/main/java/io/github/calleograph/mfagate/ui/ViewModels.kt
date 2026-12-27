@@ -148,7 +148,7 @@ class RequestViewModel(private val app: App, private val accountId: String, priv
     }
 
     /** [unlock] показывает BiometricPrompt с CryptoObject и возвращает разблокированную подпись. */
-    fun decide(d: Decision, unlock: suspend (Signature) -> Signature) = viewModelScope.launch {
+    fun decide(d: Decision, number: Int?, unlock: suspend (Signature) -> Signature) = viewModelScope.launch {
         val st = _state.value as? State.Ready ?: return@launch
         val (a, r) = st
         if (busy.value) return@launch
@@ -165,7 +165,7 @@ class RequestViewModel(private val app: App, private val accountId: String, priv
             }
             val unlocked = unlock(sig)
             val der = withContext(Dispatchers.IO) { unlocked.update(payload); unlocked.sign() }
-            app.api.decide(auth, r.id, DecisionBody(d.wire, Base64Url.encode(der)))
+            app.api.decide(auth, r.id, DecisionBody(d.wire, Base64Url.encode(der), number))
             Notifier.cancel(app, r.id)
             _state.value = State.Done(d)
         } catch (e: AuthCancelled) {

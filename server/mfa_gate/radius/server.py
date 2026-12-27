@@ -191,6 +191,12 @@ class RadiusProtocol(asyncio.DatagramProtocol):
             if outcome.status in ("challenge", "choice"):
                 return reply(rp.ACCESS_CHALLENGE, authflow.choice_text(outcome.methods) if outcome.methods else outcome.message,
                              [(rp.STATE, outcome.request_id.bytes), (rp.SESSION_TIMEOUT, cfg.otp_challenge_timeout.to_bytes(4, "big"))])
+            if outcome.status == "setup":
+                return reply(rp.ACCESS_CHALLENGE, outcome.message,
+                             [(rp.STATE, outcome.request_id.bytes), (rp.SESSION_TIMEOUT, (authflow.SETUP_MINUTES * 60).to_bytes(4, "big"))])
+            if outcome.number is not None:   # сначала показать число; «ОК» придёт новым пакетом со State, тогда и ждём телефон
+                return reply(rp.ACCESS_CHALLENGE, f"Введите число {outcome.number} в приложении MFA Gate и подтвердите вход. Затем нажмите ОК в этом окне",
+                             [(rp.STATE, outcome.request_id.bytes), (rp.SESSION_TIMEOUT, cfg.push_timeout.to_bytes(4, "big"))])
             # pending: ждём решения на телефоне
             req = await authflow.wait_push(smaker, outcome.request_id)
             if req is not None and req.status == "approved":
@@ -222,8 +228,10 @@ class RadiusProtocol(asyncio.DatagramProtocol):
                     return reply(rp.ACCESS_REJECT, "Неизвестная транзакция")
                 if req.status == "pending" and req.method in authflow.WAITING:   # шлюз повторил ответ новым пакетом: запрос уже отправлен, ждём его
                     outcome = authflow.Outcome("pending", None, request_id)
+                elif req.number is not None:
+                    outcome = await authflow.answer_number(session, req)
                 else:
-                    outcome = await authflow.answer_challenge(session, request_id, password)
+                    outcome = await authflow.answer_challenge(session, request_id, password, number=client.row.ask_method)
                 await session.commit()
             return await finish(outcome)
 
@@ -234,7 +242,7 @@ class RadiusProtocol(asyncio.DatagramProtocol):
         async with smaker() as session:
             outcome = await authflow.begin(session, login=login, password=None if gateway else password, otp=otp, resource=client.resource,
                                            channel="radius", client_name=client.row.name, source_ip=source_ip, nas_ip=nas_ip,
-                                           choose=client.row.ask_method)
+                                           choose=client.row.ask_method, number=client.row.ask_method, setup=client.row.offer_setup)
             await session.execute(update(RadiusClient).where(RadiusClient.id == client.row.id).values(last_seen_at=datetime.now(UTC)))
             await session.commit()
         return await finish(outcome)

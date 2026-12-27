@@ -56,7 +56,7 @@ export async function devicesPage(ctx) {
     fill(results, table({
       caption: 'Устройства',
       columns: [
-        { label: 'Устройство', primary: true, render: (d) => cellMain(d.name, [d.platform, d.app_version].filter(Boolean).join(' ')) },
+        { label: 'Устройство', primary: true, render: (d) => cellMain(d.name, [[d.platform, d.app_version].filter(Boolean).join(' '), d.number_match ? null : 'старое приложение: не сверяет число'].filter(Boolean).join(', ')) },
         { label: 'Пользователь', render: (d) => (can('users:read') ? h('span', null, h('a', { href: `#/users/${d.user_id}`, text: d.login })) : d.login) },
         { label: 'Push', opt: true, render: (d) => (d.push_provider === 'none' ? statusBadge('warning', 'Нет канала', 'plain') : d.push_provider.toUpperCase()) },
         { label: 'Статус', render: (d) => (d.status === 'active' ? statusBadge('ok', 'Активен') : statusBadge('neutral', 'Отозван')) },

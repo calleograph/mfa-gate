@@ -18,7 +18,7 @@ from ..security.crypto import box, load_device_key, new_token, sha256_hex
 from ..services import authflow, events, messenger
 from ..services.audit import audit
 from ..services.push import build_providers
-from .deps import client_ip, device_auth, enroll_limiter
+from .deps import asks_number, client_ip, device_auth, enroll_limiter
 
 router = APIRouter(prefix="/api/device/v1", tags=["device"])
 RECHECK = 10.0   # страховка на случай потери NOTIFY; чаще нельзя: каждый опрос — запрос к БД на каждый телефон с long-poll
@@ -41,6 +41,7 @@ class EnrollIn(BaseModel):
 class DecisionIn(BaseModel):
     decision: str = Field(pattern="^(approve|deny)$")
     signature: str = Field(max_length=256)
+    number: int | None = Field(None, ge=0, le=99, description="Число с экрана входа, если в запросе number_required")
 
 
 def push_config() -> dict:
@@ -85,7 +86,7 @@ async def enroll(body: EnrollIn, request: Request, session: AsyncSession = Depen
         raise HTTPException(410, {"code": "token_expired_or_used", "message": "Ссылка привязки недействительна или уже использована"})
     secret = new_token()
     device = Device(id=uuid.uuid4(), user_id=user.id, name=body.device_name, platform=body.platform, app_version=body.app_version,
-                    public_key=body.public_key, secret_hash=sha256_hex(secret), last_seen_at=now)
+                    public_key=body.public_key, secret_hash=sha256_hex(secret), last_seen_at=now, number_match=asks_number(request))
     _set_push(device, body.push)
     session.add(device)
     await authflow.factor_activated(session, user)
@@ -100,7 +101,8 @@ async def enroll(body: EnrollIn, request: Request, session: AsyncSession = Depen
 def _item(req: AuthRequest, with_challenge: bool) -> dict:
     return {"id": str(req.id), "login": req.login, "resource": req.resource_name, "source_ip": req.source_ip, "location": None,
             "client": req.client_name, "created_at": req.created_at.isoformat(), "expires_at": req.expires_at.isoformat() if req.expires_at else None,
-            "challenge": req.challenge if with_challenge and req.status == "pending" else None, "status": req.status}
+            "challenge": req.challenge if with_challenge and req.status == "pending" else None, "status": req.status,
+            "number_required": req.number is not None and req.status == "pending"}   # само число — только на экране входа
 
 
 async def _pending(device: Device) -> list[dict]:
@@ -138,12 +140,17 @@ async def request_one(request_id: uuid.UUID, device: Device = Depends(device_aut
 @router.post("/requests/{request_id}/decision")
 async def decision(request_id: uuid.UUID, body: DecisionIn, request: Request, device: Device = Depends(device_auth),
                    session: AsyncSession = Depends(get_session)):
-    result = await authflow.decide(session, request_id, device, body.decision, body.signature)
+    result = await authflow.decide(session, request_id, device, body.decision, body.signature, body.number)
     await session.commit()
     errors = {"not_found": (404, "Запрос не найден"), "bad_signature": (400, "Подпись не прошла проверку"),
-              "already_decided": (409, "По запросу уже принято решение"), "expired": (410, "Время на ответ истекло")}
+              "already_decided": (409, "По запросу уже принято решение"), "expired": (410, "Время на ответ истекло"),
+              "number_required": (422, "Нужно ввести число с экрана входа. Если приложение его не спрашивает, обновите MFA Gate на телефоне"),
+              "wrong_number": (422, "Число не совпало. Посмотрите на экран, где вы входите. Если вы сейчас не входите, нажмите «Отклонить»"),
+              "number_closed": (422, "Три раза введено не то число, запрос закрыт. Войдите ещё раз")}
     if result in errors:
         code, message = errors[result]
+        if result == "wrong_number":
+            message += f". Осталось попыток: {authflow.NUMBER_TRIES - (await session.get(AuthRequest, request_id)).number_tries}"
         raise HTTPException(code, {"code": result, "message": message})
     return {"status": result}
 

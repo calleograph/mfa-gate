@@ -1,5 +1,7 @@
 package io.github.calleograph.mfagate.core
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -71,6 +73,8 @@ data class AuthRequest(
     @SerialName("expires_at") val expiresAt: String? = null,
     val challenge: String? = null,
     val status: String = "pending",
+    /** Экран входа показывает двузначное число: без него сервер не примет «Подтвердить» (§5). */
+    @SerialName("number_required") val numberRequired: Boolean = false,
     /** Время сервера (§4): есть в ответе списка, в ответе на один запрос — если сервер его прислал. */
     @SerialName("server_time") val serverTime: String? = null,
     /** Поправка часов телефона: server_time − время получения ответа. Заполняет клиент API, не сервер. */
@@ -89,8 +93,9 @@ data class RequestList(
 /** Поправка к часам телефона по server_time; 0 — сервер время не прислал (тогда отсчёт идёт по часам телефона). */
 fun clockOffset(serverTime: String?, receivedAtMillis: Long): Long = parseTime(serverTime)?.let { it - receivedAtMillis } ?: 0
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class DecisionBody(val decision: String, val signature: String)
+data class DecisionBody(val decision: String, val signature: String, @EncodeDefault(EncodeDefault.Mode.NEVER) val number: Int? = null)
 
 @Serializable
 data class StatusResponse(val status: String = "")
@@ -122,7 +127,7 @@ object DecisionString {
 class ApiException(val status: Int, val code: String?, val serverMessage: String? = null) : Exception("HTTP $status ${code.orEmpty()}") {
     val revoked get() = status == 401 && code == "device_revoked"
     /** Решение по запросу больше невозможно: уже принято, запрос не найден или истёк. Кнопки решения убираются. */
-    val requestClosed get() = status == 404 || status == 409 || status == 410
+    val requestClosed get() = status == 404 || status == 409 || status == 410 || code == "number_closed"
     val userMessage: String get() = describe(status, code, serverMessage)
 
     companion object {

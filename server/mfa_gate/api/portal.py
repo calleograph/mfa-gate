@@ -25,12 +25,12 @@ from ..db import get_session, sessionmaker
 from ..models import AdminSession, AuthRequest, Device, LdapDirectory, MessengerLink, OneTimeToken, SecurityKey, SsoApp, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, desk, ldap, messenger, sso, vpn, webauthn, webgate
+from ..services import authflow, branding, desk, ldap, messenger, sso, vpn, webauthn, webgate
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
                    session_push_result)
-from .deps import (PORTAL_COOKIE, check_login_rate, check_reset_rate, client_ip, cookie_secure, in_networks, network_ip, portal_session, reset_code,
+from .deps import (PORTAL_COOKIE, check_login_rate, check_reset_rate, client_ip, cookie_secure, network_ip, portal_session, reset_code,
                    reset_push)
 from .manage import issue_enrollment, vpn_profile_response
 
@@ -80,23 +80,6 @@ async def _factors(session: AsyncSession, user: User) -> dict:
             "backup_codes_left": backup or 0}
 
 
-async def _enroll_denied(session: AsyncSession, user: User, ip: str) -> str | None:
-    """Почему нельзя настроить первый фактор по одному паролю (None — можно). ip — из network_ip()."""
-    cfg = settings()
-    if user.mfa_enrolled_at is not None:
-        permit = await session.scalar(select(OneTimeToken.id).where(
-            OneTimeToken.user_id == user.id, OneTimeToken.purpose == "reenroll", OneTimeToken.used_at.is_(None),
-            OneTimeToken.expires_at > datetime.now(UTC)).limit(1))
-        if permit is None:
-            return "reenroll"
-    if not in_networks(ip, cfg.portal_enroll_networks):
-        return "network" if ip else "proxy"
-    allowed = {g.strip().lower() for g in cfg.portal_enroll_groups.split(",") if g.strip()}
-    if allowed and not (allowed & await authflow._groups(session, user)):
-        return "group"
-    return None
-
-
 async def _password_directory(session: AsyncSession, user: User, setting: Literal["password_change", "password_reset"]) -> LdapDirectory | None:
     """Каталог сотрудника, если смена (или сброс) пароля в нём включена."""
     if user.source != "ldap" or not user.directory_id or not user.external_id:
@@ -123,7 +106,7 @@ async def _state(session: AsyncSession, row: AdminSession, user: User, request: 
     elif login_methods:
         stage = "mfa"
     else:
-        denied = await _enroll_denied(session, user, network_ip(request))
+        denied = await authflow.enroll_denied(session, user, network_ip(request))
         stage = "enroll_denied" if denied else "enroll"
     out = {"login": user.login, "display_name": user.display_name, "source": user.source, "csrf": row.csrf, "stage": stage,
            "login_methods": login_methods, "methods": await _methods(session, user, network_ip(request)), "enroll_denied": denied,
@@ -190,11 +173,12 @@ def _app_links(version: str) -> dict:
 
 @router.get("/app")
 async def app_download(session: AsyncSession = Depends(get_session)):
-    """Android-приложение той же версии, что и сервер: ссылки на APK и QR-коды для скачивания с экрана компьютера. Без входа."""
+    """Android-приложение той же версии, что и сервер: ссылки на APK и QR-коды для скачивания с экрана компьютера; вид страниц входа. Без входа."""
     links = _app_links(settings().version)
     # без FCM сборка для Google не покажет запрос при закрытом приложении; foss держит соединение сама и работает на любом телефоне
     reset = await session.scalar(select(LdapDirectory.id).where(LdapDirectory.enabled, LdapDirectory.password_reset).limit(1))
-    return {**links, "password_reset": reset is not None} | ({} if settings().push_fcm_credentials_file else {"android": links["android"][1:]})
+    return {**links, "password_reset": reset is not None, "brand": await branding.public(session)} \
+        | ({} if settings().push_fcm_credentials_file else {"android": links["android"][1:]})
 
 
 ANY_KIND = ("portal", "expired", "reset")
@@ -395,13 +379,15 @@ async def reset_by_push(body: ResetIn, request: Request, session: AsyncSession =
                       source_ip=ip, status="pending")
     if user is not None and "push" in await authflow.user_methods(session, user, PANEL_METHODS) and not await authflow.push_flooded(session, user):
         req.login = user.login
-        await authflow.ask(session, user, req, "push")
+        await authflow.ask(session, user, req, "push", number=True)
     else:
         audit(session, "portal.password_failed", actor=req.login, ip=ip, result="fail", severity="warning", reason="reset_unavailable")
     expires = datetime.now(UTC) + timedelta(seconds=settings().push_timeout)
     ticket = box().encrypt(json.dumps({"id": str(req.id), "exp": int(expires.timestamp())}), aad=b"portal:reset")
+    # число нельзя вернуть только тому, у кого оно есть: по нему узнавали бы логины. Поэтому при включённой сверке его видят все
+    number = (req.number or 10 + secrets.randbelow(90)) if await authflow.number_match(session) else None
     await _even(session, started)
-    return {"request_id": ticket, "expires_at": expires.isoformat()}
+    return {"request_id": ticket, "expires_at": expires.isoformat(), "number": number}
 
 
 @router.post("/password/reset/wait")
@@ -688,7 +674,7 @@ async def mfa_key(body: KeyAnswer, request: Request, session: AsyncSession = Dep
 async def key_begin(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
     _need_strong(row, user)
-    await _need_method(session, user, "webauthn")
+    await _need_method(session, user, "webauthn", network_ip(request))
     if (rp := _rp(request)) is None:
         raise HTTPException(409, {"code": "keys_need_https", "message": "Ключи безопасности работают только на адресе кабинета с HTTPS"})
     out = await webauthn.register_begin(session, user, row.id, rp)
@@ -721,6 +707,7 @@ async def key_delete(key_id: uuid.UUID, request: Request, session: AsyncSession 
         raise HTTPException(404, {"code": "not_found", "message": "Ключ не найден"})
     await _not_last(session, user)
     await session.delete(key)
+    authflow.forget(user)
     audit(session, "key.revoked", actor=user.login, target=key.name, ip=client_ip(request), severity="warning", via="portal")
     await session.commit()
     return await _state(session, row, user, request)

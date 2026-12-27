@@ -11,7 +11,7 @@ export const REQUEST_STATUS = {
 export const CHANNEL = { radius: 'RADIUS', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет', sso: 'Сайт' };
 export const MESSENGER = { telegram: 'Telegram', max: 'MAX' };
 export const MESSENGER_ICON = { telegram: 'send', max: 'message-circle' };
-export const METHOD = { push: 'Телефон', ...MESSENGER, totp: 'Код', webauthn: 'Ключ безопасности', choice: 'Выбирает сотрудник', policy: 'Правило', emergency: 'Аварийный код', backup_code: 'Запасной код' };
+export const METHOD = { push: 'Телефон', ...MESSENGER, totp: 'Код', webauthn: 'Ключ безопасности', choice: 'Выбирает сотрудник', setup: 'Подключает телефон', policy: 'Правило', emergency: 'Аварийный код', backup_code: 'Запасной код' };
 // Совпадает с authflow.REASONS на сервере: нужен для фильтра (в ответе списка есть reason_text)
 export const REASONS = {
   local_password: 'Неверный пароль (локальная запись)',
@@ -26,6 +26,7 @@ export const REASONS = {
   no_factor: 'Нет второго фактора',
   invalid_otp: 'Неверный одноразовый код',
   push_denied: 'Отклонён на телефоне',
+  number_mismatch: 'Число на телефоне не совпало',
   push_expired: 'Нет ответа с телефона',
   messenger_failed: 'Бот не смог написать сотруднику',
   push_limited: 'Слишком много push подряд',
@@ -96,7 +97,8 @@ export const AUDIT_EVENT = {
   'site.opened': 'Открыт внутренний сайт', 'site.closed': 'Закрыт сеанс веб-шлюза', 'desk.opened': 'Открыт удалённый компьютер', 'desk.closed': 'Закрыт удалённый компьютер',
   'radius_client.created': 'Добавлен RADIUS-клиент', 'radius_client.updated': 'Изменён RADIUS-клиент', 'radius_client.deleted': 'Удалён RADIUS-клиент',
   'api_client.created': 'Создан API-клиент', 'api_client.updated': 'Изменён API-клиент', 'api_client.rotated': 'Сменён секрет API-клиента', 'api_client.deleted': 'Удалён API-клиент',
-  'policy.created': 'Добавлено правило входа', 'policy.updated': 'Изменено правило входа', 'policy.deleted': 'Удалено правило входа', 'organization.updated': 'Изменён часовой пояс',
+  'policy.created': 'Добавлено правило входа', 'policy.updated': 'Изменено правило входа', 'policy.deleted': 'Удалено правило входа', 'organization.updated': 'Изменён часовой пояс или сверка числа',
+  'role.created': 'Создана роль администратора', 'role.updated': 'Изменена роль администратора', 'role.deleted': 'Удалена роль администратора', 'branding.updated': 'Изменён вид страниц входа',
   'notifications.updated': 'Изменены уведомления', 'notifications.invited': 'Отправлены приглашения', 'notifications.test': 'Проверка уведомлений',
   'service.down': 'Служба не отвечает', 'service.up': 'Служба снова работает',
   'vpn.updated': 'Изменены настройки VPN', 'vpn.connected': 'Подключение к VPN', 'vpn.disconnected': 'Отключение от VPN',
@@ -106,7 +108,8 @@ export const AUDIT_GROUPS = [
   ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['portal.', 'Личный кабинет'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['key.', 'Ключи безопасности'], ['messenger.', 'Мессенджеры'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
   ['site.', 'Внутренние сайты'], ['desk.', 'Удалённые компьютеры'],
-  ['policy.', 'Правила входа'], ['organization.', 'Часовой пояс'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
+  ['policy.', 'Правила входа'], ['organization.', 'Часовой пояс и сверка числа'], ['role.', 'Роли администраторов'], ['branding.', 'Вид страниц входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
   ['notifications.', 'Уведомления'], ['service.', 'Доступность служб'],
 ];
 export const RESOURCE_PROTOCOL = { oidc: 'OpenID Connect', saml: 'SAML 2.0', web: 'через веб-шлюз', rdp: 'в браузере', ssh: 'в браузере' };
+export const AREA = { auth: 'Запросы доступа', users: 'Пользователи', groups: 'Группы', devices: 'Телефоны и другие способы', resources: 'Ресурсы', policies: 'Правила входа', radius: 'VPN-шлюзы', ldap: 'Каталоги', apiclients: 'Ключи API', requests: 'История входов', audit: 'Журнал действий', system: 'Система и уведомления', admins: 'Роли администраторов' };

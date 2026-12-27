@@ -210,7 +210,7 @@ def admin_text(e: AuditEvent) -> tuple[str, str, str, str] | None:
     if e.event == "user.locked":
         return "locked", e.target or "", f"Заблокирован вход: {e.target}", \
             f"Учётная запись {e.target} заблокирована на {d.get('minutes')} мин: {d.get('attempts')} неверных попыток подряд.\n\n{_facts(e)}"
-    if e.event == "auth.reject" and d.get("reason") in ("push_denied", "push_limited"):
+    if e.event == "auth.reject" and d.get("reason") in ("push_denied", "push_limited", "number_mismatch"):
         return "denied", e.actor, f"Подозрительные запросы на вход: {e.actor}", \
             (f"{e.actor} не подтверждает запросы на вход, которые приходят один за другим. Вероятно, его пароль известен постороннему: "
              f"свяжитесь с сотрудником и смените пароль.\n\n{_facts(e, ('Куда входили', e.target))}")
@@ -229,6 +229,9 @@ def admin_text(e: AuditEvent) -> tuple[str, str, str, str] | None:
         did = {"user.created": "создан", "user.deleted": "удалён", "admin.created_cli": "создан или сброшен командой на сервере"}.get(e.event, "изменён")
         return "changes", f"admin {e.target}", f"Администратор {did}: {e.target}", \
             f"Учётная запись администратора {e.target}: {did}.\n\n{_facts(e, who, ('Роль', d.get('admin_role') or 'снята' if e.event != 'admin.created_cli' else None))}"
+    if e.event.startswith("role."):
+        did = {"role.created": "создана", "role.deleted": "удалена"}.get(e.event, "изменена")
+        return "changes", f"role {e.target}", f"Роль администратора {did}: {e.target}", f"Роль администратора «{e.target}» {did}.\n\n{_facts(e, who)}"
     if e.event == "service.down":
         return "service", e.target or "", f"Не работает: {e.target}", f"{e.target}: {d.get('message')}\n\n{_facts(e)}"
     if e.event == "service.up":
@@ -361,7 +364,7 @@ async def _event(session: AsyncSession, e: AuditEvent, mail: Mail, messages: Mes
             invite(session, messages, user)
     if alerts.enabled and (hit := admin_text(e)) and hit[0] in alerts.events:
         kind, target, subject, body = hit
-        if kind == "denied" and e.details.get("reason") == "push_denied":
+        if kind == "denied" and e.details.get("reason") != "push_limited":
             user = await _owner(session, e)
             recent = await session.scalar(select(func.count()).select_from(AuthRequest).where(
                 AuthRequest.user_id == user.id, AuthRequest.status == "denied", AuthRequest.decided_at > e.at - timedelta(minutes=DENIAL_MINUTES),

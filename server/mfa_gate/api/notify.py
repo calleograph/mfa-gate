@@ -178,23 +178,23 @@ def _without_factor():
 
 
 @router.get("/invites")
-async def invite_info(_: Principal = Depends(need("users:read")), session: AsyncSession = Depends(get_session)):
+async def invite_info(p: Principal = Depends(need("users:read", scoped=True)), session: AsyncSession = Depends(get_session)):
     """Сколько писем уйдёт всем без второго фактора и текст письма для ручной рассылки."""
-    users = (await session.scalars(_without_factor())).all()
+    users = (await session.scalars(_without_factor().where(*p.only()))).all()
     ready = sum(notify.mailbox(u) is not None for u in users)
     _, letter = notify.invitation(await notify.load(session, notify.Messages), "коллега", "ваш логин")
     return {"mail": (await notify.load(session, Mail)).enabled, "total": len(users), "with_email": ready, "letter": letter}
 
 
 @router.post("/invites")
-async def send_invites(body: InviteIn, p: Principal = Depends(need("users:write")), session: AsyncSession = Depends(get_session)):
+async def send_invites(body: InviteIn, p: Principal = Depends(need("users:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     """Ставит приглашения в очередь. Письмо не заменяет пароль: в нём адрес кабинета и, если отмечено, сообщение о разрешении."""
     if body.reenroll and not allowed(p.perms, "devices:write"):
         raise HTTPException(403, {"code": "forbidden", "message": "Разрешить повторную настройку может тот, кто управляет телефонами"})
     if not (await notify.load(session, Mail)).enabled:
         raise HTTPException(409, {"code": "mail_disabled", "message": "Почта не настроена: «Настройки → Уведомления → Почта»"})
     stmt = _without_factor() if body.everyone else select(User).where(User.id.in_(body.user_ids), User.status == "active").order_by(User.login)
-    users = (await session.scalars(stmt)).all()
+    users = (await session.scalars(stmt.where(*p.only()))).all()
     ready = [u for u in users if notify.mailbox(u)]
     if body.everyone and body.expected != len(ready):
         raise HTTPException(409, {"code": "count_changed", "message": f"Число писем изменилось: сейчас {len(ready)}. Проверьте и подтвердите ещё раз"})

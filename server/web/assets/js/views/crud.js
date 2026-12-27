@@ -51,7 +51,7 @@ export async function crudPage(ctx, cfg) {
       fields: cfg.fields(extras, row, data),
       values: row ? (cfg.toForm ? cfg.toForm(row) : row) : {},
       submitLabel: isNew ? 'Создать' : 'Сохранить',
-      onReady: cfg.onFormReady ? (f) => cfg.onFormReady(f, row) : null,
+      onReady: cfg.onFormReady ? (f) => cfg.onFormReady(f, row, data) : null,
       async onSubmit(values, f) {
         const body = cfg.toBody(values, row, f);
         if (body === false) return false;

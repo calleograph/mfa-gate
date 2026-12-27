@@ -18,7 +18,7 @@ from ..security import totp
 from ..security.crypto import box, hash_password, new_token, sha256_hex, verify_password
 from ..services import authflow, webauthn
 from ..services.audit import audit
-from .deps import ROLE_LABELS, ROLES, SESSION_COOKIE, Principal, admin_session, check_login_rate, client_ip, cookie_secure, in_networks, need, network_ip
+from .deps import SESSION_COOKIE, Principal, admin_session, check_login_rate, client_ip, cookie_secure, in_networks, need, network_ip, role_of
 
 router = APIRouter(prefix="/api/v1", tags=["auth"])
 
@@ -32,9 +32,10 @@ class CodeIn(BaseModel):
     code: str = Field(min_length=6, max_length=64)
 
 
-def _me(user: User, row: AdminSession) -> dict:
-    return {"login": user.login, "display_name": user.display_name, "role": user.admin_role, "role_label": ROLE_LABELS.get(user.admin_role or ""),
-            "permissions": sorted(ROLES.get(user.admin_role or "", set())), "csrf": row.csrf, "mfa_passed": row.mfa_passed,
+async def _me(session: AsyncSession, user: User, row: AdminSession) -> dict:
+    label, perms, groups = await role_of(session, user)
+    return {"login": user.login, "display_name": user.display_name, "role": user.admin_role, "role_label": label,
+            "permissions": sorted(perms), "group_scope": groups is not None, "csrf": row.csrf, "mfa_passed": row.mfa_passed,
             "must_change_password": user.must_change_password, "source": user.source, "portal_url": settings().public_url}
 
 
@@ -118,7 +119,7 @@ async def _mfa_ok(session: AsyncSession, row: AdminSession, user: User, ip: str,
     user.last_login_at, user.failed_attempts, user.locked_until = datetime.now(UTC), 0, None
     audit(session, "admin.login", actor=user.login, ip=ip, method=method)
     await session.commit()
-    return _me(user, row)
+    return await _me(session, user, row)
 
 
 @router.post("/auth/mfa")
@@ -156,16 +157,16 @@ async def session_push(session: AsyncSession, row: AdminSession, user: User, ip:
     if open_req is not None and open_req.method != method:   # передумали и выбрали другой способ
         await authflow.expire(session, open_req.id)
     elif open_req is not None:
-        return {"request_id": str(open_req.id), "expires_at": open_req.expires_at.isoformat()}
+        return {"request_id": str(open_req.id), "expires_at": open_req.expires_at.isoformat(), "number": open_req.number}
     if method not in await authflow.user_methods(session, user, (method,)):
         raise HTTPException(400, {"code": "no_factor", "message": "Нет привязанных устройств" if method == "push" else "Мессенджер не подключён"})
     if await authflow.push_flooded(session, user):
         raise HTTPException(429, {"code": "push_limited", "message": authflow.REASONS["push_limited"]})
     req = AuthRequest(login=user.login, channel=channel, client_name=title, source_ip=ip, resource_name=title, status="pending",
                       session_ref=row.id)
-    await authflow.ask(session, user, req, method)
+    await authflow.ask(session, user, req, method, number=True)
     await session.commit()
-    return {"request_id": str(req.id), "expires_at": req.expires_at.isoformat()}
+    return {"request_id": str(req.id), "expires_at": req.expires_at.isoformat(), "number": req.number}
 
 
 async def session_push_result(session: AsyncSession, row: AdminSession, user: User, request_id: uuid.UUID, channel: str, wait: int) -> str:
@@ -294,7 +295,7 @@ async def me(request: Request, session: AsyncSession = Depends(get_session)):
     if found is None:
         raise HTTPException(401, {"code": "unauthenticated", "message": "Требуется вход"})
     row, user = found
-    return _me(user, row)
+    return await _me(session, user, row)
 
 
 @router.post("/auth/logout")
@@ -316,10 +317,12 @@ class AccessRequestIn(BaseModel):
     source_ip: str | None = Field(None, max_length=64)
     client_name: str | None = Field(None, max_length=255)
     choose: bool = Field(False, description="Приложение умеет спросить: при нескольких способах вернётся status=choice и methods")
+    number: bool = Field(False, description="Приложение покажет сотруднику число из поля number ответа: его спросит телефон, если включена сверка числа")
 
 
 class AnswerIn(BaseModel):
     code: str = Field(min_length=3, max_length=64, description="Код, а при status=choice — ещё и выбранный способ: push, telegram или max")
+    number: bool = Field(False, description="То же, что в запросе доступа: приложение покажет число из ответа")
 
 
 STATUS_MAP = {"approved": "accepted", "allowed": "accepted", "pending": "pending", "denied": "rejected", "rejected": "rejected",
@@ -331,7 +334,8 @@ def _ar(req: AuthRequest) -> dict:
     if status == "pending" and req.method in ("totp", "choice"):
         status = {"totp": "challenge", "choice": "choice"}[req.method]
     return {"id": str(req.id), "status": status, "reason": req.reason, "message": authflow.public_message(req.reason) if req.reason else "",
-            "method": req.method, "expires_at": req.expires_at.isoformat() if req.expires_at else None}
+            "method": req.method, "expires_at": req.expires_at.isoformat() if req.expires_at else None,
+            "number": req.number if status == "pending" else None}
 
 
 @router.post("/access-requests", tags=["integration"])
@@ -346,7 +350,7 @@ async def create_access_request(body: AccessRequestIn, p: Principal = Depends(ne
         raise HTTPException(404, {"code": "not_found", "message": "Ресурс не найден"})
     outcome = await authflow.begin(session, login=body.login, password=body.password, otp=body.otp, resource=resource, channel="api",
                                    client_name=body.client_name or (p.api_client.name if p.api_client else p.name),
-                                   source_ip=body.source_ip, api_client_id=p.api_client.id if p.api_client else None, choose=body.choose)
+                                   source_ip=body.source_ip, api_client_id=p.api_client.id if p.api_client else None, choose=body.choose, number=body.number)
     await session.commit()
     req = await session.get(AuthRequest, outcome.request_id)
     return _ar(req) | ({"methods": outcome.methods} if outcome.methods else {})
@@ -372,6 +376,6 @@ async def access_request_status(request_id: uuid.UUID, wait: int = Query(0, ge=0
 async def access_request_otp(request_id: uuid.UUID, body: AnswerIn, p: Principal = Depends(need("auth:write")),
                              session: AsyncSession = Depends(get_session)):
     await _own(session, request_id, p)
-    await authflow.answer_challenge(session, request_id, body.code)
+    await authflow.answer_challenge(session, request_id, body.code, body.number)
     await session.commit()
     return _ar(await session.get(AuthRequest, request_id))

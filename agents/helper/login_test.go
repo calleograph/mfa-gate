@@ -29,10 +29,14 @@ func fakeGate(t *testing.T) (*httptest.Server, *[]map[string]any) {
 			reply(w, `{"id":"1","status":"rejected","reason":"unknown_user","message":"Неверный логин или пароль"}`)
 			return
 		}
+		if m["login"] == "petrov" && m["number"] == true {
+			reply(w, `{"id":"1","status":"pending","number":47}`)
+			return
+		}
 		reply(w, `{"id":"1","status":"choice","methods":["push","totp"]}`)
 	})
 	mux.HandleFunc("POST /api/v1/access-requests/1/otp", func(w http.ResponseWriter, r *http.Request) {
-		m := map[string]string{}
+		m := map[string]any{}
 		json.NewDecoder(r.Body).Decode(&m)
 		switch m["code"] {
 		case "123456":
@@ -77,6 +81,12 @@ func TestLogin(t *testing.T) {
 	for name, typed := range map[string]string{"три ошибки": "000000\n000000\n000000\n123456\n", "мусор": "а\nб\nв\n123456\n", "обрыв": ""} {
 		if _, err := try(t, cfg, "ivanov", typed); err == nil {
 			t.Fatal(name)
+		}
+	}
+	for linux, verb := range map[bool]string{true: "ASK \t", false: "INFO "} {
+		askAfterNumber = linux
+		if out, err := try(t, cfg, "petrov", "\n"); err != nil || !strings.HasPrefix(out, verb+"Введите число 47 ") {
+			t.Fatal("число с экрана входа", out, err)
 		}
 	}
 	if _, err := try(t, cfg, "stranger", ""); err == nil || err.Error() != "Неверный логин или пароль" {

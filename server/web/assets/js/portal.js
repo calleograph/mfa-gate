@@ -1,6 +1,6 @@
 // Портал сотрудника: вход доменной учётной записью, первичная настройка второго фактора, свои способы входа, история и сеансы.
 import { api, get, post, del, setCsrf, onSessionLost, ApiError } from './api.js';
-import { h, icon, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, modal, form, formDialog, panel, table,
+import { h, icon, appInfo, brandBox, contactBox, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, modal, form, formDialog, panel, table,
   cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait } from './ui.js';
 import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, MESSENGER_ICON } from './labels.js';
 import { openDesk, deskSize } from './desk.js';
@@ -16,8 +16,6 @@ if (/^#\/(users|groups|devices|resources|radius|api-clients|ldap|policies|histor
 }
 
 const root = document.getElementById('app');
-// ссылки на приложение той же версии, что и сервер (без входа); загружаются один раз
-const appInfo = get('/portal/app').catch(() => null);
 let app = null;
 appInfo.then((d) => { app = d; });
 const DENIED = {
@@ -60,9 +58,9 @@ function authScreen(message, state) {
   const stage = h('div');
   fill(root, h('div', { class: 'auth' },
     h('main', { class: 'auth-main' }, h('div', { class: 'auth-card' },
-      h('div', { class: 'brand' }, brandMark(), 'MFA Gate'),
+      brandBox(),
       h('div', { class: 'folds', role: 'img', 'aria-label': 'Вход в два шага' }, foldA, foldB),
-      stage)),
+      stage, contactBox())),
     h('footer', { class: 'auth-foot' }, themeSwitch())));
   const setStep = (n) => {
     foldA.className = 'fold ' + (n === 1 ? 'is-current' : 'is-done');
@@ -577,7 +575,7 @@ function cabinet() {
   fill(root, h('div', { class: 'portal' },
     h('a', { class: 'skip', href: '#main', text: 'К содержимому' }),
     h('header', { class: 'portal-top' }, h('div', { class: 'portal-bar' },
-      h('div', { class: 'brand' }, brandMark(), h('span', { class: 'brand-text' }, 'MFA Gate', h('span', { class: 'brand-sub', text: 'Личный кабинет' }))),
+      brandBox('div', 'Личный кабинет'),
       h('div', { class: 'portal-tools' }, themeSwitch(), menu))),
     content));
   render(content);

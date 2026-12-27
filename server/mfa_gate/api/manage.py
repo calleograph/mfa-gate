@@ -16,7 +16,7 @@ from cryptography import x509
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import Select, delete, func, or_, select
+from sqlalchemy import Select, String, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
@@ -31,7 +31,7 @@ from ..services.audit import audit
 from ..services.notify import NO_FACTOR
 from ..services.policy import METHODS, Decision, norm_name, parse_ip
 from ..services.policy import timezone as organization_timezone
-from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
+from .deps import AREAS, ROLES, Principal, allowed, custom_role, in_scope, need, role_labels, untrusted_proxies
 
 router = APIRouter(prefix="/api/v1")
 REENROLL_HOURS = 24
@@ -98,6 +98,9 @@ def csv_download(name: str, header: list[str], stmt: Select, row: Callable[..., 
 
 
 # ------------------------------------------------------------------------------------------------ пользователи
+ROLE_CODE = f"^({'|'.join(ROLES)}|[0-9a-f]{{32}})$"
+
+
 class UserIn(BaseModel):
     login: str = Field(min_length=1, max_length=255, pattern=r"^[^\s/\\]+$")
     source: Literal["local", "ldap"] = "local"
@@ -105,7 +108,7 @@ class UserIn(BaseModel):
     email: str | None = Field(None, max_length=255)
     phone: str | None = Field(None, max_length=64)
     password: str | None = Field(None, min_length=12, max_length=1024)
-    admin_role: Literal["superadmin", "admin", "operator", "auditor"] | None = None
+    admin_role: str | None = Field(None, max_length=32, pattern=ROLE_CODE, description="superadmin, admin, operator, auditor или код своей роли из /roles")
     group_ids: list[uuid.UUID] = []
 
 
@@ -114,22 +117,42 @@ class UserPatch(BaseModel):
     email: str | None = Field(None, max_length=255)
     phone: str | None = Field(None, max_length=64)
     status: Literal["active", "disabled"] | None = None
-    admin_role: Literal["superadmin", "admin", "operator", "auditor", ""] | None = None
+    admin_role: str | None = Field(None, max_length=32, pattern=f"^$|{ROLE_CODE}")
     group_ids: list[uuid.UUID] | None = None
     password: str | None = Field(None, min_length=12, max_length=1024)
 
 
-def user_out(u: User, *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
+def user_out(u: User, roles: dict[str, str], *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
     return {"id": str(u.id), "login": u.login, "display_name": u.display_name, "email": u.email, "phone": u.phone, "source": u.source,
-            "status": u.status, "disabled_by_sync": u.disabled_by_sync, "admin_role": u.admin_role, "admin_role_label": ROLE_LABELS.get(u.admin_role or ""),
+            "status": u.status, "disabled_by_sync": u.disabled_by_sync, "admin_role": u.admin_role, "admin_role_label": roles.get(u.admin_role or ""),
             "groups": [{"id": str(g.id), "name": g.name} for g in u.groups], "directory_groups": u.directory_groups or [],
             "locked_until": _dt(u.locked_until) if u.locked_until and u.locked_until > datetime.now(UTC) else None,
             "last_login_at": _dt(u.last_login_at), "created_at": _dt(u.created_at), "devices": devices, "totp": totp_count,
             "messengers": messengers}
 
 
-async def _set_groups(session: AsyncSession, user: User, ids: list[uuid.UUID]) -> None:
-    user.groups = list((await session.scalars(select(Group).where(Group.id.in_(ids)))).all()) if ids else []
+async def _pick_groups(session: AsyncSession, p: Principal, ids: list[uuid.UUID], now: Iterable[Group] = ()) -> list[Group]:
+    """Новый состав групп сотрудника. Роль, ограниченная группами, распоряжается только своими: чужие остаются как были."""
+    kept = [] if p.groups is None else [g for g in now if g.id not in p.groups]
+    if p.groups is not None and not set(ids) <= {*p.groups, *(g.id for g in kept)}:
+        raise HTTPException(403, {"code": "group_scope", "message": "Добавлять можно только в группы вашей роли"})
+    wanted = set(ids) - {g.id for g in kept}
+    return kept + (list((await session.scalars(select(Group).where(Group.id.in_(wanted)))).all()) if wanted else [])
+
+
+async def _own(session: AsyncSession, p: Principal, user_id: uuid.UUID | None) -> User:
+    """Сотрудник, которого видит эта роль; чужой неотличим от несуществующего."""
+    return _404(await session.scalar(select(User).where(User.id == user_id, *p.only())))
+
+
+async def _check_role(session: AsyncSession, code: str | None) -> None:
+    if code and code not in ROLES and await custom_role(session, code) is None:
+        raise HTTPException(422, {"code": "validation", "message": "Такой роли нет", "fields": [{"field": "admin_role", "message": "Такой роли нет"}]})
+
+
+def _role_name(user: User, roles: dict[str, str]) -> str | None:
+    """Для журнала: встроенная роль — кодом, своя — названием."""
+    return user.admin_role if user.admin_role in ROLES else roles.get(user.admin_role or "")
 
 
 def _guard_admin_target(p: Principal, user: User) -> None:
@@ -140,7 +163,7 @@ def _guard_admin_target(p: Principal, user: User) -> None:
 
 
 async def _admin_target(session: AsyncSession, p: Principal, user_id: uuid.UUID) -> User:
-    user = _404(await session.get(User, user_id))
+    user = await _own(session, p, user_id)
     _guard_admin_target(p, user)
     return user
 
@@ -158,8 +181,8 @@ async def list_users(q: str = "", source: str | None = None, factor: str | None 
                      state: Literal["never", "stale", "locked", "disabled"] | None = Query(None, description="never — ни разу не входили; stale — не входили days дней"),
                      days: int = Query(90, ge=1, le=3650),
                      page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
-                     _: Principal = Depends(need("users:read")), session: AsyncSession = Depends(get_session)):
-    stmt = select(User).order_by(User.login)
+                     p: Principal = Depends(need("users:read", scoped=True)), session: AsyncSession = Depends(get_session)):
+    stmt = select(User).where(*p.only()).order_by(User.login)
     if q:
         like = f"%{q.lower()}%"
         stmt = stmt.where(or_(User.login.like(like), func.lower(User.display_name).like(like), func.lower(User.email).like(like)))
@@ -182,17 +205,22 @@ async def list_users(q: str = "", source: str | None = None, factor: str | None 
     links: dict[uuid.UUID, list[str]] = {}
     for user_id, kind in await session.execute(select(MessengerLink.user_id, MessengerLink.kind).where(MessengerLink.user_id.in_(ids)).distinct()):
         links.setdefault(user_id, []).append(kind)
-    return {"items": [user_out(u, devices=dev.get(u.id, 0), totp_count=tot.get(u.id, 0), messengers=links.get(u.id, [])) for u in rows], "total": total}
+    roles = await role_labels(session)
+    return {"items": [user_out(u, roles, devices=dev.get(u.id, 0), totp_count=tot.get(u.id, 0), messengers=links.get(u.id, [])) for u in rows], "total": total}
 
 
 @router.post("/users", tags=["users"], status_code=201)
-async def create_user(body: UserIn, p: Principal = Depends(need("users:write")), session: AsyncSession = Depends(get_session)):
+async def create_user(body: UserIn, p: Principal = Depends(need("users:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     if body.admin_role and "*" not in p.perms and "admins:write" not in p.perms:
         raise HTTPException(403, {"code": "forbidden", "message": "Назначать роли может только главный администратор"})
+    await _check_role(session, body.admin_role)
+    if p.groups is not None and not body.group_ids:   # иначе запись сразу пропала бы у того, кто её завёл
+        message = "Выберите хотя бы одну группу вашей роли"
+        raise HTTPException(422, {"code": "validation", "message": message, "fields": [{"field": "group_ids", "message": message}]})
     login = body.login.strip().lower()
     if await session.scalar(select(User.id).where(User.login == login)):
         raise HTTPException(409, {"code": "exists", "message": "Пользователь с таким логином уже есть"})
-    groups = list((await session.scalars(select(Group).where(Group.id.in_(body.group_ids)))).all()) if body.group_ids else []
+    groups = await _pick_groups(session, p, body.group_ids)
     user = User(login=login, source=body.source, display_name=body.display_name, email=body.email, phone=body.phone,
                 admin_role=body.admin_role, directory_groups=[], groups=groups)
     if body.source == "local":
@@ -222,14 +250,15 @@ async def create_user(body: UserIn, p: Principal = Depends(need("users:write")),
         if found is None:
             raise HTTPException(404, {"code": "not_in_directory", "message": "Пользователь не найден ни в одном каталоге"})
     session.add(user)
-    audit(session, "user.created", actor=p.name, target=user.login, ip=p.ip, source=user.source, admin_role=user.admin_role)
+    roles = await role_labels(session)
+    audit(session, "user.created", actor=p.name, target=user.login, ip=p.ip, source=user.source, admin_role=_role_name(user, roles))
     await session.commit()
-    return user_out(user)
+    return user_out(user, roles)
 
 
 @router.get("/users/{user_id}", tags=["users"])
-async def get_user(user_id: uuid.UUID, _: Principal = Depends(need("users:read")), session: AsyncSession = Depends(get_session)):
-    user = _404(await session.get(User, user_id))
+async def get_user(user_id: uuid.UUID, p: Principal = Depends(need("users:read", scoped=True)), session: AsyncSession = Depends(get_session)):
+    user = await _own(session, p, user_id)
     devices = (await session.scalars(select(Device).where(Device.user_id == user.id).order_by(Device.created_at.desc()))).all()
     factors = (await session.scalars(select(TotpFactor).where(TotpFactor.user_id == user.id).order_by(TotpFactor.created_at))).all()
     links = (await session.scalars(select(MessengerLink).where(MessengerLink.user_id == user.id).order_by(MessengerLink.created_at))).all()
@@ -240,7 +269,7 @@ async def get_user(user_id: uuid.UUID, _: Principal = Depends(need("users:read")
         OneTimeToken.user_id == user.id, OneTimeToken.purpose == "backup_code", OneTimeToken.used_at.is_(None)))
     permit = await session.scalar(select(func.max(OneTimeToken.expires_at)).where(
         OneTimeToken.user_id == user.id, OneTimeToken.purpose == "reenroll", OneTimeToken.used_at.is_(None), OneTimeToken.expires_at > now))
-    return {**user_out(user), "device_list": [device_out(d) for d in devices],
+    return {**user_out(user, await role_labels(session)), "device_list": [device_out(d) for d in devices],
             "mfa_enrolled_at": _dt(user.mfa_enrolled_at), "backup_codes_left": backup or 0, "reenroll_until": _dt(permit),
             "totp_list": [{"id": str(f.id), "name": f.name, "status": f.status, "last_used_at": _dt(f.last_used_at),
                            "created_at": _dt(f.created_at)} for f in factors],
@@ -252,13 +281,14 @@ async def get_user(user_id: uuid.UUID, _: Principal = Depends(need("users:read")
 
 
 @router.patch("/users/{user_id}", tags=["users"])
-async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depends(need("users:write")),
+async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depends(need("users:write", scoped=True)),
                       session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
     changes = body.model_dump(exclude_unset=True)
     if "admin_role" in changes and (changes["admin_role"] or None) != user.admin_role:
         if "*" not in p.perms and "admins:write" not in p.perms:
             raise HTTPException(403, {"code": "forbidden", "message": "Менять роли может только главный администратор"})
+        await _check_role(session, changes["admin_role"])
         await _guard_last_superadmin(session, user)
         user.admin_role = changes["admin_role"] or None
     if changes.get("status") == "disabled":
@@ -277,24 +307,29 @@ async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depend
         # прежний пароль мог быть известен постороннему: его открытые сеансы закрываются
         await session.execute(delete(AdminSession).where(AdminSession.user_id == user.id))
     if body.group_ids is not None:
-        await _set_groups(session, user, body.group_ids)
+        user.groups = await _pick_groups(session, p, body.group_ids, user.groups)
+        await session.flush()
+        if p.groups is not None and not await session.scalar(select(User.id).where(User.id == user.id, in_scope(p.groups))):
+            message = "Оставьте хотя бы одну группу вашей роли, иначе вы перестанете видеть этого сотрудника"
+            raise HTTPException(422, {"code": "validation", "message": message, "fields": [{"field": "group_ids", "message": message}]})
+    roles = await role_labels(session)
     audit(session, "user.updated", actor=p.name, target=user.login, ip=p.ip, fields=sorted(k for k in changes if k != "password"),
-          password_changed=bool(body.password), admin_role=user.admin_role)
+          password_changed=bool(body.password), admin_role=_role_name(user, roles))
     await session.commit()
-    return user_out(user)
+    return user_out(user, roles)
 
 
 @router.post("/users/{user_id}/unlock", tags=["users"])
-async def unlock_user(user_id: uuid.UUID, p: Principal = Depends(need("users:write")), session: AsyncSession = Depends(get_session)):
+async def unlock_user(user_id: uuid.UUID, p: Principal = Depends(need("users:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
     user.failed_attempts, user.locked_until = 0, None
     audit(session, "user.unlocked", actor=p.name, target=user.login, ip=p.ip)
     await session.commit()
-    return user_out(user)
+    return user_out(user, await role_labels(session))
 
 
 @router.post("/users/{user_id}/reenroll", tags=["users"])
-async def allow_reenroll(user_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
+async def allow_reenroll(user_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     """Восстановление после потери телефона: на 24 ч сотрудник может сам настроить фактор в портале по одному паролю
     (по-прежнему только из сетей регистрации). Разрешение гаснет при подтверждении нового фактора."""
     expires = permit_reenroll(session, await _admin_target(session, p, user_id), p)
@@ -311,7 +346,7 @@ def permit_reenroll(session: AsyncSession, user: User, p: Principal) -> datetime
 
 
 @router.delete("/users/{user_id}/backup-codes", tags=["users"], status_code=204)
-async def reset_backup_codes(user_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
+async def reset_backup_codes(user_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
     await session.execute(delete(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == "backup_code"))
     audit(session, "user.backup_codes_reset", actor=p.name, target=user.login, ip=p.ip, severity="warning")
@@ -319,16 +354,16 @@ async def reset_backup_codes(user_id: uuid.UUID, p: Principal = Depends(need("de
 
 
 @router.delete("/users/{user_id}", tags=["users"], status_code=204)
-async def delete_user(user_id: uuid.UUID, p: Principal = Depends(need("users:write")), session: AsyncSession = Depends(get_session)):
+async def delete_user(user_id: uuid.UUID, p: Principal = Depends(need("users:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
     await _guard_last_superadmin(session, user)
-    audit(session, "user.deleted", actor=p.name, target=user.login, ip=p.ip, severity="warning", admin_role=user.admin_role)
+    audit(session, "user.deleted", actor=p.name, target=user.login, ip=p.ip, severity="warning", admin_role=_role_name(user, await role_labels(session)))
     await session.delete(user)
     await session.commit()
 
 
 @router.post("/users/{user_id}/enrollment", tags=["devices"])
-async def device_enrollment(user_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
+async def device_enrollment(user_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     """Одноразовая ссылка привязки телефона: показывается QR-кодом, на сервере хранится только хэш."""
     user = await _admin_target(session, p, user_id)
     return await issue_enrollment(session, user, p.name, p.ip, timedelta(hours=settings().enrollment_ttl_hours))
@@ -348,7 +383,7 @@ async def issue_enrollment(session: AsyncSession, user: User, actor: str, ip: st
 
 
 @router.post("/users/{user_id}/totp", tags=["devices"])
-async def totp_issue(user_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
+async def totp_issue(user_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
     issued = await authflow.issue_totp(session, user, "Аутентификатор")
     audit(session, "totp.issued", actor=p.name, target=user.login, ip=p.ip)
@@ -357,14 +392,15 @@ async def totp_issue(user_id: uuid.UUID, p: Principal = Depends(need("devices:wr
 
 
 @router.delete("/users/{user_id}/keys/{key_id}", tags=["devices"], status_code=204)
-async def key_delete(user_id: uuid.UUID, key_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
+async def key_delete(user_id: uuid.UUID, key_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     """Удалить ключ безопасности сотрудника."""
-    await _admin_target(session, p, user_id)
+    user = await _admin_target(session, p, user_id)
     key = await session.get(SecurityKey, key_id)
     if key is None or key.user_id != user_id:
         raise HTTPException(404, NOT_FOUND)
     audit(session, "key.revoked", actor=p.name, target=str(user_id), ip=p.ip, severity="warning")
     await session.delete(key)
+    authflow.forget(user)
     await session.commit()
 
 
@@ -384,7 +420,7 @@ class TokenIn(BaseModel):
 
 
 @router.post("/users/{user_id}/totp/token", tags=["devices"], status_code=201)
-async def totp_token(user_id: uuid.UUID, body: TokenIn, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
+async def totp_token(user_id: uuid.UUID, body: TokenIn, p: Principal = Depends(need("devices:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     """Привязать сотруднику аппаратный токен. Код проверяется сразу: так видно, что секрет введён верно и часы токена не ушли."""
     user = await _admin_target(session, p, user_id)
     params = {"digits": body.digits, "period": body.period, "algorithm": body.algorithm}
@@ -406,7 +442,7 @@ class TotpConfirm(BaseModel):
 
 
 @router.post("/users/{user_id}/totp/{factor_id}/confirm", tags=["devices"])
-async def totp_confirm(user_id: uuid.UUID, factor_id: uuid.UUID, body: TotpConfirm, p: Principal = Depends(need("devices:write")),
+async def totp_confirm(user_id: uuid.UUID, factor_id: uuid.UUID, body: TotpConfirm, p: Principal = Depends(need("devices:write", scoped=True)),
                        session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
     factor = await session.get(TotpFactor, factor_id)
@@ -423,7 +459,7 @@ async def totp_confirm(user_id: uuid.UUID, factor_id: uuid.UUID, body: TotpConfi
 
 
 @router.delete("/users/{user_id}/totp/{factor_id}", tags=["devices"], status_code=204)
-async def totp_delete(user_id: uuid.UUID, factor_id: uuid.UUID, p: Principal = Depends(need("devices:write")),
+async def totp_delete(user_id: uuid.UUID, factor_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)),
                       session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
     factor = await session.get(TotpFactor, factor_id)
@@ -436,7 +472,7 @@ async def totp_delete(user_id: uuid.UUID, factor_id: uuid.UUID, p: Principal = D
 
 
 @router.delete("/users/{user_id}/messengers/{link_id}", tags=["devices"], status_code=204)
-async def messenger_unlink(user_id: uuid.UUID, link_id: uuid.UUID, p: Principal = Depends(need("devices:write")),
+async def messenger_unlink(user_id: uuid.UUID, link_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)),
                            session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
     link = await session.get(MessengerLink, link_id)
@@ -451,10 +487,10 @@ async def messenger_unlink(user_id: uuid.UUID, link_id: uuid.UUID, p: Principal 
 @router.get("/users/{user_id}/access", tags=["users"])
 async def user_access(user_id: uuid.UUID, ip: str = Query("", max_length=64, description="Адрес сотрудника; пусто — неизвестен"),
                       at: datetime | None = Query(None, description="Когда; без пояса — местное время организации, пусто — сейчас"),
-                      _: Principal = Depends(need("users:read")), __: Principal = Depends(need("policies:read")),
+                      p: Principal = Depends(need("users:read", scoped=True)), _: Principal = Depends(need("policies:read", scoped=True)),
                       session: AsyncSession = Depends(get_session)):
     """Что получится, если сотрудник с верным паролем войдёт на каждый ресурс с этого адреса в это время."""
-    user = _404(await session.get(User, user_id))
+    user = await _own(session, p, user_id)
     if ip.strip() and parse_ip(ip) is None:
         raise HTTPException(422, {"code": "validation", "message": "Нужен IP-адрес", "fields": [{"field": "ip", "message": "Нужен IP-адрес"}]})
     zone = await organization_timezone(session)
@@ -486,20 +522,20 @@ async def user_access(user_id: uuid.UUID, ip: str = Query("", max_length=64, des
 # ---------------------------------------------------------------------------------------------------- устройства
 def device_out(d: Device) -> dict:
     return {"id": str(d.id), "user_id": str(d.user_id), "name": d.name, "platform": d.platform, "app_version": d.app_version,
-            "status": d.status, "push_provider": d.push_provider, "last_seen_at": _dt(d.last_seen_at), "created_at": _dt(d.created_at)}
+            "status": d.status, "push_provider": d.push_provider, "number_match": d.number_match, "last_seen_at": _dt(d.last_seen_at), "created_at": _dt(d.created_at)}
 
 
 @router.get("/devices", tags=["devices"])
-async def list_devices(page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200), _: Principal = Depends(need("devices:read")),
+async def list_devices(page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200), p: Principal = Depends(need("devices:read", scoped=True)),
                        session: AsyncSession = Depends(get_session)):
-    stmt = select(Device, User.login).join(User, User.id == Device.user_id).order_by(Device.created_at.desc())
-    total = await session.scalar(select(func.count()).select_from(Device))
+    stmt = select(Device, User.login).join(User, User.id == Device.user_id).where(*p.only()).order_by(Device.created_at.desc())
+    total = await session.scalar(select(func.count()).select_from(Device).where(*p.only(Device.user_id)))
     rows = (await session.execute(stmt.offset((page - 1) * size).limit(size))).all()
     return {"items": [{**device_out(d), "login": login} for d, login in rows], "total": total}
 
 
 @router.post("/devices/{device_id}/revoke", tags=["devices"])
-async def revoke_device(device_id: uuid.UUID, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
+async def revoke_device(device_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     device = _404(await session.get(Device, device_id))
     authflow.forget(await _admin_target(session, p, device.user_id))
     device.status, device.push_token_enc = "revoked", None
@@ -538,10 +574,10 @@ async def _policies_with(session: AsyncSession, group: Group) -> list[Policy]:
 
 
 @router.get("/groups", tags=["groups"])
-async def list_groups(_: Principal = Depends(need("groups:read")), session: AsyncSession = Depends(get_session)):
+async def list_groups(p: Principal = Depends(need("groups:read", scoped=True)), session: AsyncSession = Depends(get_session)):
     from ..models import UserGroup  # noqa: PLC0415
     counts = dict((await session.execute(select(UserGroup.group_id, func.count()).group_by(UserGroup.group_id))).all())
-    rows = (await session.scalars(select(Group).order_by(Group.name))).all()
+    rows = (await session.scalars(select(Group).where(*([] if p.groups is None else [Group.id.in_(p.groups)])).order_by(Group.name))).all()
     return {"items": [group_out(g, counts.get(g.id, 0)) for g in rows], "total": len(rows), "radius_attributes": list(REPLY_ATTRIBUTES)}
 
 
@@ -777,7 +813,7 @@ async def _save_sso(session: AsyncSession, res: Resource, body: SsoSettings) -> 
 
 
 @router.get("/resources", tags=["resources"])
-async def list_resources(_: Principal = Depends(need("resources:read")), session: AsyncSession = Depends(get_session)):
+async def list_resources(_: Principal = Depends(need("resources:read", scoped=True)), session: AsyncSession = Depends(get_session)):
     rows = (await session.scalars(select(Resource).order_by(Resource.name))).all()
     apps = {a.resource_id: a for a in (await session.scalars(select(SsoApp))).all()}
     return {"items": [resource_out(r, apps.get(r.id)) for r in rows], "total": len(rows)}
@@ -879,7 +915,8 @@ class RadiusClientIn(BaseModel):
     secret: str | None = Field(None, min_length=16, max_length=128, description="Пусто — сгенерировать; показывается один раз")
     nas_identifier: str | None = Field(None, max_length=255)
     first_factor: Literal["mfa_gate", "gateway"] = "mfa_gate"
-    ask_method: bool = Field(False, description="Предлагать выбор способа через Access-Challenge, если у сотрудника их несколько")
+    ask_method: bool = Field(False, description="Предлагать выбор способа через Access-Challenge, если у сотрудника их несколько, и показывать число для сверки")
+    offer_setup: bool = Field(False, description="Нет ни одного способа подтверждения — вместо отказа показать через Access-Challenge адрес личного кабинета")
     enabled: bool = True
 
     @field_validator("address")
@@ -890,7 +927,8 @@ class RadiusClientIn(BaseModel):
 
 def radius_out(c: RadiusClient) -> dict:
     return {"id": str(c.id), "resource_id": str(c.resource_id), "name": c.name, "address": c.address, "nas_identifier": c.nas_identifier,
-            "first_factor": c.first_factor, "ask_method": c.ask_method, "enabled": c.enabled, "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
+            "first_factor": c.first_factor, "ask_method": c.ask_method, "offer_setup": c.offer_setup,
+            "enabled": c.enabled, "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
 
 
 @router.get("/radius-clients", tags=["radius"])
@@ -913,7 +951,7 @@ async def _save_radius(session: AsyncSession, client: RadiusClient, body: Radius
     # один адрес — один клиент: иначе неясно, каким секретом проверять пакет (разные по размеру сети допустимы — выигрывает более узкая)
     if await session.scalar(select(RadiusClient.id).where(RadiusClient.address == body.address, RadiusClient.id != client.id)):
         raise HTTPException(409, {"code": "address_in_use", "message": f"Адрес {body.address} уже назначен другому RADIUS-клиенту"})
-    for k in ("resource_id", "name", "address", "nas_identifier", "first_factor", "ask_method", "enabled"):
+    for k in ("resource_id", "name", "address", "nas_identifier", "first_factor", "ask_method", "offer_setup", "enabled"):
         setattr(client, k, getattr(body, k))
     if body.secret or not client.secret_enc:
         secret = body.secret or new_token(24)
@@ -981,6 +1019,12 @@ def api_client_out(c: ApiClient) -> dict:
             "allowed_cidrs": c.allowed_cidrs, "enabled": c.enabled, "last_used_at": _dt(c.last_used_at), "created_at": _dt(c.created_at)}
 
 
+def _guard_scopes(p: Principal, scopes: Iterable[str]) -> None:
+    """Ключ с правами шире своих — обход собственной роли."""
+    if extra := sorted(s for s in scopes if not allowed(p.perms, s)):
+        raise HTTPException(403, {"code": "forbidden", "message": f"У этого ключа есть права, которых нет у вас: {', '.join(extra)}"})
+
+
 @router.get("/api-clients", tags=["api-clients"])
 async def list_api_clients(_: Principal = Depends(need("apiclients:read")), session: AsyncSession = Depends(get_session)):
     rows = (await session.scalars(select(ApiClient).order_by(ApiClient.name))).all()
@@ -989,6 +1033,7 @@ async def list_api_clients(_: Principal = Depends(need("apiclients:read")), sess
 
 @router.post("/api-clients", tags=["api-clients"], status_code=201)
 async def create_api_client(body: ApiClientIn, p: Principal = Depends(need("apiclients:write")), session: AsyncSession = Depends(get_session)):
+    _guard_scopes(p, body.scopes)
     secret = new_token()
     client = ApiClient(key_id="tf_" + new_token(9), secret_hash=sha256_hex(secret), **body.model_dump())
     session.add(client)
@@ -1001,6 +1046,7 @@ async def create_api_client(body: ApiClientIn, p: Principal = Depends(need("apic
 async def update_api_client(client_id: uuid.UUID, body: ApiClientIn, p: Principal = Depends(need("apiclients:write")),
                             session: AsyncSession = Depends(get_session)):
     client = _404(await session.get(ApiClient, client_id))
+    _guard_scopes(p, [*client.scopes, *body.scopes])
     for k, v in body.model_dump().items():
         setattr(client, k, v)
     audit(session, "api_client.updated", actor=p.name, target=client.name, ip=p.ip, scopes=body.scopes)
@@ -1011,6 +1057,7 @@ async def update_api_client(client_id: uuid.UUID, body: ApiClientIn, p: Principa
 @router.post("/api-clients/{client_id}/rotate", tags=["api-clients"])
 async def rotate_api_client(client_id: uuid.UUID, p: Principal = Depends(need("apiclients:write")), session: AsyncSession = Depends(get_session)):
     client = _404(await session.get(ApiClient, client_id))
+    _guard_scopes(p, client.scopes)
     secret = new_token()
     client.secret_hash = sha256_hex(secret)
     audit(session, "api_client.rotated", actor=p.name, target=client.name, ip=p.ip, severity="warning")
@@ -1087,38 +1134,43 @@ def _policy_values(body: PolicyIn) -> dict:
 
 
 class OrganizationIn(BaseModel):
-    timezone: str = Field(max_length=64)
+    """Меняются только переданные поля."""
+    timezone: str | None = Field(None, max_length=64)
+    number_match: bool | None = Field(None, description="Телефон спрашивает двузначное число с экрана входа")
 
     @field_validator("timezone")
     @classmethod
-    def _zone(cls, v: str) -> str:
-        if v not in available_timezones():
+    def _zone(cls, v: str | None) -> str | None:
+        if v is not None and v not in available_timezones():
             raise ValueError("нет такого часового пояса")
         return v
 
 
 @router.get("/organization", tags=["policies"])
-async def get_organization(_: Principal = Depends(need("policies:read")), session: AsyncSession = Depends(get_session)):
-    """Часовой пояс организации: по нему считаются дни и часы в правилах входа и даты в журналах."""
+async def get_organization(_: Principal = Depends(need("policies:read", scoped=True)), session: AsyncSession = Depends(get_session)):
+    """Часовой пояс организации: по нему считаются дни и часы в правилах входа и даты в журналах. Сверка числа при подтверждении на телефоне:
+    old_phones — у скольких активных телефонов приложение ещё не умеет спросить число."""
     zone = await organization_timezone(session)
-    return {"timezone": zone.key, "now": datetime.now(zone).isoformat(),
+    return {"timezone": zone.key, "now": datetime.now(zone).isoformat(), "number_match": await authflow.number_match(session),
+            "old_phones": await session.scalar(select(func.count()).select_from(Device).where(Device.status == "active", ~Device.number_match)),
             "timezones": sorted({zone.key, "UTC"} | {z for z in available_timezones() if "/" in z and not z.startswith("Etc/")})}
 
 
 @router.put("/organization", tags=["policies"])
 async def put_organization(body: OrganizationIn, p: Principal = Depends(need("policies:write")), session: AsyncSession = Depends(get_session)):
     row = await session.get(Setting, "organization")
+    changes = body.model_dump(exclude_none=True)
     if row is None:
-        session.add(Setting(key="organization", value=body.model_dump()))
+        session.add(Setting(key="organization", value=changes))
     else:
-        row.value = {**row.value, **body.model_dump()}
-    audit(session, "organization.updated", actor=p.name, ip=p.ip, severity="warning", timezone=body.timezone)
+        row.value = {**row.value, **changes}
+    audit(session, "organization.updated", actor=p.name, ip=p.ip, severity="warning", **changes)
     await session.commit()
-    return {"timezone": body.timezone}
+    return changes
 
 
 @router.get("/policies", tags=["policies"])
-async def list_policies(_: Principal = Depends(need("policies:read")), session: AsyncSession = Depends(get_session)):
+async def list_policies(_: Principal = Depends(need("policies:read", scoped=True)), session: AsyncSession = Depends(get_session)):
     rows = (await session.scalars(select(Policy).order_by(Policy.priority, Policy.name))).all()
     return {"items": [policy_out(x) for x in rows], "total": len(rows)}
 
@@ -1342,14 +1394,14 @@ async def _requests_stmt(login: str = "", status: str = "", channel: str = "", r
 
 @router.get("/auth-requests", tags=["requests"])
 async def list_requests(stmt: Annotated[Select, Depends(_requests_stmt)], page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
-                        _: Principal = Depends(need("requests:read")), session: AsyncSession = Depends(get_session)):
-    rows, total = await _page(session, stmt, page, size)
+                        p: Principal = Depends(need("requests:read", scoped=True)), session: AsyncSession = Depends(get_session)):
+    rows, total = await _page(session, stmt.where(*p.only(AuthRequest.user_id)), page, size)
     names = dict((await session.execute(select(Policy.id, Policy.name).where(Policy.id.in_({r.policy_id for r in rows if r.policy_id})))).all())
     return {"items": [{**request_out(r), "policy": names.get(r.policy_id)} for r in rows], "total": total}
 
 
 @router.get("/auth-requests/export.csv", tags=["requests"])
-async def export_requests(stmt: Annotated[Select, Depends(_requests_stmt)], _: Principal = Depends(need("requests:read")),
+async def export_requests(stmt: Annotated[Select, Depends(_requests_stmt)], p: Principal = Depends(need("requests:read", scoped=True)),
                           session: AsyncSession = Depends(get_session)):
     names = dict((await session.execute(select(Policy.id, Policy.name))).all())
     await session.commit()   # не держать соединение из пула, пока файл скачивается
@@ -1358,7 +1410,7 @@ async def export_requests(stmt: Annotated[Select, Depends(_requests_stmt)], _: P
     def row(r: AuthRequest) -> list:
         out = request_out(r)
         return [*(out[f] for f in fields), names.get(r.policy_id)]
-    return csv_download("mfa-gate-logins.csv", [*fields, "policy"], stmt, row)
+    return csv_download("mfa-gate-logins.csv", [*fields, "policy"], stmt.where(*p.only(AuthRequest.user_id)), row)
 
 
 class SkipIn(BaseModel):
@@ -1371,15 +1423,15 @@ class SkipIn(BaseModel):
 
 
 @router.post("/auth-requests/{request_id}/skip", tags=["requests"])
-async def skip_request(request_id: uuid.UUID, body: SkipIn, p: Principal = Depends(need("requests:write")), session: AsyncSession = Depends(get_session)):
+async def skip_request(request_id: uuid.UUID, body: SkipIn, p: Principal = Depends(need("requests:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     """Пропустить один ожидающий вход без второго фактора: сотрудник без телефона, личность проверена иначе."""
     if p.user is None:   # у ключа нет человека, который отвечает за решение и не должен пропускать сам себя
         raise HTTPException(403, {"code": "forbidden", "message": "Пропустить вход может только администратор в панели"})
     req = _404(await session.get(AuthRequest, request_id))
     if req.user_id == p.user.id:
         raise HTTPException(403, {"code": "own_request", "message": "Свой вход пропустить нельзя: попросите другого администратора"})
-    if req.user_id:
-        _guard_admin_target(p, _404(await session.get(User, req.user_id)))
+    if req.user_id or p.groups is not None:
+        await _admin_target(session, p, req.user_id)
     if req.channel in ("admin", "portal"):   # такой сеанс сам выдаёт новые способы входа
         raise HTTPException(409, {"code": "not_skippable", "message": "Вход в панель и личный кабинет так не пропускают. "
                                   "Если телефон потерян, разрешите повторную настройку"})
@@ -1393,11 +1445,11 @@ async def skip_request(request_id: uuid.UUID, body: SkipIn, p: Principal = Depen
 
 
 @router.get("/auth-requests/problems", tags=["requests"])
-async def problems(days: int = Query(7, ge=1, le=90), _: Principal = Depends(need("requests:read")), session: AsyncSession = Depends(get_session)):
+async def problems(days: int = Query(7, ge=1, le=90), p: Principal = Depends(need("requests:read", scoped=True)), session: AsyncSession = Depends(get_session)):
     since = datetime.now(UTC) - timedelta(days=days)
     rows = (await session.execute(
         select(AuthRequest.login, AuthRequest.reason, func.count().label("n"), func.max(AuthRequest.created_at).label("last"))
-        .where(AuthRequest.created_at >= since, AuthRequest.status.in_(["rejected", "denied", "expired"]))
+        .where(AuthRequest.created_at >= since, AuthRequest.status.in_(["rejected", "denied", "expired"]), *p.only(AuthRequest.user_id))
         .group_by(AuthRequest.login, AuthRequest.reason).order_by(func.count().desc()).limit(200))).all()
     return {"items": [{"login": r.login, "reason": r.reason, "reason_text": authflow.REASONS.get(r.reason or "", ""), "count": r.n,
                        "last": _dt(r.last)} for r in rows]}
@@ -1420,6 +1472,17 @@ async def _audit_stmt(event: str = "", actor: str = "", severity: str = "", resu
     return stmt
 
 
+def _audit_scope(p: Principal) -> list:
+    """Записи о своих сотрудниках: их входы и чужие действия с ними. Действия самих администраторов видны, только если цель — свой сотрудник."""
+    if p.groups is None:
+        return []
+    mine = in_scope(p.groups)
+    logins, ids = select(User.login).where(mine), select(User.id).where(mine)
+    return [or_(AuditEvent.actor.in_(logins.where(User.admin_role.is_(None))), AuditEvent.target.in_(logins),
+                AuditEvent.target.in_(select(cast(User.id, String)).where(mine)),
+                AuditEvent.target.in_(select(cast(Device.id, String)).where(Device.user_id.in_(ids))))]
+
+
 def audit_out(a: AuditEvent) -> dict:
     return {"id": a.id, "at": _dt(a.at), "event": a.event, "severity": a.severity, "actor": a.actor, "target": a.target, "ip": a.ip,
             "result": a.result, "details": a.details}
@@ -1427,15 +1490,16 @@ def audit_out(a: AuditEvent) -> dict:
 
 @router.get("/audit", tags=["audit"])
 async def list_audit(stmt: Annotated[Select, Depends(_audit_stmt)], page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
-                     _: Principal = Depends(need("audit:read")), session: AsyncSession = Depends(get_session)):
-    rows, total = await _page(session, stmt, page, size)
+                     p: Principal = Depends(need("audit:read", scoped=True)), session: AsyncSession = Depends(get_session)):
+    rows, total = await _page(session, stmt.where(*_audit_scope(p)), page, size)
     return {"items": [audit_out(a) for a in rows], "total": total}
 
 
 @router.get("/audit/export.csv", tags=["audit"])
-async def export_audit(stmt: Annotated[Select, Depends(_audit_stmt)], _: Principal = Depends(need("audit:read")), session: AsyncSession = Depends(get_session)):
+async def export_audit(stmt: Annotated[Select, Depends(_audit_stmt)], p: Principal = Depends(need("audit:read", scoped=True)),
+                       session: AsyncSession = Depends(get_session)):
     await session.commit()   # не держать соединение из пула, пока файл скачивается
-    return csv_download("mfa-gate-audit.csv", ["at", "event", "severity", "actor", "target", "ip", "result", "details"], stmt,
+    return csv_download("mfa-gate-audit.csv", ["at", "event", "severity", "actor", "target", "ip", "result", "details"], stmt.where(*_audit_scope(p)),
                         lambda a: (_dt(a.at), a.event, a.severity, a.actor, a.target, a.ip, a.result, str(a.details)), excel=False)
 
 

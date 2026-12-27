@@ -1,7 +1,7 @@
 // Вход администратора: пароль → второй фактор (push с живым ожиданием, TOTP-код) или первичное подключение TOTP.
 import { api, post, setCsrf } from '../api.js';
 import { useKey, keysSupported } from '../keys.js';
-import { h, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, form, pushWait, PASSWORD_FIELDS, passwordErrors, changePassword } from '../ui.js';
+import { h, brandBox, contactBox, button, busy, notice, qrImage, secretBox, clear, fill, form, pushWait, PASSWORD_FIELDS, passwordErrors, changePassword } from '../ui.js';
 
 export function renderLogin(root, { onDone, message, themeSwitch }) {
   let stop = () => {};
@@ -9,9 +9,9 @@ export function renderLogin(root, { onDone, message, themeSwitch }) {
   const foldB = h('div', { class: 'fold', text: 'Подтверждение' });
   const stage = h('div');
   const card = h('div', { class: 'auth-card' },
-    h('div', { class: 'brand' }, brandMark(), 'MFA Gate'),
+    brandBox(),
     h('div', { class: 'folds', role: 'img', 'aria-label': 'Вход в два шага' }, foldA, foldB),
-    stage);
+    stage, contactBox());
   fill(root, h('div', { class: 'auth' },
     h('main', { class: 'auth-main' }, card),
     h('footer', { class: 'auth-foot' }, themeSwitch())));

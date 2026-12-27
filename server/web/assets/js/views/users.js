@@ -71,7 +71,7 @@ export async function usersList(ctx) {
       can('users:write') ? button('Добавить пользователя', { kind: 'primary', iconName: 'user-plus', onClick: () => createUser(ctx) }) : null,
       actionMenu([
         { label: 'Скачать список (CSV)', icon: 'download', onSelect: () => { location.href = '/api/v1/users/export.csv'; } },
-        can('users:write') ? { label: 'Загрузить из файла (CSV)', icon: 'users', onSelect: () => importDialog(ctx) } : null,
+        can('users:write') && !ctx.me.group_scope ? { label: 'Загрузить из файла (CSV)', icon: 'users', onSelect: () => importDialog(ctx) } : null,
       ], 'Список файлом')],
   });
   const searchInput = h('input', { class: 'input', type: 'search', id: 'u-q', placeholder: 'Логин, имя или почта', value: st.q, autocomplete: 'off' });
@@ -120,7 +120,7 @@ export async function usersList(ctx) {
         { label: 'Источник', render: (u) => SOURCE[u.source] || u.source },
         { label: 'Группы', opt: true, render: (u) => (u.groups.length ? h('div', { class: 'chips' }, u.groups.slice(0, 3).map((g) => chip(g.name)), u.groups.length > 3 ? chip(`+${u.groups.length - 3}`) : null) : null) },
         { label: 'Второй фактор', render: factorsCell },
-        { label: 'Статус', render: (u) => h('div', { class: 'chips' }, userStatus(u), u.admin_role ? chip(ROLES[u.admin_role] || u.admin_role, 'role') : null) },
+        { label: 'Статус', render: (u) => h('div', { class: 'chips' }, userStatus(u), u.admin_role ? chip(u.admin_role_label || 'Роль удалена', 'role') : null) },
         { label: 'Последний вход', opt: 2, render: (u) => timeEl(u.last_login_at) },
         { cls: 'act', render: (u) => h('div', { class: 'row-acts' }, can('users:write') && u.status === 'active' ? pick(u) : null, rowMenu(ctx, u, load)) },
       ],
@@ -272,11 +272,17 @@ async function groupOptions(can) {
   if (!can('groups:read')) return null;
   try { return (await get('/groups')).items.map((g) => ({ value: g.id, label: g.name, hint: g.directory_group ? `Каталог: ${g.directory_group}` : '' })); } catch { return null; }
 }
-const roleOptions = [{ value: '', label: 'Нет — обычный пользователь' }, ...Object.entries(ROLES).map(([value, label]) => ({ value, label }))];
+async function roleOptions(can) {
+  if (!canRoles(can)) return null;
+  const own = await get('/roles').then((r) => r.items.map((x) => ({ value: x.code, label: x.name })));
+  return [{ value: '', label: 'Нет — обычный пользователь' }, ...Object.entries(ROLES).map(([value, label]) => ({ value, label })), ...own];
+}
 
 async function createUser(ctx) {
   const { can, navigate } = ctx;
   const groups = await groupOptions(can);
+  let roles;
+  try { roles = await roleOptions(can); } catch (err) { toastError(err); return; }
   const domain = can('ldap:read') && (await get('/ldap').catch(() => null))?.total > 0;
   const fields = [
     { name: 'source', type: 'choices', label: 'Какой у сотрудника пароль', default: domain ? 'ldap' : 'local', options: [
@@ -286,11 +292,12 @@ async function createUser(ctx) {
     { name: 'login', label: 'Логин', required: true, mono: true, half: true, hint: 'Доменный — тот же, что для входа в компьютер.' },
     { name: 'display_name', label: 'Имя', half: true },
     { name: 'password', label: 'Пароль', type: 'password', autocomplete: 'new-password', trim: false, hint: 'Не короче 12 символов.' },
+    ctx.me.group_scope && groups ? { name: 'group_ids', type: 'checks', label: 'Группы', required: true, options: groups, hint: 'Ваша роль видит только сотрудников этих групп: выберите хотя бы одну.' } : null,
     { type: 'more', label: 'Дополнительно' },
     { name: 'email', label: 'Почта', type: 'email', half: true },
     { name: 'phone', label: 'Телефон', type: 'tel', half: true },
-    groups ? { name: 'group_ids', type: 'checks', label: 'Группы', options: groups, emptyText: 'Групп пока нет — их можно создать в разделе «Группы».' } : null,
-    canRoles(can) ? { name: 'admin_role', type: 'select', label: 'Роль в панели управления', options: roleOptions, hint: 'Администратор обязан подключить второй фактор при первом входе.' } : null,
+    groups && !ctx.me.group_scope ? { name: 'group_ids', type: 'checks', label: 'Группы', options: groups, emptyText: 'Групп пока нет — их можно создать в разделе «Группы».' } : null,
+    roles ? { name: 'admin_role', type: 'select', label: 'Роль в панели управления', options: roles, hint: 'Администратор обязан подключить второй фактор при первом входе.' } : null,
   ].filter(Boolean);
   formDialog({
     title: 'Новый пользователь', size: 'lg', fields, submitLabel: 'Создать',
@@ -443,7 +450,7 @@ export async function userCard(ctx) {
   const head = pageHead({
     title: name,
     back: { href: '#/users', label: 'Пользователи', onClick: fromList ? (e) => { e.preventDefault(); history.back(); } : null },
-    meta: [h('span', { class: 'chip mono', text: u.login }), userStatus(u), chip(SOURCE[u.source] || u.source), u.admin_role ? chip(u.admin_role_label || ROLES[u.admin_role], 'role') : null],
+    meta: [h('span', { class: 'chip mono', text: u.login }), userStatus(u), chip(SOURCE[u.source] || u.source), u.admin_role ? chip(u.admin_role_label || 'Роль удалена', 'role') : null],
     actions,
   });
 
@@ -460,7 +467,7 @@ export async function userCard(ctx) {
     title: 'Телефоны', count: activeDevices.length,
     body: u.device_list.length ? h('ul', { class: 'list-rows' }, u.device_list.map((d) => h('li', null,
       h('div', { class: 'cell-main' }, h('span', { class: 't1', text: d.name }),
-        h('span', { class: 't2', text: [d.platform, d.app_version && `версия ${d.app_version}`, d.push_provider === 'none' ? 'без push-канала' : `push: ${d.push_provider}`].filter(Boolean).join(', ') }),
+        h('span', { class: 't2', text: [d.platform, d.app_version && `версия ${d.app_version}`, d.number_match ? null : 'не сверяет число', d.push_provider === 'none' ? 'без push-канала' : `push: ${d.push_provider}`].filter(Boolean).join(', ') }),
         h('span', { class: 't2' }, d.status === 'active' ? statusBadge('ok', 'Активен', 'plain') : statusBadge('neutral', 'Отозван', 'plain'), ' ', 'на связи ', timeEl(d.last_seen_at))),
       d.status === 'active' && can('devices:write') ? button('Отозвать', { kind: 'danger-ghost', size: 'sm', onClick: () => revokeDevice(d, reload) }) : h('span')))) :
       empty({ iconName: 'smartphone', title: 'Телефон не привязан', text: 'Нажмите «Привязать телефон» и покажите пользователю QR-код — подтверждать входы можно будет одним нажатием.', compact: true }),
@@ -548,6 +555,8 @@ export { revokeDevice };
 async function editUser(ctx, u) {
   const { can } = ctx;
   const groups = await groupOptions(can);
+  let roles;
+  try { roles = await roleOptions(can); } catch (err) { toastError(err); return; }
   const local = u.source === 'local';
   const fields = [
     { name: 'display_name', label: 'Имя', half: true },
@@ -555,7 +564,7 @@ async function editUser(ctx, u) {
     { name: 'phone', label: 'Телефон', type: 'tel', half: true },
     { name: 'status', type: 'select', label: 'Состояние', half: true, options: [{ value: 'active', label: 'Активен' }, { value: 'disabled', label: 'Отключён — вход запрещён' }] },
     groups ? { name: 'group_ids', type: 'checks', label: 'Группы', options: groups, emptyText: 'Групп пока нет.' } : null,
-    canRoles(can) ? { name: 'admin_role', type: 'select', label: 'Роль в панели управления', options: roleOptions } : null,
+    roles ? { name: 'admin_role', type: 'select', label: 'Роль в панели управления', options: roles } : null,
     local ? { name: 'password', label: 'Новый пароль', type: 'password', autocomplete: 'new-password', trim: false, hint: 'Оставьте пустым, чтобы не менять. Не короче 12 символов.' } : null,
     !local ? { type: 'node', node: notice('info', 'Пароль доменного пользователя меняется в каталоге. Имя, почта и телефон обновятся из каталога при следующем входе.') } : null,
   ].filter(Boolean);
