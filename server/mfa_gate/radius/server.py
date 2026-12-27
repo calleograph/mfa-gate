@@ -56,6 +56,16 @@ def _upstream(row: RadiusClient) -> relay.Upstream | None:
                           box().decrypt(u["secret_enc"], aad=b"radius-upstream:" + str(row.id).encode()).encode())
 
 
+EAP_TUNNELS = (b"\x0d", b"\x15", b"\x19", b"\x2b", b"\x37")   # TLS, TTLS, PEAP, FAST, TEAP: имя сотрудника отсюда не видно
+
+
+def _eap_login(eap: bytes, told: str | None, outer: str) -> str | None:
+    """Чей второй фактор спрашивать, когда другой сервер принял пароль по EAP. Внутри туннеля имя могло быть другим:
+    сервер, который его сообщает, знает точнее; промолчал о туннеле — None, подтверждал бы тот, чьё имя написано снаружи."""
+    told = (told or "").strip()
+    return None if not told and eap[4:5] in EAP_TUNNELS else told or outer
+
+
 def _same_person(a: str, b: str) -> bool:
     try:
         return parse_login(a)[0].lower() == parse_login(b)[0].lower()
@@ -295,8 +305,10 @@ class RadiusProtocol(asyncio.DatagramProtocol):
                 if relayed.packet.code == rp.ACCESS_REJECT:
                     await refuse("radius_rejected")
                 return reply(relayed.packet.code, extra=relayed.attributes(pkt, client.secret))
-            if pkt.eap:   # внутри туннеля имя могло быть другим; сервер, который его сообщает, знает точнее
-                login = (relayed.packet.text(rp.USER_NAME) or "").strip() or login
+            if pkt.eap:
+                if (inner_login := _eap_login(pkt.eap, relayed.packet.text(rp.USER_NAME), login)) is None:
+                    return await finish(await refuse("radius_identity"))
+                login = inner_login
         elif state is not None:   # ответ на Access-Challenge: State = id транзакции, пароль = OTP
             try:
                 request_id = uuid.UUID(bytes=state)

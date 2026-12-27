@@ -32,7 +32,7 @@ def test_number(raw, expected):
     {"url": "https://sms.example.org:99999/"}, {"headers": "Host: other.example.org"}, {"headers": "без двоеточия"}, {"headers": "Authorization: Bearer abc"},
     {"headers": "X-Name: имя"}, {"body": "to={phone}"}, {"body": "to={phone}\ntext={text}\napi_key=abc"}, {"format": "json", "body": "to={phone}"},
     {"format": "json", "body": '{"to":"{phone}","text":"{text}","auth":{"token":"abc"}}'}, {"format": "json", "method": "GET", "body": '{"a":"{phone}{text}"}'},
-    {"success_code": 302}, {"ca_cert": "нет"}])
+    {"success_code": 302}, {"ca_cert": "нет"}, {"url": "https://sms.example.org/send?api_key=abc"}])
 def test_settings_are_checked(bad):
     with pytest.raises(ValueError):
         sms.Sms(**({"enabled": True, "url": URL_OK} | bad))

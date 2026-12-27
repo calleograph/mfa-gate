@@ -92,7 +92,7 @@ export function policiesPage(ctx) {
       { name: 'weekdays', type: 'checks', label: 'Дни недели', options: WEEKDAYS.map((label, i) => ({ value: String(i + 1), label })), hint: 'Ничего не выбрано — каждый день.' },
       { name: 'time_from', type: 'time', label: 'С', half: true, hint: `Часовой пояс: ${zone}.` },
       { name: 'time_to', type: 'time', label: 'До', half: true, hint: 'Можно через полночь: с 22:00 до 06:00. Оба поля пустые — круглосуточно.' },
-      { name: 'remember_hours', type: 'number', label: 'Не спрашивать повторно, часов', half: true, min: 0, max: 720, default: 0, hint: '0 — подтверждать каждый вход. Иначе после подтверждения вход на тот же ресурс с того же адреса — только по паролю. На кабинет и сайты не действует.' },
+      { name: 'remember_hours', type: 'number', label: 'Не спрашивать повторно, часов', half: true, min: 0, max: 720, default: 0, hint: '0 — подтверждать каждый вход. Иначе после подтверждения вход на тот же ресурс с того же адреса — только по паролю. У программ по LDAP адрес сотрудника неизвестен: в этот срок верный пароль примут из любого места. На кабинет и сайты не действует.' },
       { type: 'more', label: 'Дополнительно' },
       { name: 'exclude_groups', type: 'tags', label: 'Кроме групп', placeholder: 'Contractors', hint: 'На участников этих групп правило не действует.' },
       { name: 'on_unavailable', type: 'choices', label: 'Если у сотрудника не подключён ни один способ', default: 'deny', options: [

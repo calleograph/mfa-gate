@@ -152,6 +152,36 @@ async def _own(session: AsyncSession, p: Principal, user_id: uuid.UUID | None) -
     return _404(await session.scalar(select(User).where(User.id == user_id, *p.only())))
 
 
+def trusted(p: Principal) -> bool:
+    """Кому верим, когда запись может стать чужим «я»: по логину и почте программы и домен узнают человека."""
+    return allowed(p.perms, "admins:write")
+
+
+async def email_taken(session: AsyncSession, email: str, own: uuid.UUID | None = None) -> str:
+    """Почему эту почту нельзя записать; '' — можно. Программы за единым входом узнают человека по почте."""
+    if email and await session.scalar(select(User.id).where(func.lower(User.email) == email.lower(), User.id != own).limit(1)):
+        return "Эта почта уже записана у другого сотрудника: повторить её может только главный администратор"
+    return ""
+
+
+async def login_in_directory(session: AsyncSession, login: str) -> str:
+    """Почему такой логин нельзя отдать местной записи; '' — можно. Местная запись заслоняет доменную с тем же логином."""
+    from ..services import ldap as ldap_service   # noqa: PLC0415
+
+    for directory in (await session.scalars(select(LdapDirectory).where(LdapDirectory.enabled))).all():
+        try:
+            if await ldap_service.lookup(directory, login):
+                return f"Логин есть в каталоге «{directory.name}»: добавьте доменного пользователя"
+        except ldap_service.LdapError as exc:
+            if exc.code != "not_found":
+                return f"Не удалось проверить логин в каталоге «{directory.name}»: повторите позже"
+    return ""
+
+
+def _refuse(field: str, message: str) -> HTTPException:
+    return HTTPException(403, {"code": "identity", "message": message, "fields": [{"field": field, "message": message}]})
+
+
 async def _check_role(session: AsyncSession, code: str | None) -> None:
     if code and code not in ROLES and await custom_role(session, code) is None:
         raise HTTPException(422, {"code": "validation", "message": "Такой роли нет", "fields": [{"field": "admin_role", "message": "Такой роли нет"}]})
@@ -228,6 +258,13 @@ async def create_user(body: UserIn, p: Principal = Depends(need("users:write", s
     if await session.scalar(select(User.id).where(User.login == login)):
         raise HTTPException(409, {"code": "exists", "message": "Пользователь с таким логином уже есть"})
     groups = await _pick_groups(session, p, body.group_ids)
+    if not trusted(p):
+        if body.source == "local" and (message := await login_in_directory(session, login)):
+            raise _refuse("login", message)
+        if message := await email_taken(session, body.email):
+            raise _refuse("email", message)
+    if p.groups is not None and body.source == "local" and body.email:
+        raise _refuse("email", "Почту задаёт администратор без ограничения по группам")
     user = User(login=login, source=body.source, display_name=body.display_name, email=body.email, phone=body.phone, extra=body.extra,
                 admin_role=body.admin_role, directory_groups=[], groups=groups)
     if body.source == "local":
@@ -256,6 +293,12 @@ async def create_user(body: UserIn, p: Principal = Depends(need("users:write", s
                                       "Запустите диагностику в разделе «Домен (AD)»"})
         if found is None:
             raise HTTPException(404, {"code": "not_in_directory", "message": "Пользователь не найден ни в одном каталоге"})
+        if p.groups is not None:   # иначе роль группы забрала бы к себе любого сотрудника домена и выдала ему второй фактор
+            mine = await session.scalars(select(Group.directory_group).where(Group.id.in_(p.groups)))
+            if not {norm_name(n) for n in found.groups} & {norm_name(n) for n in mine if n.strip()}:
+                raise _refuse("login", "Сотрудник не входит в группу каталога вашей роли: добавить его может администратор без ограничения по группам")
+            if body.email and body.email.lower() != found.email.lower():
+                raise _refuse("email", "Почту доменного сотрудника даёт каталог")
     session.add(user)
     roles = await role_labels(session)
     audit(session, "user.created", actor=p.name, target=user.login, ip=p.ip, source=user.source, admin_role=_role_name(user, roles))
@@ -300,6 +343,12 @@ async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depend
         user.admin_role = changes["admin_role"] or None
     if changes.get("status") == "disabled":
         await _guard_last_superadmin(session, user)
+    email = changes.get("email")
+    if email is not None and email.lower() != (user.email or "").lower():
+        if p.groups is not None:
+            raise _refuse("email", "Почту меняет администратор без ограничения по группам")
+        if not trusted(p) and (message := await email_taken(session, email, user.id)):
+            raise _refuse("email", message)
     if changes.get("status") not in (None, user.status):   # решение администратора: синхронизация такую запись сама не включит
         user.disabled_by_sync = False
     for f in ("display_name", "email", "phone", "extra", "status"):

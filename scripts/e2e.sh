@@ -107,7 +107,7 @@ step "доменный пароль и синхронизация на конт�
 SAMBA="$WORK/samba.env"
 if MFA_GATE_SAMBA_KEEP="$SAMBA" MFA_GATE_SAMBA_BIND="${BOTS%:*}" run "$ROOT/server/tests/ldap_fixture/samba.sh" && ( set -a; . "$SAMBA"; set +a
    MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" MFA_GATE_TEST_PUSH_TIMEOUT=10 \
-   MFA_GATE_TEST_VPN_PROJECT="$NAME" run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_directory.py" ); then
+   MFA_GATE_TEST_PROJECT="$NAME" MFA_GATE_TEST_VPN_PROJECT="$NAME" run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_directory.py" ); then
   ok "домен: $(tail -n1 "$WORK/last.log")"
 else bad "домен"; fi
 

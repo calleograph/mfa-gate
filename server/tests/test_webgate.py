@@ -168,7 +168,7 @@ class TestGateway:
         got = seen.json()
         head = dict(got["headers"])
         assert got["path"] == "/docs?id=1&next=%2Fa"
-        assert head["x-remote-user"] == f"web-ann-{RUN}" and head["x-remote-email"] == "web-ann@example.org"
+        assert head["x-remote-user"] == f"web-ann-{RUN}" and head["x-remote-email"] == f"web-ann-{RUN}@example.org"
         assert "x-remote-groups" not in head and not [k for k, _ in got["headers"] if "_" in k], "присланное снаружи имя до сайта не доходит"
         assert head["x-forwarded-for"] != "10.0.0.1" and head["x-forwarded-host"].startswith(host)
         assert "mfa_gate" not in head.get("cookie", ""), "пропуск шлюза сайту не виден"

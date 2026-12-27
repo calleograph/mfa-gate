@@ -12,6 +12,8 @@ import httpx
 import pytest
 
 from mfa_gate.security import totp
+from test_people import _admin
+from test_policies import PASSWORD, _exec
 from test_stack import PUSH_TIMEOUT, RUN, URL, Ctx, Portal
 
 HOST = os.environ.get("MFA_GATE_TEST_AD_HOST")
@@ -198,7 +200,7 @@ def test_reset_with_code(ad):
     st = ad.ok(r)
     q.csrf = st["csrf"]
     assert (st["stage"], st["mode"]) == ("password", "reset") and q.get("/history").status_code == 401
-    assert st["unlock"] is False and q.post("/password/unlock").status_code == 403, "разблокировка есть только у Active Directory"
+    assert st["unlock"] is True, "контроллер домена — Active Directory: можно только снять блокировку"
     for _ in range(4):   # заблокирована в домене: сброс снимает и это
         Portal().login("alice", "Wrong-" + PW, 401)
     sql("UPDATE users SET failed_attempts = 0, locked_until = NULL")
@@ -208,9 +210,28 @@ def test_reset_with_code(ad):
     assert Portal().login("alice", NEW + "-2")["stage"] == "mfa"
 
 
+def test_unlock_keeps_password_and_consumes_session(ad):
+    for _ in range(4):
+        Portal().login("alice", "Wrong-" + PW, 401)
+    # Сбрасываем только местную защиту. Сам домен должен по-прежнему отклонять верный пароль.
+    sql("UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE login = 'alice'")
+    Portal().login("alice", NEW + "-2", 401)
+    q = Portal()
+    st = ad.ok(q.post("/password/reset/code", {"login": "alice", "code": ad.code("alice")}))
+    q.csrf = st["csrf"]
+    assert ad.ok(q.post("/password/unlock")) == {"ok": True}
+    assert q.post("/password/unlock").status_code == 401
+    assert Portal().login("alice", NEW + "-2")["stage"] == "mfa"
+
+
 def test_reset_with_phone_and_protected_group(ad):
     ad.users["carol"] = ad.person("carol")
     phone = ad.enroll("carol")
+    # сброс заказывают без пароля: число из браузера нужно при любой настройке, приложению без сверки запрос не отправляется
+    def modern() -> None:   # приложение называет свои умения в каждом запросе; помощники теста заголовок не шлют
+        ad.ok(ad.dev.get("/api/device/v1/ping", headers=phone.auth | {"X-MFA-Gate-Number": "1"}))
+
+    modern()
     denied = ad.ok(reset("push", login="carol"))
     ghost = ad.ok(reset("push", login=f"ghost-{RUN}"))
     assert denied.keys() == ghost.keys() and len(denied["request_id"]) == len(ghost["request_id"])
@@ -222,20 +243,14 @@ def test_reset_with_phone_and_protected_group(ad):
     assert ad.ok(reset("wait", ticket=denied["request_id"])) == ad.ok(reset("wait", ticket=ghost["request_id"])) == {"status": "expired"}
     assert reset("wait", ticket="x").status_code == 400
 
-    # сброс заказывают без пароля: при включённой сверке случайного «Подтвердить» мало, нужно число из браузера, начавшего сброс
-    number = {"X-MFA-Gate-Number": "1"}
-    ad.ok(ad.dev.get("/api/device/v1/ping", headers=phone.auth | number))
-    ad.ok(ad.api.put("/api/v1/organization", json={"number_match": True}))
-    try:
-        asked, ghost = ad.ok(reset("push", login="carol")), ad.ok(reset("push", login=f"ghost-{RUN}"))
-        assert asked.keys() == ghost.keys() and all(10 <= x["number"] <= 99 for x in (asked, ghost)), "по числу не узнать, есть ли логин"
-        (item,) = ad.pending(phone)
-        assert item["number_required"] and ad.decide(phone, item, "approve").json()["code"] == "number_required"
-        assert ad.ok(reset("wait", ticket=asked["request_id"])) == {"status": "pending"}
-        ad.ok(ad.dev.post(f"/api/device/v1/requests/{item['id']}/decision", headers=phone.auth,
-                          json={"decision": "approve", "signature": phone.sign(item, "approve"), "number": asked["number"]}))
-    finally:
-        ad.ok(ad.api.put("/api/v1/organization", json={"number_match": False}))
+    modern()
+    asked, ghost = ad.ok(reset("push", login="carol")), ad.ok(reset("push", login=f"ghost-{RUN}"))
+    assert asked.keys() == ghost.keys() and all(10 <= x["number"] <= 99 for x in (asked, ghost)), "по числу не узнать, есть ли логин"
+    (item,) = ad.pending(phone)
+    assert item["number_required"] and ad.decide(phone, item, "approve").json()["code"] == "number_required"
+    assert ad.ok(reset("wait", ticket=asked["request_id"])) == {"status": "pending"}
+    ad.ok(ad.dev.post(f"/api/device/v1/requests/{item['id']}/decision", headers=phone.auth,
+                      json={"decision": "approve", "signature": phone.sign(item, "approve"), "number": asked["number"]}))
     p = Portal()
     st = ad.ok(p.post("/password/reset/wait", {"ticket": asked["request_id"], "wait": 5}))
     assert st["status"] == "approved" and st["me"]["mode"] == "reset"
@@ -243,8 +258,27 @@ def test_reset_with_phone_and_protected_group(ad):
     assert ad.ok(reset("wait", ticket=asked["request_id"]))["status"] == "pending", "подтверждение одноразовое"
     # администратор домена: подтвердил себя, но сбросить пароль всё равно нельзя
     assert p.get("/password").json()["code"] == "protected" and p.post("/password", {"new_password": NEW}).json()["code"] == "protected"
-    assert reset("push", login="carol").status_code == 429
+    # окно предела — фиксированные 10 минут и может смениться посреди теста, поэтому просим с запасом
+    assert 429 in [reset("push", login="carol").status_code for _ in range(5)]
 
     events = ad.ok(ad.api.get("/api/v1/audit", params={"size": 200}))["items"]
     assert {"portal.password_changed", "portal.password_reset", "portal.password_failed", "ldap.synced", "user.sync_disabled"} <= {e["event"] for e in events}
     assert not any(x in str(events) for x in (PW, NEW)), "паролей в журнале нет"
+
+
+def test_scoped_role_takes_only_its_own_domain_people(ad):
+    """bob в домене состоит только в office: роль группы engineers не заберёт его к себе и не выдаст ему второй фактор."""
+    login = f"dir-root-{RUN}"
+    _exec("api", "python", "-m", "mfa_gate", "create-admin", login, "--password-stdin", stdin=PASSWORD)
+    root = _admin(ad, login)
+    mine, office = (ad.ok(root.post("/api/v1/groups", json={"name": f"{n}-{RUN}", "directory_group": n}), 201) for n in ("engineers", "office"))
+    role = ad.ok(root.post("/api/v1/roles", json={"name": f"Отдел {RUN}", "permissions": ["users:read", "users:write"], "group_ids": [mine["id"]]}), 201)
+    ad.ok(root.post("/api/v1/users", json={"login": f"dir-boss-{RUN}", "password": PASSWORD, "admin_role": role["code"]}), 201)
+    web = _admin(ad, f"dir-boss-{RUN}")
+    bob = {"login": "bob", "source": "ldap", "group_ids": [mine["id"]]}
+    assert web.post("/api/v1/users", json=bob).json()["code"] == "identity"
+    ad.ok(root.put(f"/api/v1/roles/{role['id']}", json={"name": role["name"], "permissions": ["users:read", "users:write"], "group_ids": [office["id"]]}))
+    ad.ok(web.post("/api/v1/users", json=bob | {"group_ids": [office["id"]]}), 201)
+    # местную запись с доменным логином не заведёт и API-клиент: она заслонила бы человека из каталога
+    assert ad.api.post("/api/v1/users", json={"login": "erin", "password": PASSWORD}).json()["code"] in ("identity", "exists")
+    assert ad.api.post("/api/v1/users", json={"login": "frank", "password": PASSWORD}).json()["code"] == "identity"

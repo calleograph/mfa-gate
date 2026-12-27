@@ -22,7 +22,7 @@ from ..services import authflow
 from ..services.audit import audit
 from ..services.policy import norm_name
 from .deps import ROLES, Principal, allowed, need, role_labels
-from .manage import FORMULA, UserIn, _dt, csv_download
+from .manage import FORMULA, UserIn, _dt, csv_download, email_taken, login_in_directory, trusted
 
 router = APIRouter(prefix="/api/v1", tags=["users"])
 PROFILE = ("display_name", "email", "phone")
@@ -146,6 +146,20 @@ async def import_users(body: ImportIn, p: Principal = Depends(need("users:write"
     users = {u.login: u for u in (await session.scalars(select(User).where(User.login.in_(logins)))).all()}
     groups = list((await session.scalars(select(Group))).all())
     rows = plan(raw, users, groups, allowed(p.perms, "admins:write"))
+    if not trusted(p):   # как в карточке: чужую почту и доменный логин себе не записать
+        seen: set[str] = set()
+        for r in rows:
+            if r.action not in ("create", "update"):
+                continue
+            if r.action == "create" and (message := await login_in_directory(session, r.login)):
+                r.errors.append(message)
+            if email := str(r.changes.get("email", (None, ""))[1]).lower():
+                own = users[r.login].id if r.login in users else None
+                if message := "Эта почта повторяется в файле" if email in seen else await email_taken(session, email, own):
+                    r.errors.append(message)
+                seen.add(email)
+            if r.errors:
+                r.action = "error"
     count = {a: sum(r.action == a for r in rows) for a in ("create", "update", "same", "error")}
     if body.apply:
         if count["error"]:

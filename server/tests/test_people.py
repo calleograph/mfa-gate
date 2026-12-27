@@ -272,8 +272,8 @@ def test_number_and_setup_in_radius(ctx, numbers):
 @stack
 def test_reset_does_not_reveal_phones(ctx, numbers):
     login = ctx.user("num-reset")["login"]
-    replies = [set(ctx.ok(Portal().post("/password/reset/push", {"login": x}))) for x in (login, f"ghost-{RUN}")]
-    assert replies[0] == replies[1]
+    replies = [ctx.ok(Portal().post("/password/reset/push", {"login": x})) for x in (login, f"ghost-{RUN}")]
+    assert replies[0].keys() == replies[1].keys() and all(10 <= x["number"] <= 99 for x in replies)
 
 
 @stack
@@ -344,6 +344,16 @@ def test_scoped_role(ctx, root):
     assert web.post("/api/v1/users", json={"login": f"scope-x-{RUN}", "password": PASSWORD}).status_code in (403, 422), "новый сотрудник — только в своей группе"
     made = ctx.ok(web.post("/api/v1/users", json={"login": f"scope-y-{RUN}", "password": PASSWORD, "group_ids": [mine["id"]]}), 201)
     ctx.ok(web.delete(f"/api/v1/users/{made['id']}"), 204)
+    # почтой программы за единым входом узнают человека: роль группы её не задаёт, а чужую не повторит никто, кроме главного администратора
+    mail = {"email": f"boss-{RUN}@example.org"}
+    new = {"login": f"scope-z-{RUN}", "password": PASSWORD, "group_ids": [mine["id"]]}
+    assert web.post("/api/v1/users", json=new | mail).json()["code"] == "identity"
+    assert web.patch(f"/api/v1/users/{inside['id']}", json=mail).json()["code"] == "identity"
+    ctx.ok(web.patch(f"/api/v1/users/{inside['id']}", json={"email": ""}))
+    ctx.ok(root.patch(f"/api/v1/users/{outside['id']}", json=mail))
+    assert ctx.api.patch(f"/api/v1/users/{inside['id']}", json={"email": mail["email"].upper()}).json()["code"] == "identity"
+    rows = ctx.ok(ctx.api.post("/api/v1/users/import", json={"csv": f"login;email\n{inside['login']};{mail['email']}"}))["rows"]
+    assert rows[0]["action"] == "error"
 
     assert root.delete(f"/api/v1/roles/{role['id']}").json()["code"] == "role_in_use"
     # изменение роли действует в открытом сеансе

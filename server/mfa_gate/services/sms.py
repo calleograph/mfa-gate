@@ -15,7 +15,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from typing import ClassVar, Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -108,6 +108,9 @@ class Sms(BaseModel):
             ok = False
         if not ok or re.search(r"[\s{}\x00-\x1f]", v) or not v.isascii():
             raise ValueError("Нужен адрес вида https://sms.example.org/send, без пароля и подстановок: их место в теле и заголовках")
+        if any(SECRET_NAME.search(name) for name, _ in parse_qsl(parts.query, keep_blank_values=True)):
+            raise ValueError("В адресе похожее на ключ или пароль: его увидит и тот, кому настройки можно только смотреть. "
+                             "Впишите ключ в поле «Ключ шлюза» и передайте в теле или заголовке как {secret}")
         return v
 
     @field_validator("headers")

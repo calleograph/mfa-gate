@@ -415,16 +415,17 @@ async def reset_by_push(body: ResetIn, request: Request, session: AsyncSession =
     await check_reset_rate(session, reset_push, ip, _short(body.login))
     user = await _reset_user(session, body.login, request)
     req = AuthRequest(id=uuid.uuid4(), login=body.login.strip().lower(), channel="portal", client_name=RESET_TITLE, resource_name=RESET_TITLE,
-                      source_ip=ip, status="pending")
-    if user is not None and "push" in await authflow.user_methods(session, user, PANEL_METHODS) and not await authflow.push_flooded(session, user):
+                      source_ip=ip, status="pending", number=10 + secrets.randbelow(90))
+    # пароль заказывают сменить без пароля: число нужно при любой настройке организации, телефону без сверки запрос не отправляется
+    if (user is not None and "push" in await authflow.user_methods(session, user, PANEL_METHODS) and not await authflow.push_flooded(session, user)
+            and await session.scalar(select(Device.id).where(Device.user_id == user.id, Device.status == "active", Device.number_match).limit(1))):
         req.login = user.login
-        await authflow.ask(session, user, req, "push", number=True)
+        await authflow.ask(session, user, req, "push")
     else:
         audit(session, "portal.password_failed", actor=req.login, ip=ip, result="fail", severity="warning", reason="reset_unavailable")
     expires = datetime.now(UTC) + timedelta(seconds=settings().push_timeout)
     ticket = box().encrypt(json.dumps({"id": str(req.id), "exp": int(expires.timestamp())}), aad=b"portal:reset")
-    # число нельзя вернуть только тому, у кого оно есть: по нему узнавали бы логины. Поэтому при включённой сверке его видят все
-    number = (req.number or 10 + secrets.randbelow(90)) if await authflow.number_match(session) else None
+    number = req.number   # число есть всегда, и у незнакомого логина тоже: по нему не узнать, есть ли он
     await _even(session, started)
     return {"request_id": ticket, "expires_at": expires.isoformat(), "number": number}
 

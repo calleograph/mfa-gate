@@ -1004,7 +1004,7 @@ def _site(ctx, name: str, **sso) -> dict:
 
 def _signed_in(ctx, name: str) -> tuple[Portal, str]:
     """Сотрудник, вошедший в кабинет по коду. Возвращает и секрет TOTP."""
-    ctx.user(name, email=f"{name}@example.org")
+    ctx.user(name, email=f"{name}-{RUN}@example.org")
     p = Portal()
     p.login(f"{name}-{RUN}")
     setup = ctx.ok(p.post("/totp"))
@@ -1073,7 +1073,7 @@ def test_sso_oidc_code_flow(ctx):
     claims = json.loads(base64.urlsafe_b64decode(body + "=="))
     assert claims["aud"] == auth[0] and claims["iss"] == meta["issuer"] and claims["nonce"] == "n1" and claims["preferred_username"] == f"sso-olga-{RUN}"
     info = ctx.ok(ctx.dev.get("/sso/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"}))
-    assert info["sub"] == claims["sub"] == ctx.users["sso-olga"]["id"] and info["email"] == "sso-olga@example.org" and info["groups"] == []
+    assert info["sub"] == claims["sub"] == ctx.users["sso-olga"]["id"] and info["email"] == f"sso-olga-{RUN}@example.org" and info["groups"] == []
     assert ctx.dev.get("/sso/userinfo", headers={"Authorization": f"Bearer {tokens['id_token']}"}).status_code == 401, "ID-токен — не пропуск"
     assert any(x["channel"] == "sso" and x["resource"] == site["name"] for x in ctx.ok(p.get("/history"))["items"])
 
@@ -1129,7 +1129,7 @@ def test_sso_saml_both_directions(ctx):
         post = ctx.ok(p.post("/sso", body))["post"]
         assert post["url"] == acs and post["fields"].get("RelayState") == ("/tickets?id=5" if reply_to else None)
         signed = XMLVerifier().verify(etree.fromstring(base64.b64decode(post["fields"]["SAMLResponse"])), x509_cert=cert).signed_xml
-        assert signed.findtext(".//{*}NameID") == "sso-sam@example.org" and signed.find(".//{*}SubjectConfirmationData").get("InResponseTo") == reply_to
+        assert signed.findtext(".//{*}NameID") == f"sso-sam-{RUN}@example.org" and signed.find(".//{*}SubjectConfirmationData").get("InResponseTo") == reply_to
     other = base64.b64encode(zlib.compress(xml.replace(acs, "https://evil.example.org/").encode())[2:-4]).decode()
     assert _go("/sso/saml", params={"SAMLRequest": other}) == "/#/sso/error:redirect_uri"
     assert _go("/sso/saml", params={"SAMLRequest": "@@"}) == "/#/sso/error:bad_request"

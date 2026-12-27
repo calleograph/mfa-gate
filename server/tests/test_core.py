@@ -556,6 +556,15 @@ def test_messenger_text_without_login():
     assert "i.petrov" not in hidden and "192.0.2.5" in hidden and "Вход: VPN" in hidden
 
 
+def test_eap_tunnel_needs_the_inner_name_from_the_server():
+    from mfa_gate.radius.server import _eap_login
+
+    peap, mschap = b"\x02\x01\x00\x06\x19\x00", b"\x02\x01\x00\x06\x1a\x03"
+    assert _eap_login(peap, "victim", "anyone") == "victim" and _eap_login(peap, None, "anyone") is None
+    assert _eap_login(b"\x02\x01\x00\x06\x15\x00", "", "anyone") is None, "TTLS"
+    assert _eap_login(mschap, None, "i.petrov") == "i.petrov", "без туннеля имя проверено раньше"
+
+
 def test_radius_clients_behind_one_address_differ_by_nas_identifier():
     import ipaddress
     from types import SimpleNamespace
