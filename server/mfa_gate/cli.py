@@ -80,6 +80,12 @@ def cmd_desk(_args) -> None:
                 ws_max_size=1 << 20)
 
 
+def cmd_ldap_proxy(_args) -> None:
+    from .ldap_proxy.server import serve   # noqa: PLC0415
+    _logging()
+    asyncio.run(serve())
+
+
 def cmd_worker(_args) -> None:
     from .worker import run   # noqa: PLC0415
     _logging()
@@ -239,8 +245,8 @@ def cmd_gen_key(_args) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mfa_gate")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("api", cmd_api), ("radius", cmd_radius), ("worker", cmd_worker), ("vpn", cmd_vpn), ("desk", cmd_desk), ("migrate", cmd_migrate),
-                     ("diagnose", cmd_diagnose), ("gen-master-key", cmd_gen_key)):
+    for name, fn in (("api", cmd_api), ("radius", cmd_radius), ("worker", cmd_worker), ("vpn", cmd_vpn), ("desk", cmd_desk), ("ldap-proxy", cmd_ldap_proxy),
+                     ("migrate", cmd_migrate), ("diagnose", cmd_diagnose), ("gen-master-key", cmd_gen_key)):
         sub.add_parser(name).set_defaults(fn=fn)
     p = sub.add_parser("create-admin", help="создать/восстановить главного администратора (локального)")
     p.add_argument("login")

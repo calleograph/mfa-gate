@@ -24,6 +24,7 @@ free_port() { python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.
 cleanup() {
   if (( KEEP )); then echo "стенд оставлен: MFA_GATE_ENV_FILE=$MFA_GATE_ENV_FILE $CTL status"; return; fi
   [[ -s "$WORK/samba.env" ]] && docker rm -f "$(sed -n 's/^MFA_GATE_TEST_AD_CONTAINER=//p' "$WORK/samba.env")" >/dev/null 2>&1 || true
+  [[ -s "$WORK/openldap.env" ]] && docker rm -f "$(sed -n 's/^MFA_GATE_TEST_OPENLDAP_CONTAINER=//p' "$WORK/openldap.env")" >/dev/null 2>&1 || true
   docker compose --project-directory "$ROOT/deploy" --env-file "$MFA_GATE_ENV_FILE" -f "$ROOT/deploy/compose.yml" -p "$NAME" down -v --remove-orphans >/dev/null 2>&1 || true
   # данные postgres принадлежат uid контейнера — удаляем изнутри
   docker run --rm -v "$WORK:/w" alpine:3 rm -rf /w/data /w/backups >/dev/null 2>&1 || true
@@ -100,6 +101,24 @@ if MFA_GATE_SAMBA_KEEP="$SAMBA" MFA_GATE_SAMBA_BIND="${BOTS%:*}" run "$ROOT/serv
    MFA_GATE_TEST_VPN_PROJECT="$NAME" run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_directory.py" ); then
   ok "домен: $(tail -n1 "$WORK/last.log")"
 else bad "домен"; fi
+
+step "другой RADIUS-сервер проверяет пароль (FreeRADIUS)"
+if run docker build -t mfa-gate-test-tools "$ROOT/server/tests/radius_fixture" && MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" \
+   MFA_GATE_TEST_KEY="$KEY" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 MFA_GATE_TEST_PROJECT="$NAME" \
+   run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_radius_relay.py"; then
+  ok "другой RADIUS-сервер: $(tail -n1 "$WORK/last.log")"
+else bad "другой RADIUS-сервер"; fi
+
+step "посредник LDAP перед OpenLDAP и контроллером домена"
+LDAPS_PORT="$(free_port STREAM)"; LDAP_PORT="$(free_port STREAM)"; OPENLDAP="$WORK/openldap.env"
+sed -i 's|^MFA_GATE_LDAP_PROXY_BIND=.*|MFA_GATE_LDAP_PROXY_BIND=127.0.0.1|' "$MFA_GATE_ENV_FILE"
+if MFA_GATE_LDAP_KEEP="$OPENLDAP" MFA_GATE_LDAP_BIND="${BOTS%:*}" run "$ROOT/server/tests/ldap_fixture/run.sh" && run "$CTL" ldap-proxy on "$LDAPS_PORT" "$LDAP_PORT" && ( set -a; . "$OPENLDAP"; . "$SAMBA"; set +a
+   MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" MFA_GATE_TEST_KEY="$KEY" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" \
+   MFA_GATE_TEST_PUSH_TIMEOUT=10 MFA_GATE_TEST_PROJECT="$NAME" MFA_GATE_TEST_LDAP_PROXY="$LDAPS_PORT:$LDAP_PORT" \
+   run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_ldap_proxy.py" ); then
+  ok "посредник LDAP: $(tail -n1 "$WORK/last.log")"
+else bad "посредник LDAP"; fi
+run "$CTL" ldap-proxy off && [[ -z "$(dc --profile ldap-proxy ps -q ldap-proxy)" ]] && ok "ldap-proxy off убирает службу" || bad "ldap-proxy off"
 
 step "внутренний порт"
 INNER="$(free_port STREAM)"

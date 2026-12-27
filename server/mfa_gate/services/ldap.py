@@ -39,7 +39,7 @@ from ldap3 import (
     ServerPool,
     Tls,
 )
-from ldap3.core.exceptions import LDAPCertificateError, LDAPException, LDAPStartTLSError
+from ldap3.core.exceptions import LDAPCertificateError, LDAPException, LDAPInvalidDnError, LDAPStartTLSError
 from ldap3.utils.config import set_config_parameter
 from ldap3.utils.conv import escape_filter_chars
 from ldap3.utils.dn import escape_rdn, parse_dn
@@ -950,6 +950,77 @@ def _diagnose(cfg: _Cfg, login: str | None, password: str | None) -> list[dict]:
         _close(conn)
 
 
+# ------------------------------------------------------------------------------------------------ посредник LDAP
+def _resolve(cfg: _Cfg, name: str) -> tuple[str, str] | None:
+    """(DN, логин) записи, под именем которой входит программа: DN, логин, UPN или DOMAIN\\user. Вне base_dn и user_filter — None."""
+    if not cfg.bind_dn:
+        raise LdapError("config_error", "посреднику LDAP нужна учётная запись домена (bind_dn)")
+    svc = _service(cfg)
+    try:
+        login = name
+        if "=" in name:
+            try:
+                svc.search(name, "(objectClass=*)", search_scope=BASE, attributes=[cfg.login_attr])
+            except LDAPInvalidDnError:
+                return None
+            except LDAPException as exc:
+                raise _transport_error(exc) from None
+            own = next((e for e in (svc.response or []) if e.get("type") == "searchResEntry"), None)
+            login = _first(own, cfg.login_attr) if own else None
+            if not login:
+                return None
+        entry = _find(svc, cfg, login)
+        # дальше запись ищется по логину: он обязан вести к той же записи, под чьим DN программа войдёт в каталог
+        if entry is None or (login is not name and str(entry["dn"]).lower() != str(own["dn"]).lower()):
+            return None
+        return str(entry["dn"]), _first(entry, cfg.login_attr) or parse_login(login)[0]
+    except LdapError as exc:
+        if exc.code == "not_found":
+            return None
+        raise
+    finally:
+        _close(svc)
+
+
+_alive: dict[str, str] = {}   # каталог → контроллер, ответивший последним: с него и начинаем
+
+
+async def open_stream(directory) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Соединение с каталогом для пересылки чужих запросов: те же контроллеры, шифрование и проверка сертификата, bind не выполнен."""
+    from ..ldap_proxy import ber   # noqa: PLC0415
+
+    cfg = _snapshot(directory)
+    context = None
+    if cfg.encryption != "none":
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        if not cfg.verify_tls:
+            context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+        elif cfg.ca_cert:
+            context.load_verify_locations(cadata=cfg.ca_cert)
+        else:
+            context.load_default_certs()
+    error: LdapError | None = None
+    for host in sorted(cfg.hosts, key=lambda h: h != _alive.get(cfg.id)):
+        writer = None
+        try:
+            async with asyncio.timeout(cfg.timeout):
+                reader, writer = await asyncio.open_connection(host, cfg.port, ssl=context if cfg.encryption == "ldaps" else None)
+                if cfg.encryption == "starttls":
+                    writer.write(ber.encode(ber.SEQUENCE, ber.encode(ber.INTEGER, b"\x01"), ber.encode(ber.EXTENDED, ber.encode(0x80, ber.START_TLS))))
+                    answer = await ber.read(reader, 65536)
+                    if answer is None or answer.op != ber.EXTENDED_RESPONSE or ber.result_code(answer) != 0:
+                        raise LdapError("tls_error", "сервер отклонил STARTTLS")
+                    await writer.start_tls(context, server_hostname=host)
+            _alive[cfg.id] = host
+            return reader, writer
+        except (OSError, TimeoutError, ber.BerError, LdapError) as exc:
+            if writer is not None:
+                writer.transport.abort()
+            error = exc if isinstance(exc, LdapError) else _transport_error(exc)
+            log.warning("каталог %s, контроллер %s: %s", directory.name, host, error)
+    raise error or LdapError("unavailable")
+
+
 # ------------------------------------------------------------------------------------------------ асинхронный интерфейс
 async def authenticate(directory, login: str, password: str) -> DirectoryUser:
     """Проверка пароля: поиск сервисной записью (или bind пользователем, если bind_dn пуст), bind DN пользователя его паролем,
@@ -959,6 +1030,11 @@ async def authenticate(directory, login: str, password: str) -> DirectoryUser:
     parse_login(login)
     cfg = _snapshot(directory)
     return await asyncio.get_running_loop().run_in_executor(_executor, _authenticate, cfg, login, password)
+
+
+async def resolve(directory, name: str) -> tuple[str, str] | None:
+    cfg = _snapshot(directory)
+    return await asyncio.get_running_loop().run_in_executor(_executor, _resolve, cfg, name)
 
 
 async def lookup(directory, login: str, check: bool = False) -> DirectoryUser | None:

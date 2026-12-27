@@ -45,6 +45,10 @@ REASONS = {
     "push_denied": "Пользователь отклонил запрос.",
     "number_mismatch": "На телефоне трижды ввели не то число, запрос закрыт.",
     "push_expired": "Вход не подтвердили вовремя.",
+    "code_required": "Нужен код: введите пароль, запятую и код из приложения — всё в поле пароля.",
+    "radius_rejected": "Вход отклонил RADIUS-сервер, который проверяет пароль.",
+    "radius_unavailable": "RADIUS-сервер, который проверяет пароль, не ответил.",
+    "radius_identity": "Имя внутри запроса EAP не совпало с именем входящего.",
     "push_limited": "Слишком много неподтверждённых запросов на телефон. Повторите через 10 минут.",
     "messenger_failed": "Мессенджер не доставил запрос: бот заблокирован или отключён. Выберите другой способ.",
     "resource_disabled": "Ресурс отключён.",
@@ -55,7 +59,7 @@ REASONS = {
 
 
 # причины до второго фактора наружу (Reply-Message, экран входа) не различаются: иначе по ответу можно перечислять логины
-PRIMARY_REASONS = {"local_password", "ldap_password", "unknown_user", "user_disabled", "locked", "directory_denied", "password_expired"}
+PRIMARY_REASONS = {"local_password", "ldap_password", "unknown_user", "user_disabled", "locked", "directory_denied", "password_expired", "radius_rejected"}
 GENERIC_PRIMARY = "Неверный логин или пароль, либо учётная запись временно заблокирована."
 
 
@@ -166,12 +170,14 @@ async def find_user(session: AsyncSession, login: str) -> User | None:
     return user
 
 
-async def primary(session: AsyncSession, login: str, password: str) -> tuple[User | None, str | None]:
-    """Первый фактор. Возвращает (пользователь, None) или (пользователь|None, код причины)."""
+async def primary(session: AsyncSession, login: str, password: str, only: LdapDirectory | None = None) -> tuple[User | None, str | None]:
+    """Первый фактор. Возвращает (пользователь, None) или (пользователь|None, код причины). only — пароль проверяет только этот каталог."""
     from . import ldap as ldap_service   # noqa: PLC0415 — модуль тянет ldap3, нужен только здесь
 
     login = login.strip().lower()
     user = await find_user(session, login)
+    if only is not None and user is not None and (user.source == "local" or user.directory_id not in (None, only.id)):
+        user = None   # запись с тем же логином из другого источника — другой человек
     if user is not None and user.locked_until and user.locked_until > _now():
         return user, "locked"
     if user is not None and user.source == "local" and user.login == login:
@@ -180,7 +186,8 @@ async def primary(session: AsyncSession, login: str, password: str) -> tuple[Use
             return user, "local_password"
         return user, await lock_user(session, user)
 
-    directories = (await session.scalars(select(LdapDirectory).where(LdapDirectory.enabled).order_by(LdapDirectory.priority))).all()
+    directories = [only] if only is not None else (
+        await session.scalars(select(LdapDirectory).where(LdapDirectory.enabled).order_by(LdapDirectory.priority))).all()
     if user is not None and user.directory_id:
         directories.sort(key=lambda d: d.id != user.directory_id)   # сначала каталог, из которого пользователь пришёл
     if not directories:
@@ -275,11 +282,13 @@ def forget(user: User) -> None:
 async def _remembered(session: AsyncSession, user: User, req: AuthRequest, decision: Decision) -> bool:
     """Сотрудник недавно сам подтвердил вход на этот же ресурс с этого же адреса. Пропуски (allowed, admin_skip) срок не продлевают."""
     hours = decision.policy.remember_hours if decision.policy else 0
-    if not hours or req.resource_id is None or parse_ip(req.source_ip) is None:
+    ldap = req.channel == "ldap"   # адрес сотрудника программа по LDAP не передаёт: подтверждение помнится за самой программой
+    if not hours or req.resource_id is None or parse_ip(req.nas_ip if ldap else req.source_ip) is None:
         return False
+    place = (AuthRequest.channel == "ldap", AuthRequest.nas_ip == req.nas_ip) if ldap else (AuthRequest.source_ip == req.source_ip,)
     since = max(filter(None, (_now() - timedelta(hours=hours), user.remember_from)))
     return bool(await session.scalar(select(AuthRequest.id).where(
-        AuthRequest.user_id == user.id, AuthRequest.resource_id == req.resource_id, AuthRequest.source_ip == req.source_ip,
+        AuthRequest.user_id == user.id, AuthRequest.resource_id == req.resource_id, *place,
         AuthRequest.status == "approved", AuthRequest.reason.is_(None), AuthRequest.method.in_(decision.methods),
         AuthRequest.channel != "sso", AuthRequest.decided_at > since).limit(1)))   # sso — запись о входе сеансом, а не новое подтверждение
 
@@ -421,10 +430,12 @@ async def enroll_denied(session: AsyncSession, user: User, ip: str) -> str | Non
 
 async def begin(session: AsyncSession, *, login: str, password: str | None, resource: Resource | None, channel: str,
                 client_name: str = "", source_ip: str | None = None, nas_ip: str | None = None, otp: str | None = None,
-                api_client_id: uuid.UUID | None = None, choose: bool = False, number: bool = False, setup: bool = False) -> Outcome:
+                api_client_id: uuid.UUID | None = None, choose: bool = False, number: bool = False, setup: bool = False,
+                prompt: bool = True, directory: LdapDirectory | None = None) -> Outcome:
     """Новая попытка входа. password=None — первый фактор уже проверен шлюзом (режим «только второй фактор» REST API).
     choose — клиент умеет спросить: если доступно несколько способов, выбирает сотрудник (answer_challenge), а не сервер.
-    number — клиент покажет сотруднику число для сверки. setup — вместо отказа «нет способа» клиент покажет, где его настроить."""
+    number — клиент покажет сотруднику число для сверки. setup — вместо отказа «нет способа» клиент покажет, где его настроить.
+    prompt=False — переспросить код клиент не может; directory — пароль проверяет только этот каталог."""
     # id задаётся сразу: ответ (в том числе отказ) ссылается на транзакцию до записи в БД
     req = AuthRequest(id=uuid.uuid4(), login=login.strip().lower(), channel=channel, client_name=client_name, source_ip=source_ip, nas_ip=nas_ip,
                       resource_id=resource.id if resource else None, resource_name=resource.name if resource else "", status="pending",
@@ -442,7 +453,7 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
         if not reason and user is not None:
             reason = await lock_user(session, user)
     else:
-        user, reason = await primary(session, login, password)
+        user, reason = await primary(session, login, password, directory)
     if user is not None:
         req.user_id = user.id
     if reason:
@@ -460,7 +471,8 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
         await _login_ok(session, user)
         return Outcome("accept", None, req.id)
 
-    if otp:
+    # программа по LDAP проверяет один и тот же пароль с кодом несколько раз подряд: одноразовый код второй раз не подошёл бы
+    if otp and not (channel == "ldap" and await _remembered(session, user, req, decision)):
         if "totp" in decision.methods and await verify_totp(session, user, otp):
             session.add(req)
             _finish(session, req, "approved", None, "totp")
@@ -501,6 +513,8 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
     else:
         flooded = False
 
+    if "totp" in methods and not prompt:
+        return reject("push_limited" if flooded else "code_required")
     if "totp" in methods:
         req.method, req.challenge = "totp", b64url(secrets.token_bytes(16))
         req.expires_at = _now() + timedelta(seconds=settings().otp_challenge_timeout)
@@ -523,6 +537,17 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
         await session.flush()
         return Outcome("setup", None, req.id, f"Откройте {settings().public_url} — войдите и подключите телефон. Затем нажмите ОК в этом окне")
     return reject("no_factor")
+
+
+async def refuse(session: AsyncSession, reason: str, *, login: str, resource: Resource, channel: str, client_name: str,
+                 source_ip: str | None, nas_ip: str | None) -> Outcome:
+    """Отказ до второго фактора, который решил не MFA Gate: попадает в историю входов вместе с остальными."""
+    user = await find_user(session, login)
+    req = AuthRequest(id=uuid.uuid4(), user_id=user.id if user else None, login=login.strip().lower()[:255], channel=channel, client_name=client_name,
+                      source_ip=source_ip, nas_ip=nas_ip, resource_id=resource.id, resource_name=resource.name, status="pending")
+    session.add(req)
+    _finish(session, req, "rejected", reason)
+    return Outcome("reject", reason, req.id, public_message(reason))
 
 
 async def issue_totp(session: AsyncSession, user: User, name: str) -> dict:

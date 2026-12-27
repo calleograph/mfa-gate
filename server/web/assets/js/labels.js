@@ -8,7 +8,7 @@ export const REQUEST_STATUS = {
   expired: ['warning', 'Истекло время'],
   consumed: ['ok', 'Подтверждён'],
 };
-export const CHANNEL = { radius: 'RADIUS', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет', sso: 'Сайт' };
+export const CHANNEL = { radius: 'RADIUS', ldap: 'LDAP', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет', sso: 'Сайт' };
 export const MESSENGER = { telegram: 'Telegram', max: 'MAX' };
 export const MESSENGER_ICON = { telegram: 'send', max: 'message-circle' };
 export const METHOD = { push: 'Телефон', ...MESSENGER, totp: 'Код', webauthn: 'Ключ безопасности', choice: 'Выбирает сотрудник', setup: 'Подключает телефон', policy: 'Правило', emergency: 'Аварийный код', backup_code: 'Запасной код' };
@@ -30,6 +30,10 @@ export const REASONS = {
   push_expired: 'Нет ответа с телефона',
   messenger_failed: 'Бот не смог написать сотруднику',
   push_limited: 'Слишком много push подряд',
+  code_required: 'Нужен код вместе с паролем',
+  radius_rejected: 'Отклонил другой RADIUS-сервер',
+  radius_unavailable: 'Другой RADIUS-сервер не ответил',
+  radius_identity: 'Чужое имя внутри запроса EAP',
   resource_disabled: 'Ресурс отключён',
   remembered: 'Не спрашивали: недавно подтверждён',
   admin_skip: 'Пропустил администратор',
@@ -96,6 +100,8 @@ export const AUDIT_EVENT = {
   'resource.created': 'Создан ресурс', 'resource.updated': 'Изменён ресурс', 'resource.deleted': 'Удалён ресурс', 'resource.sso_secret': 'Выпущен новый секрет сайта', 'sso.login': 'Вход на сайт',
   'site.opened': 'Открыт внутренний сайт', 'site.closed': 'Закрыт сеанс веб-шлюза', 'desk.opened': 'Открыт удалённый компьютер', 'desk.closed': 'Закрыт удалённый компьютер',
   'radius_client.created': 'Добавлен RADIUS-клиент', 'radius_client.updated': 'Изменён RADIUS-клиент', 'radius_client.deleted': 'Удалён RADIUS-клиент',
+  'ldap_proxy.created': 'Добавлена программа по LDAP', 'ldap_proxy.updated': 'Изменена программа по LDAP', 'ldap_proxy.deleted': 'Удалена программа по LDAP',
+  'ldap_proxy.certificate': 'Сменён сертификат посредника LDAP', 'ldap_proxy.refused': 'Посредник LDAP отказал программе',
   'api_client.created': 'Создан API-клиент', 'api_client.updated': 'Изменён API-клиент', 'api_client.rotated': 'Сменён секрет API-клиента', 'api_client.deleted': 'Удалён API-клиент',
   'policy.created': 'Добавлено правило входа', 'policy.updated': 'Изменено правило входа', 'policy.deleted': 'Удалено правило входа', 'organization.updated': 'Изменён часовой пояс или сверка числа',
   'role.created': 'Создана роль администратора', 'role.updated': 'Изменена роль администратора', 'role.deleted': 'Удалена роль администратора', 'branding.updated': 'Изменён вид страниц входа',
@@ -106,7 +112,7 @@ export const AUDIT_EVENT = {
 };
 export const AUDIT_GROUPS = [
   ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['portal.', 'Личный кабинет'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['key.', 'Ключи безопасности'], ['messenger.', 'Мессенджеры'],
-  ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
+  ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['ldap_proxy.', 'Программы по LDAP'], ['api_client.', 'API-клиенты'],
   ['site.', 'Внутренние сайты'], ['desk.', 'Удалённые компьютеры'],
   ['policy.', 'Правила входа'], ['organization.', 'Часовой пояс и сверка числа'], ['role.', 'Роли администраторов'], ['branding.', 'Вид страниц входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
   ['notifications.', 'Уведомления'], ['service.', 'Доступность служб'],

@@ -6,6 +6,7 @@ import { overview } from './views/overview.js';
 import { usersList, userCard } from './views/users.js';
 import { groupsPage, devicesPage } from './views/access.js';
 import { resourcesPage, radiusPage, apiClientsPage, ldapPage } from './views/integrations.js';
+import { ldapProxyPage } from './views/ldapproxy.js';
 import { vpnPage } from './views/vpn.js';
 import { gatewayPage } from './views/gateway.js';
 import { serversPage } from './views/servers.js';
@@ -34,6 +35,7 @@ const NAV = [
     { path: '/gateway', label: 'Веб-шлюз', perm: 'resources:read', whole: true },
     { path: '/vpn', label: 'Встроенный VPN', perm: 'resources:read', whole: true },
     { path: '/radius', label: 'VPN-шлюзы', perm: 'radius:read' },
+    { path: '/ldap-proxy', label: 'Программы по LDAP', perm: 'ldap:read', whole: true },
     { path: '/servers', label: 'Серверы', perm: 'resources:read', whole: true },
     { path: '/api-clients', label: 'Ключи API', perm: 'apiclients:read' },
   ] },
@@ -71,6 +73,7 @@ const ROUTES = [
   ['/messengers', messengersPage, 'resources:read'],
   ['/notifications', notificationsPage, 'system:read'],
   ['/radius', radiusPage, 'radius:read'],
+  ['/ldap-proxy', ldapProxyPage, 'ldap:read'],
   ['/api-clients', apiClientsPage, 'apiclients:read'],
   ['/ldap', ldapPage, 'ldap:read'],
   ['/publication', publicationPage, 'system:read'],

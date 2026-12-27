@@ -11,6 +11,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 INTERNAL_PORT = 8081   # внутренний порт в контейнере; на хосте — MFA_GATE_INTERNAL_PORT (deploy/compose.internal.yml)
 WEB_PORT, WEB_CONTROL_PORT, DESK_PORT = 8082, 8083, 8084   # для контейнера web (docs/adr/0023): кабинет и настройки с проверкой входа; на хост не публикуются
 
+LDAP_PROXY_PORT, LDAP_PROXY_TLS_PORT = 1389, 1636   # посредник LDAP в контейнере; на хосте — MFA_GATE_LDAP_PROXY_PORT и MFA_GATE_LDAP_PROXY_TLS_PORT
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MFA_GATE_", extra="ignore")
@@ -58,6 +60,8 @@ class Settings(BaseSettings):
     desktops: bool = False
     guacd: str = "guacd:4822"
 
+    ldap_proxy: bool = False      # посредник LDAP: второй фактор для программ, которые умеют проверять вход только по LDAP
+
     push_fcm_credentials_file: str = ""   # service account JSON для FCM HTTP v1; пусто — FCM выключен
     push_hms_app_id: str = ""
     push_hms_client_secret: str = ""
@@ -75,6 +79,7 @@ class Settings(BaseSettings):
     published_internal: str = ""  # адрес:порт хоста внутреннего порта; задан — кабинет, панель и REST API только на нём (docs/adr/0022)
     published_radius: str = ""
     published_web: str = ""
+    published_ldap: str = ""      # адреса портов посредника LDAP: LDAPS и LDAP, через запятую
 
     log_level: str = "INFO"
     docs_enabled: bool = True

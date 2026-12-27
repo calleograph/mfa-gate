@@ -8,9 +8,9 @@ import { openCatalog, siteParams, ssoFields, ssoBody, ssoReady } from './catalog
 import { AREA, RESOURCE_KIND, RESOURCE_PROTOCOL, ENCRYPTION } from '../labels.js';
 
 const enabledBadge = (on) => (on ? statusBadge('ok', 'Включён') : statusBadge('neutral', 'Выключен'));
-const switchBadge = (on) => (on ? chip('Включён') : statusBadge('neutral', 'Выключен'));
-const resourceOptions = (items, none) => [...(none ? [{ value: '', label: none }] : []), ...items.map((r) => ({ value: r.id, label: r.name + (r.enabled ? '' : ' (выключен)') }))];
-const loadResources = async (ctx) => (ctx.can('resources:read') ? (await get('/resources')).items : []);
+export const switchBadge = (on) => (on ? chip('Включён') : statusBadge('neutral', 'Выключен'));
+export const resourceOptions = (items, none) => [...(none ? [{ value: '', label: none }] : []), ...items.map((r) => ({ value: r.id, label: r.name + (r.enabled ? '' : ' (выключен)') }))];
+export const loadResources = async (ctx) => (ctx.can('resources:read') ? (await get('/resources')).items : []);
 
 // Секрет генерируется в браузере криптостойким генератором и передаётся серверу один раз
 function randomSecret() {
@@ -18,7 +18,7 @@ function randomSecret() {
   return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 const CIDR_RE = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
-const cidrCheck = (v) => (CIDR_RE.test(v) ? null : `«${v}» — не IP-адрес и не сеть`);
+export const cidrCheck = (v) => (CIDR_RE.test(v) ? null : `«${v}» — не IP-адрес и не сеть`);
 
 // ------------------------------------------------------------------ ресурсы
 const SSO_KIND = { rdp: 'Рабочий стол Windows', ssh: 'Терминал Linux' };
@@ -75,7 +75,15 @@ export const radiusFields = ({ resources }, row) => [
   { name: 'first_factor', type: 'choices', label: 'Кто проверяет доменный пароль', default: 'mfa_gate', options: [
     { value: 'mfa_gate', label: 'MFA Gate', icon: 'shield-check', hint: 'Шлюз передаёт логин и пароль (PAP), MFA Gate проверяет их в каталоге и запрашивает второй фактор.' },
     { value: 'gateway', label: 'Сам шлюз', icon: 'router', risk: true, hint: 'Шлюз уже проверил пароль и присылает только логин или логин и OTP-код. MFA Gate доверяет в этом только этому шлюзу.' },
+    { value: 'radius', label: 'Другой RADIUS-сервер', icon: 'server', hint: 'NPS или другой сервер, как сейчас. MFA Gate передаст ему запрос, а после его согласия запросит второй фактор. Подходит для MS-CHAPv2 и EAP.' },
   ] },
+  { name: 'host', label: 'RADIUS-сервер', required: true, mono: true, half: true, placeholder: 'nps.example.org', hint: 'Имя или IP-адрес. На нём добавьте MFA Gate как клиента RADIUS.' },
+  { name: 'shared_secret', label: 'Общий секрет с этим сервером', type: 'password', autocomplete: 'new-password', mono: true, trim: false, half: true, required: !row?.upstream,
+    hint: row?.upstream ? 'Оставьте пустым, чтобы не менять.' : 'Тот, что задан на сервере для MFA Gate. От 8 символов.' },
+  { name: 'port', type: 'number', label: 'Порт', half: true, default: 1812, min: 1, max: 65535, required: true },
+  { name: 'timeout', type: 'number', label: 'Ждать ответа, секунд', half: true, default: 5, min: 1, max: 30, required: true },
+  { name: 'backup', label: 'Запасной сервер', mono: true, hint: 'Необязательно. Спросим его, если основной не ответил. Порт и секрет — те же.' },
+  { type: 'node', node: h('p', { class: 'hint', 'data-upstream': '', text: 'При MS-CHAPv2 и EAP код ввести негде: сотруднику нужен телефон или мессенджер. При PAP код можно дописать к паролю через запятую. В PEAP имя внутри туннеля MFA Gate не видит: запретите на клиентах анонимное внешнее имя или настройте сервер возвращать User-Name.' }) },
   { type: 'more', label: 'Дополнительно' },
   { name: 'secret', label: row ? 'Новый общий секрет' : 'Общий секрет', type: 'password', autocomplete: 'new-password', mono: true, trim: false,
     hint: row ? 'Оставьте пустым, чтобы не менять. Или используйте «Сменить секрет» в меню — MFA Gate сгенерирует новый.' : 'Оставьте пустым — MFA Gate сгенерирует надёжный секрет и покажет его один раз. Свой — от 16 символов.' },
@@ -87,7 +95,17 @@ export const radiusFields = ({ resources }, row) => [
   { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе.' },
   { name: 'enabled', type: 'switch', label: 'Шлюз включён', default: true },
 ];
-export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), offer_setup: Boolean(v.offer_setup), secret: v.secret || null, enabled: v.enabled });
+export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), offer_setup: Boolean(v.offer_setup), secret: v.secret || null, enabled: v.enabled,
+  upstream: v.first_factor === 'radius' ? { host: v.host, port: v.port, backup: v.backup, timeout: v.timeout, shared_secret: v.shared_secret || null } : null });
+export const radiusReady = (f) => {
+  const sync = () => {
+    const on = f.controls.first_factor.getValue() === 'radius';
+    ['host', 'shared_secret', 'port', 'timeout', 'backup'].forEach((n) => f.show(n, on));
+    f.el.querySelector('[data-upstream]').hidden = !on;
+  };
+  f.controls.first_factor.addEventListener('change', sync);
+  sync();
+};
 
 export function radiusPage(ctx) {
   const showSecret = (c, secret) => secretDialog({
@@ -103,13 +121,15 @@ export function radiusPage(ctx) {
     extras: async (c) => ({ resources: await loadResources(c) }),
     empty: { iconName: 'router', title: 'Шлюзов пока нет', text: 'Добавьте VPN-шлюз: укажите его название и адрес. Общий секрет MFA Gate придумает сам и покажет после создания.' },
     columns: ({ resources }) => [
-      { label: 'Шлюз', primary: true, render: (c) => cellMain(c.name, [c.first_factor === 'gateway' ? 'пароль проверяет шлюз' : null, c.ask_method ? 'спрашивает способ' : null, c.offer_setup ? 'подсказывает настройку' : null, c.nas_identifier ? `NAS-Identifier: ${c.nas_identifier}` : null].filter(Boolean).join(' · ') || null) },
+      { label: 'Шлюз', primary: true, render: (c) => cellMain(c.name, [c.first_factor === 'gateway' ? 'пароль проверяет шлюз' : null, c.upstream ? `пароль проверяет ${c.upstream.host}` : null, c.ask_method ? 'спрашивает способ' : null, c.offer_setup ? 'подсказывает настройку' : null, c.nas_identifier ? `NAS-Identifier: ${c.nas_identifier}` : null].filter(Boolean).join(' · ') || null) },
       { label: 'Адрес', render: (c) => h('span', { class: 'td-mono', text: c.address }) },
       { label: 'Ресурс', render: (c) => resources.find((r) => r.id === c.resource_id)?.name || h('span', { class: 'faint', text: 'нет доступа' }) },
       { label: 'Статус', render: (c) => switchBadge(c.enabled) },
       { label: 'Последний запрос', opt: true, render: (c) => timeEl(c.last_seen_at) },
     ],
     fields: radiusFields,
+    toForm: (c) => ({ ...c, ...c.upstream }),
+    onFormReady: radiusReady,
     toBody: radiusBody,
     afterSave: (res) => { if (res.secret) showSecret(res, res.secret); },
     rowMenu: (c, { reload, writable }) => (writable ? [{ label: 'Сменить секрет', icon: 'refresh-cw', onSelect: async () => {
@@ -117,7 +137,7 @@ export function radiusPage(ctx) {
       const res = await confirmDialog({
         title: `Сменить секрет «${c.name}»?`, confirmLabel: 'Сменить секрет', danger: true,
         text: 'Старый секрет перестанет действовать сразу. Пока вы не укажете новый на шлюзе, MFA Gate будет молча отбрасывать его запросы: шлюз увидит таймаут, в истории входов записей не будет.',
-        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, ask_method: c.ask_method, offer_setup: c.offer_setup, enabled: c.enabled, secret }),
+        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, ask_method: c.ask_method, offer_setup: c.offer_setup, enabled: c.enabled, upstream: c.upstream, secret }),
       });
       if (res) { showSecret(c, secret); reload(); }
     } }] : []),
@@ -248,7 +268,7 @@ export async function ldapPage(ctx) {
           { label: 'Синхронизация', icon: 'refresh-cw', onSelect: () => syncDialog(d, load) },
           '-',
           { label: 'Удалить', icon: 'trash-2', danger: true, onSelect: async () => {
-            const ok = await confirmDialog({ title: `Отключить каталог «${d.name}»?`, danger: true, confirmLabel: 'Удалить', text: 'Доменные пользователи этого каталога не смогут войти, пока каталог не будет подключён снова.', action: () => del(`/ldap/${d.id}`) });
+            const ok = await confirmDialog({ title: `Отключить каталог «${d.name}»?`, danger: true, confirmLabel: 'Удалить', text: 'Доменные пользователи этого каталога не смогут войти, пока каталог не будет подключён снова. Программы по LDAP, которые им пользуются, удалятся из списка.', action: () => del(`/ldap/${d.id}`) });
             if (ok) { toast('Каталог удалён'); load(); }
           } },
         ], `Действия: ${d.name}`) : null,

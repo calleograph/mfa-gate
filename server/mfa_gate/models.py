@@ -192,12 +192,29 @@ class RadiusClient(Base):
     address: Mapped[str] = mapped_column(String(64))                           # IP или CIDR источника запросов
     secret_enc: Mapped[str] = mapped_column(Text)
     nas_identifier: Mapped[str | None] = mapped_column(String(255))            # если задан — обязан совпасть
-    # mfa_gate — пароль проверяет MFA Gate; gateway — шлюз уже проверил пароль сам и присылает пустой пароль или OTP
+    # mfa_gate — пароль проверяет MFA Gate; gateway — шлюз уже проверил пароль сам и присылает пустой пароль или OTP;
+    # radius — пароль проверяет другой RADIUS-сервер (radius/relay.py)
     first_factor: Mapped[str] = mapped_column(String(16), default="mfa_gate")
+    upstream: Mapped[dict | None] = mapped_column(JSONB)                       # radius: host, port, backup, timeout, secret_enc
     # предлагать выбор способа через Access-Challenge; шлюз должен уметь показать запрос
     ask_method: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # нет ни одного способа подтверждения — вместо отказа показать через Access-Challenge адрес кабинета
     offer_setup: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+
+
+class LdapProxyClient(Base):
+    """Программа, которая проверяет вход по LDAP через посредник (ldap_proxy/server.py)."""
+    __tablename__ = "ldap_proxy_clients"
+    id: Mapped[uuid.UUID] = _id()
+    resource_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"), index=True)
+    directory_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ldap_directories.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    addresses: Mapped[list] = mapped_column(JSONB, default=list)               # IP и CIDR серверов программы
+    service_accounts: Mapped[list] = mapped_column(JSONB, default=list)        # DN или логин: вход без второго фактора
+    allow_plain: Mapped[bool] = mapped_column(Boolean, default=False)          # принимать пароль без TLS
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
@@ -285,11 +302,11 @@ class AuthRequest(Base):
     login: Mapped[str] = mapped_column(String(255), index=True)
     resource_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("resources.id", ondelete="SET NULL"))
     resource_name: Mapped[str] = mapped_column(String(255), default="")
-    channel: Mapped[str] = mapped_column(String(16))                           # radius | api | admin
+    channel: Mapped[str] = mapped_column(String(16))                           # radius | ldap | api | admin | …
     client_name: Mapped[str] = mapped_column(String(255), default="")
     api_client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_clients.id", ondelete="SET NULL"))   # результат видит только он
     source_ip: Mapped[str | None] = mapped_column(String(64))                  # адрес пользователя (Calling-Station-Id)
-    nas_ip: Mapped[str | None] = mapped_column(String(64))
+    nas_ip: Mapped[str | None] = mapped_column(String(64))                     # шлюз RADIUS или программа LDAP
     status: Mapped[str] = mapped_column(String(24), index=True)                # pending | approved | denied | expired | rejected | allowed
     method: Mapped[str | None] = mapped_column(String(16))                     # push | totp | telegram | max | choice | setup | policy
     reason: Mapped[str | None] = mapped_column(String(64))
@@ -389,10 +406,11 @@ class RateLimit(Base):
 
 class Heartbeat(Base):
     __tablename__ = "heartbeats"
-    service: Mapped[str] = mapped_column(String(32), primary_key=True)          # radius | worker | bot-* | mail | syslog
+    service: Mapped[str] = mapped_column(String(32), primary_key=True)          # radius | ldap-proxy | worker | bot-* | mail | syslog
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     info: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
-__all__ = ["Base", "User", "Group", "AdminRole", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "ApiClient",
+__all__ = ["Base", "User", "Group", "AdminRole", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "LdapProxyClient",
+           "ApiClient",
            "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat"]

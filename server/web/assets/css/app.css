@@ -233,6 +233,7 @@ html { scrollbar-color: var(--line-strong) transparent; }
 .grid.stretch > .stack { align-content: stretch; }
 .c-12 { grid-column: span 12; } .c-8 { grid-column: span 8; } .c-6 { grid-column: span 6; } .c-4 { grid-column: span 4; } .c-3 { grid-column: span 3; }
 .stack { display: grid; gap: var(--gutter); align-content: start; min-width: 0; }
+.stack.intro { margin-bottom: var(--gutter); }
 @media (max-width: 1023px) {
   .grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .c-12, .c-8, .c-6, .c-4 { grid-column: span 8; } .c-3 { grid-column: span 4; }
