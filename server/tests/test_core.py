@@ -162,6 +162,33 @@ def test_publication_map_and_proxy_snippets():
     assert "auth.example.org" not in same["nginx"] and any("MFA_GATE_DEVICE_URL" in w for w in same["warnings"])
 
 
+def test_internal_port_hides_portal_from_phone_port(monkeypatch):
+    import asyncio
+
+    import httpx
+    from mfa_gate.api import app as api
+    from mfa_gate.config import Settings
+    from mfa_gate.services import publication
+
+    cfg = Settings(public_url="http://192.0.2.5:8443", device_url="http://192.0.2.5:8080", published_http="0.0.0.0:8080", published_internal="0.0.0.0:8443")
+
+    def codes(cfg, port, headers=None):
+        monkeypatch.setattr(api, "settings", lambda: cfg)
+        app = api.create_app()
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=f"http://api:{port}", headers=headers) as c:
+                return [(await c.get(p)).status_code for p in ("/", "/admin/", "/api/v1/auth/me/x", "/assets/css/app.css", "/health/live", "/api/device/v1/none")]
+        return asyncio.run(run())
+
+    assert codes(cfg, 8081)[:2] == [200, 200] and codes(cfg, 8081)[3:5] == [200, 200]
+    for headers in ({}, {"Host": "192.0.2.5:8443"}, {"Host": "api:8081", "X-Forwarded-Port": "8081"}):   # заголовки не открывают кабинет
+        assert codes(cfg, 8080, headers) == [404, 404, 404, 404, 200, 404]
+    assert codes(Settings(public_url="http://192.0.2.5:8080"), 8080)[:2] == [200, 200]   # выключен — как раньше
+    by = {c["id"]: c["upstream"] for c in publication.build(cfg, [], [], [])["components"]}
+    assert by["portal"] == by["admin"] == by["api"] == "127.0.0.1:8443" and by["device"] == "127.0.0.1:8080"
+
+
 def test_portal_enroll_networks_and_backup_codes():
     from mfa_gate.api import deps, portal
 

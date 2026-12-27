@@ -84,6 +84,17 @@ if run "$CTL" vpn on 127.0.0.1 "$(free_port DGRAM)" && MFA_GATE_TEST_URL="http:/
 else bad "VPN"; fi
 run "$CTL" vpn off && [[ -z "$(dc --profile vpn ps -q vpn)" ]] && ok "vpn off убирает шлюз" || bad "vpn off"
 
+step "внутренний порт"
+INNER="$(free_port STREAM)"
+codes() { local p; for p in "$1/" "$1/admin/" "$1/api/v1/portal/app" "$2/" "$2/admin/" "$2/api/v1/portal/app" "$2/health/ready"; do curl -s -o /dev/null -w '%{http_code} ' "http://127.0.0.1:$p"; done; }
+if run "$CTL" internal-port on "$INNER" 127.0.0.1; then
+  got="$(codes "$INNER" "$HTTP_PORT")"
+  [[ "$got" == "200 200 200 404 404 404 200 " ]] && ok "кабинет и панель только на внутреннем порту, телефонам — основной" || bad "внутренний порт: $got"
+  grep -q "^MFA_GATE_PUBLIC_URL=http://127.0.0.1:$INNER$" "$MFA_GATE_ENV_FILE" && ok "адрес кабинета сменился" || bad "адрес кабинета не сменился"
+else bad "internal-port on"; fi
+run "$CTL" internal-port off && [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/admin/")" == 200 ]] \
+  && grep -q "^MFA_GATE_PUBLIC_URL=http://127.0.0.1:$HTTP_PORT$" "$MFA_GATE_ENV_FILE" && ok "internal-port off возвращает всё на один порт" || bad "internal-port off"
+
 step "сохранность данных при пересоздании контейнеров"
 users_before="$(dc exec -T postgres psql -U mfagate -d mfagate -tAc 'SELECT count(*) FROM users')"
 dc down >/dev/null 2>&1 && "$CTL" start >/dev/null

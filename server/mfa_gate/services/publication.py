@@ -17,7 +17,8 @@ def build(cfg: Settings, radius_clients: list[tuple[str, str, str]], directories
           providers: list[str]) -> dict:
     """radius_clients: (имя, адрес, first_factor); directories: (имя, хосты, порт, шифрование); providers: включённые push-провайдеры."""
     portal, device = cfg.public_url.rstrip("/"), cfg.device_url.rstrip("/")
-    upstream = _upstream(cfg.published_http or "0.0.0.0:8080")
+    phones = _upstream(cfg.published_http or "0.0.0.0:8080")
+    upstream = _upstream(cfg.published_internal) if cfg.published_internal else phones
     radius_port = (cfg.published_radius or ":1812").rpartition(":")[2] or "1812"
     gateways = ", ".join(f"{n} ({a})" for n, a, _ in radius_clients) or "шлюзы ещё не добавлены"
     https = "HTTPS 443" if portal.startswith("https://") else "HTTP (только изолированная сеть)"
@@ -31,7 +32,7 @@ def build(cfg: Settings, radius_clients: list[tuple[str, str, str]], directories
         {"id": "device", "name": "Device API", "purpose": "Привязка телефонов и подтверждение входов из дома, до подключения VPN",
          "address": device + "/api/device/v1/", "protocol": "HTTPS 443" if device.startswith("https://") else "HTTP — телефоны предупредят о риске",
          "direction": "входящее из интернета", "access": "телефоны сотрудников (внешняя сеть)",
-         "proxy": "да: наружу публикуется только префикс /api/device/, таймаут чтения ≥ 40 с (long-poll)", "upstream": upstream},
+         "proxy": "да: наружу публикуется только префикс /api/device/, таймаут чтения ≥ 40 с (long-poll)", "upstream": phones},
         {"id": "api", "name": "REST API", "purpose": "Интеграции: OpenVPN-скрипт, приложения, свои сервисы",
          "address": portal + "/api/v1/", "protocol": https, "direction": "входящее", "access": "серверы-интеграции; ключи API с разрешёнными адресами",
          "proxy": "тот же, что и портал", "upstream": upstream},
@@ -68,14 +69,14 @@ def build(cfg: Settings, radius_clients: list[tuple[str, str, str]], directories
     if any(ff == "gateway" for _, _, ff in radius_clients):
         warnings.append("Есть RADIUS-клиенты в режиме «пароль проверяет шлюз»: MFA Gate доверяет им проверку пароля — держите их секреты и адреса под контролем.")
     return {"components": items, "warnings": warnings, "push_timeout": cfg.push_timeout,
-            "gateway_timeout": max(60, cfg.push_timeout + 15), "nginx": _nginx(portal, device, upstream), "caddy": _caddy(portal, device, upstream)}
+            "gateway_timeout": max(60, cfg.push_timeout + 15), "nginx": _nginx(portal, device, upstream, phones), "caddy": _caddy(portal, device, upstream, phones)}
 
 
 def _host(url: str) -> str:
     return urlsplit(url).hostname or "mfa.example.org"
 
 
-def _nginx(portal: str, device: str, upstream: str) -> str:
+def _nginx(portal: str, device: str, upstream: str, phones: str) -> str:
     common = ("        proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
               "        proxy_set_header X-Forwarded-Proto $scheme;\n")
     out = (f"# внутренний адрес: портал, панель, REST API — только из сетей компании\nserver {{\n    listen 443 ssl;\n    server_name {_host(portal)};\n"
@@ -85,14 +86,14 @@ def _nginx(portal: str, device: str, upstream: str) -> str:
     if _host(device) != _host(portal):
         out += (f"\n# внешний адрес: только Device API для телефонов\nserver {{\n    listen 443 ssl;\n    server_name {_host(device)};\n"
                 f"    ssl_certificate     /etc/ssl/auth/fullchain.pem;\n    ssl_certificate_key /etc/ssl/auth/privkey.pem;\n"
-                f"    location /api/device/ {{\n        proxy_pass http://{upstream};\n{common}        proxy_read_timeout 60s;\n    }}\n"
+                f"    location /api/device/ {{\n        proxy_pass http://{phones};\n{common}        proxy_read_timeout 60s;\n    }}\n"
                 f"    location / {{ return 404; }}\n}}\n")
     return out
 
 
-def _caddy(portal: str, device: str, upstream: str) -> str:
+def _caddy(portal: str, device: str, upstream: str, phones: str) -> str:
     out = (f"{_host(portal)} {{\n\t@outside not remote_ip private_ranges\n\trespond @outside 403\n"
            f"\treverse_proxy {upstream}\n}}\n")
     if _host(device) != _host(portal):
-        out += f"\n{_host(device)} {{\n\thandle /api/device/* {{\n\t\treverse_proxy {upstream}\n\t}}\n\trespond 404\n}}\n"
+        out += f"\n{_host(device)} {{\n\thandle /api/device/* {{\n\t\treverse_proxy {phones}\n\t}}\n\trespond 404\n}}\n"
     return out
