@@ -37,6 +37,7 @@ REASONS = {
     "locked": "Временная блокировка после ошибок входа.",
     "directory_unavailable": "Каталог LDAP/AD недоступен — вход запрещён.",
     "directory_denied": "Каталог отклонил вход (учётная запись заблокирована, пароль истёк или нет нужной группы).",
+    "password_expired": "Срок действия доменного пароля истёк или его нужно сменить при первом входе.",
     "policy_deny": "Вход сюда не разрешён, обратитесь к администратору.",
     "no_factor": "Телефон для подтверждения входа не подключён: сделайте это на странице MFA Gate.",
     "invalid_otp": "Неверный или уже использованный одноразовый код.",
@@ -49,7 +50,7 @@ REASONS = {
 
 
 # причины до второго фактора наружу (Reply-Message, экран входа) не различаются: иначе по ответу можно перечислять логины
-PRIMARY_REASONS = {"local_password", "ldap_password", "unknown_user", "user_disabled", "locked", "directory_denied"}
+PRIMARY_REASONS = {"local_password", "ldap_password", "unknown_user", "user_disabled", "locked", "directory_denied", "password_expired"}
 GENERIC_PRIMARY = "Неверный логин или пароль, либо учётная запись временно заблокирована."
 
 
@@ -186,6 +187,9 @@ async def primary(session: AsyncSession, login: str, password: str) -> tuple[Use
                 unavailable = True
                 log.warning("каталог %s недоступен: %s", directory.name, exc.code)
                 continue
+            if exc.code in ldap_service.EXPIRED:   # пароль верный, но без смены домен не пускает: кабинет предложит сменить его
+                expired = await _provision(session, directory, exc.user) if exc.user else None
+                return (user, "directory_denied") if expired is None else (expired, await lock_user(session, expired) or "password_expired")
             if exc.code != "invalid_credentials":   # отключена, истекла, нет группы — не подбор пароля: в счётчик не идёт
                 return user, "directory_denied"
             if user is None and exc.external_id:   # вход под UPN или новым именем: счётчик ошибок — той же записи

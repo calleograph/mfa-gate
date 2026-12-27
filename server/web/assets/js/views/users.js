@@ -6,7 +6,7 @@ import {
 import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, SOURCE, ROLES } from '../labels.js';
 
 const canRoles = (can) => can('admins:write');
-const userStatus = (u) => (u.status === 'disabled' ? statusBadge('neutral', 'Отключён') : u.locked_until ? statusBadge('warning', 'Заблокирован') : statusBadge('ok', 'Активен'));
+const userStatus = (u) => (u.status === 'disabled' ? statusBadge('neutral', u.disabled_by_sync ? 'Отключён синхронизацией' : 'Отключён') : u.locked_until ? statusBadge('warning', 'Заблокирован') : statusBadge('ok', 'Активен'));
 const factorsCell = (u) => {
   if (!u.devices && !u.totp && !u.messengers?.length) return statusBadge('warning', 'Нет фактора', 'plain');
   return h('div', { class: 'chips' }, u.devices ? chip(`Телефон ${u.devices}`) : null, u.totp ? chip(`Код ${u.totp}`) : null, (u.messengers || []).map((k) => chip(MESSENGER[k])));
@@ -33,7 +33,7 @@ export function inviteDialog(me) {
 // ------------------------------------------------------------------ список
 export async function usersList(ctx) {
   const { main, query, can, setQuery, signal } = ctx;
-  const st = { q: query.get('q') || '', source: query.get('source') || '', factor: query.get('factor') || '', page: Number(query.get('page')) || 1 };
+  const st = { q: query.get('q') || '', source: query.get('source') || '', factor: query.get('factor') || '', state: query.get('state') || '', page: Number(query.get('page')) || 1 };
   const SIZE = 50;
   const head = pageHead({
     title: 'Пользователи',
@@ -41,11 +41,16 @@ export async function usersList(ctx) {
       can('users:write') ? button('Добавить пользователя', { kind: 'primary', iconName: 'user-plus', onClick: () => createUser(ctx) }) : null],
   });
   const searchInput = h('input', { class: 'input', type: 'search', id: 'u-q', placeholder: 'Логин, имя или почта', value: st.q, autocomplete: 'off' });
+  const stateSelect = h('select', { class: 'select', id: 'u-state' }, [['', 'Все'], ['never', 'Ни разу не входили'], ['stale', 'Не входили больше 90 дней'], ['locked', 'Заблокированы'], ['disabled', 'Отключены']]
+    .map(([value, text]) => h('option', { value, text })));
+  stateSelect.value = st.state;
+  stateSelect.addEventListener('change', () => { st.state = stateSelect.value; st.page = 1; load(); });
   const toolbar = h('div', { class: 'toolbar' },
-    h('div', { class: 'field tb-4' }, h('label', { for: 'u-q', text: 'Поиск' }), h('div', { class: 'search' }, icon('search'), searchInput)),
-    h('div', { class: 'field tb-4' }, h('span', { class: 'label', text: 'Источник' }),
+    h('div', { class: 'field tb-6' }, h('label', { for: 'u-q', text: 'Поиск' }), h('div', { class: 'search' }, icon('search'), searchInput)),
+    h('div', { class: 'field tb-6' }, h('label', { for: 'u-state', text: 'Кого показать' }), h('div', { class: 'select-wrap' }, stateSelect, icon('chevron-down'))),
+    h('div', { class: 'field tb-6' }, h('span', { class: 'label', text: 'Источник' }),
       segmented([{ value: '', label: 'Все' }, { value: 'local', label: 'Отдельные' }, { value: 'ldap', label: 'Доменные' }], st.source, (v) => { st.source = v; st.page = 1; load(); }, 'Источник учётной записи')),
-    h('div', { class: 'field tb-4' }, h('span', { class: 'label', text: 'Второй фактор' }),
+    h('div', { class: 'field tb-6' }, h('span', { class: 'label', text: 'Второй фактор' }),
       segmented([{ value: '', label: 'Любой' }, { value: 'none', label: 'Нет фактора' }], st.factor, (v) => { st.factor = v; st.page = 1; load(); }, 'Наличие второго фактора')));
   const results = h('div', { 'aria-live': 'polite' });
   const countEl = head.querySelector('h1');
@@ -55,11 +60,11 @@ export async function usersList(ctx) {
   searchInput.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { st.q = searchInput.value.trim(); st.page = 1; load(); }, 300); });
 
   async function load() {
-    setQuery({ q: st.q, source: st.source, factor: st.factor, page: st.page });
+    setQuery({ q: st.q, source: st.source, factor: st.factor, state: st.state, page: st.page });
     fill(results, loadingRegion(6));
     let data;
     try {
-      data = await get('/users', { q: st.q, source: st.source, factor: st.factor || undefined, page: st.page, size: SIZE }, signal);
+      data = await get('/users', { q: st.q, source: st.source, factor: st.factor || undefined, state: st.state, page: st.page, size: SIZE }, signal);
     } catch (err) {
       if (err.name === 'AbortError') return;
       fill(results, errorState(err, load));
@@ -68,9 +73,9 @@ export async function usersList(ctx) {
     countEl.querySelector('.count')?.remove();
     countEl.append(h('span', { class: 'count', text: num(data.total) }));
     if (!data.items.length) {
-      const filtered = st.q || st.source || st.factor;
+      const filtered = st.q || st.source || st.factor || st.state;
       fill(results, empty(filtered
-        ? { iconName: 'search', title: 'Никого не нашли', text: 'Измените запрос или сбросьте фильтр источника.' }
+        ? { iconName: 'search', title: 'Никого не нашли', text: 'Измените запрос или сбросьте фильтры.' }
         : { iconName: 'users', title: 'Пользователей пока нет', text: 'Добавьте локального пользователя или заведите доменного — данные подтянутся из каталога.', action: can('users:write') ? button('Добавить пользователя', { kind: 'primary', iconName: 'user-plus', onClick: () => createUser(ctx) }) : null }));
       return;
     }

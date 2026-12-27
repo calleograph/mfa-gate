@@ -245,6 +245,58 @@ def test_ad_nested_groups_failure_denies_login():
     assert L._groups(_FakeConn({}, fail_paged=True), flat, entry) == ["CN=Staff,DC=corp,DC=example", "Staff"]
 
 
+def test_password_refusal_is_explained_in_russian():
+    rules = L.PasswordRules(min_length=10, complex=True, history=5, min_age=86400, max_age=42 * 86400)
+    why = lambda new, changed=None: rules.explain(new, "ivanov", "Иванов Пётр", changed)   # noqa: E731
+    assert "не меньше 10" in why("Aa1-Aa1")
+    assert "слишком простой" in why("толькострочные")
+    assert "логина или имени" in why("Ivanov-2026-x") and "логина или имени" in why("мой-Пётр-2026")
+    assert "недавно" in why("Хороший-пароль-1", time.time() - 60)
+    assert "раньше" in why("Хороший-пароль-1", time.time() - 90000)
+    lines = rules.lines()
+    assert "Не короче 10 символов." in lines and "Менять можно не чаще, чем раз в 1 день." in lines and "Действует 42 дня, потом его нужно сменить снова." in lines
+    assert len(rules.lines(reset=True)) == len(lines) - 2 and L.PasswordRules().lines() == []
+
+
+@pytest.mark.parametrize(("result", "old", "code"), [
+    ({"result": 19, "message": "0000052D: AtrErr: DSID-03190FE0, #1: problem 1005 (CONSTRAINT_ATT_TYPE), data 0, Att 9005a (unicodePwd)"}, "x", "password_rejected"),
+    ({"result": 53, "message": "0000052D: SvcErr: DSID-031A126C, problem 5003 (WILL_NOT_PERFORM), data 0"}, None, "password_rejected"),
+    ({"result": 19, "message": "00000056: AtrErr: DSID-03191083, #1: problem 1005 (CONSTRAINT_ATT_TYPE)"}, "x", "invalid_credentials"),
+    ({"result": 50, "message": "00000005: SecErr: DSID-031A1256, problem 4003 (INSUFF_ACCESS_RIGHTS), data 0"}, None, "change_denied"),
+    ({"result": 52, "message": ""}, "x", "unavailable"),
+])
+def test_ad_password_answers(result, old, code):
+    class Conn:
+        response: list = []
+
+        def modify(self, _dn, changes):
+            (values,) = changes.values()
+            assert len(values) == (2 if old else 1) and values[-1][1] == ['"Новый-1"'.encode("utf-16-le")]
+            self.result = result
+
+        def search(self, *_a, **_k):
+            return False
+
+    cfg = L._snapshot(make_dir(bind_dn="", kind="ad"))
+    with pytest.raises(L.LdapError) as e:
+        L._set_password(Conn(), cfg, {"dn": "CN=a,DC=example,DC=org", "attributes": {}}, old, "Новый-1")
+    assert e.value.code == code and "Новый-1" not in str(e.value)
+
+
+def test_incomplete_page_is_an_error():
+    """Каталог оборвал ответ на второй странице: первая не выдаётся за полный список."""
+    class Conn:
+        pages = [({"result": 0, "controls": {"1.2.840.113556.1.4.319": {"value": {"cookie": b"next"}}}}, [{"type": "searchResEntry", "dn": "a"}]),
+                 ({"result": 4, "description": "sizeLimitExceeded"}, [{"type": "searchResEntry", "dn": "b"}])]
+
+        def search(self, *_a, **_k):
+            self.result, self.response = self.pages.pop(0)
+
+    with pytest.raises(L.LdapError) as e:
+        L._paged(Conn(), L._snapshot(make_dir(bind_dn="")), "(uid=*)", [], "список")
+    assert e.value.code == "unavailable"
+
+
 # ------------------------------------------------------------------------------------------------ настоящий OpenLDAP
 def ldap_test(fn):
     return pytest.mark.ldap(real(fn))
@@ -412,3 +464,42 @@ async def test_diagnose_tls_failure_per_host():
     assert "certificate" in steps[-1]["detail"].lower()
     ok = await L.diagnose(make_dir(hosts=["localhost"], port=LDAPS_PORT, encryption="ldaps", ca_cert=CA), "alice", USER_PW)
     assert all(s["ok"] for s in ok) and ok[-1]["step"] == "groups"
+
+
+ADMIN = {"bind_dn": "cn=admin,dc=example,dc=org", "bind_password": os.environ.get("MFA_GATE_TEST_LDAP_ADMIN_PASSWORD", "")}
+
+
+@ldap_test
+async def test_openldap_change_and_reset_password():
+    if not CA:
+        pytest.skip("MFA_GATE_TEST_LDAP_CA не задан: образ без TLS")
+    tls = {"hosts": ["localhost"], "encryption": "starttls", "ca_cert": CA}
+    who = (await L.lookup(make_dir(), "bob")).external_id
+    with pytest.raises(L.LdapError) as e:
+        await L.change_password(make_dir(), "bob", who, USER_PW, "Новый-пароль-1")   # без шифрования — никогда
+    assert e.value.code == "config_error"
+    with pytest.raises(L.LdapError) as e:
+        await L.change_password(make_dir(**tls), "bob", who, "wrong-" + USER_PW, "Новый-пароль-1")
+    assert e.value.code == "invalid_credentials"
+    await L.change_password(make_dir(**tls), "bob", who, USER_PW, "Новый-пароль-1")
+    assert (await L.authenticate(make_dir(), "bob", "Новый-пароль-1")).login == "bob"
+    with pytest.raises(L.LdapError) as e:                          # запись только для чтения сбросить пароль не может
+        await L.reset_password(make_dir(**tls), "bob", who, USER_PW)
+    assert e.value.code == "change_denied"
+    with pytest.raises(L.LdapError) as e:
+        await L.reset_password(make_dir(**tls, **ADMIN), "bob", str(uuid.uuid4()), USER_PW)
+    assert e.value.code == "not_found"
+    assert await L.reset_password(make_dir(**tls, **ADMIN), "bob", who, USER_PW) is True
+    assert (await L.authenticate(make_dir(), "bob", USER_PW)).login == "bob"
+
+
+@ldap_test
+async def test_openldap_members():
+    names = lambda rows: {u.login for u, on in rows if on}   # noqa: E731
+    found = await L.members(make_dir(), ["vpn-users"])
+    assert names(found) == {"alice"} and {"engineers", "vpn-users", "loop-b"} <= set(found[0][0].groups)
+    assert names(await L.members(make_dir(), ["loop-b", GROUP.format("staff")])) == {"alice", "bob"}
+    assert names(await L.members(make_dir(nested_groups=False), ["vpn-users"])) == set()
+    with pytest.raises(L.LdapError) as e:
+        await L.members(make_dir(), ["nobody-group"])
+    assert e.value.code == "config_error"

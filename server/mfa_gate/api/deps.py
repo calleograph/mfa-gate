@@ -125,8 +125,8 @@ class RateLimiter:
     """Окно фиксированной длины в PostgreSQL: одно атомарное INSERT … ON CONFLICT … RETURNING на попытку, общий счёт для всех
     экземпляров api. Устаревшие окна удаляет worker."""
 
-    def __init__(self, name: str, limit: int, window: int):
-        self.name, self.limit, self.window = name, limit, window
+    def __init__(self, name: str, limit: int, window: int, message: str = "Слишком много попыток, повторите через минуту"):
+        self.name, self.limit, self.window, self.message = name, limit, window, message
 
     async def check(self, session: AsyncSession, key: str) -> None:
         hits = await session.scalar(text("""
@@ -138,7 +138,7 @@ class RateLimiter:
             RETURNING hits"""), {"key": f"{self.name}:{key}"[:128], "w": self.window})
         await session.commit()
         if hits > self.limit:
-            raise HTTPException(429, {"code": "rate_limited", "message": "Слишком много попыток, повторите через минуту"})
+            raise HTTPException(429, {"code": "rate_limited", "message": self.message})
 
 
 _person_limiter = RateLimiter("login", 20, 60)
@@ -150,6 +150,18 @@ async def check_login_rate(session: AsyncSession, ip: str, login: str) -> None:
     останавливает её блокировка, общий предел сдерживает перебор разных логинов."""
     await _address_limiter.check(session, ip)
     await _person_limiter.check(session, f"{ip}|{login.strip().lower()}")
+
+
+# сброс забытого пароля идёт без пароля, поэтому пределы жёстче. Код: 5 попыток в сутки на человека — подбор шести цифр не имеет смысла.
+# Телефон: 2 запроса за 10 минут — меньше push_limit, чтобы посторонний не отрезал сотруднику обычный вход своими запросами
+_reset_address = RateLimiter("reset-ip", 30, 3600, "Слишком много попыток с вашего адреса. Повторите через час")
+reset_code = RateLimiter("reset-code", 5, 86400, "Слишком много попыток. Повторите завтра или обратитесь к администратору")
+reset_push = RateLimiter("reset-push", 2, 600, "Слишком много запросов. Повторите через 10 минут")
+
+
+async def check_reset_rate(session: AsyncSession, limiter: RateLimiter, ip: str, short_login: str) -> None:
+    await _reset_address.check(session, ip)
+    await limiter.check(session, short_login)
 
 
 # токен привязки 256 бит — лимит не от подбора, а от наплыва; в день внедрения телефоны офиса выходят через один NAT-адрес
@@ -166,16 +178,16 @@ class Principal:
     ip: str = ""
 
 
-async def _session_of(request: Request, session: AsyncSession, kind: str) -> tuple[AdminSession, User] | None:
-    token = request.cookies.get(SESSION_COOKIE if kind == "admin" else PORTAL_COOKIE)
+async def _session_of(request: Request, session: AsyncSession, *kinds: str) -> tuple[AdminSession, User] | None:
+    token = request.cookies.get(SESSION_COOKIE if "admin" in kinds else PORTAL_COOKIE)
     if not token:
         return None
     row = await session.get(AdminSession, sha256_hex(token))
     # вид проверяется явно: сессия портала не должна открывать панель, даже если её токен подставят в cookie панели
-    if row is None or row.kind != kind or row.expires_at <= datetime.now(UTC):
+    if row is None or row.kind not in kinds or row.expires_at <= datetime.now(UTC):
         return None
     user = await session.get(User, row.user_id)
-    if user is None or user.status != "active" or (kind == "admin" and not user.admin_role):
+    if user is None or user.status != "active" or ("admin" in kinds and not user.admin_role):
         return None
     return row, user
 
@@ -186,8 +198,9 @@ async def admin_session(request: Request, session: AsyncSession = Depends(get_se
     return await _session_of(request, session, "admin")
 
 
-async def portal_session(request: Request, session: AsyncSession) -> tuple[AdminSession, User] | None:
-    return await _session_of(request, session, "portal")
+async def portal_session(request: Request, session: AsyncSession, *kinds: str) -> tuple[AdminSession, User] | None:
+    """Без kinds — только обычный сеанс кабинета: пока истёкший пароль не сменён, остальное закрыто."""
+    return await _session_of(request, session, *(kinds or ("portal",)))
 
 
 async def principal(request: Request, session: AsyncSession = Depends(get_session)) -> Principal:

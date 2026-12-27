@@ -2,7 +2,7 @@
 import { get, post, put, del } from '../api.js';
 import {
   h, icon, pageHead, panel, button, busy, statusBadge, statusIcon, chip, risk, cellMain, timeEl, empty, errorState, loadingRegion, actionMenu,
-  toast, toastError, formDialog, confirmDialog, secretDialog, notice, modal, form, num, clear, fill } from '../ui.js';
+  toast, toastError, formDialog, confirmDialog, secretDialog, notice, modal, form, num, plural, clear, fill } from '../ui.js';
 import { crudPage } from './crud.js';
 import { openCatalog, siteParams, ssoFields, ssoBody } from './catalog.js';
 import { RESOURCE_KIND, ENCRYPTION } from '../labels.js';
@@ -238,6 +238,7 @@ export async function ldapPage(ctx) {
         writable ? button('Проверить', { size: 'sm', iconName: 'stethoscope', onClick: () => diagnose(d) }) : null,
         writable ? actionMenu([
           { label: 'Изменить', icon: 'pencil', onSelect: () => ldapForm(ctx, d, load) },
+          { label: 'Синхронизация', icon: 'refresh-cw', onSelect: () => syncDialog(d, load) },
           '-',
           { label: 'Удалить', icon: 'trash-2', danger: true, onSelect: async () => {
             const ok = await confirmDialog({ title: `Отключить каталог «${d.name}»?`, danger: true, confirmLabel: 'Удалить', text: 'Доменные пользователи этого каталога не смогут войти, пока каталог не будет подключён снова.', action: () => del(`/ldap/${d.id}`) });
@@ -247,6 +248,7 @@ export async function ldapPage(ctx) {
       ],
       body: h('div', { class: 'panel-body' },
         health[d.id + 'm'],
+        d.sync_hours && d.sync_result?.error ? notice('error', `Синхронизация: ${d.sync_result.error}`) : null,
         insecure ? notice('warning', d.encryption === 'none' ? 'Шифрование выключено: пароли пользователей передаются в каталог открытым текстом. Включите LDAPS.' : 'Сертификат контроллера не проверяется: возможен перехват паролей. Включите проверку и укажите корневой сертификат.') : null,
         h('dl', { class: 'facts' },
           fact('Контроллеры', h('div', { class: 'chips' }, d.hosts.map((x) => h('span', { class: 'chip mono', text: `${x}:${d.port}` })))),
@@ -256,7 +258,10 @@ export async function ldapPage(ctx) {
           fact('Вход по атрибуту', h('span', { class: 'mono', text: d.login_attribute })),
           fact('Кому можно входить', d.allowed_groups.length ? h('div', { class: 'chips' }, d.allowed_groups.map((g) => chip(g))) : h('span', { class: 'muted', text: 'всем сотрудникам домена' })),
           fact('Вложенные группы', d.nested_groups ? 'учитываются' : 'только прямые'),
-          fact('Тайм-аут', `${d.timeout} с`))),
+          fact('Тайм-аут', `${d.timeout} с`),
+          fact('Пароль в личном кабинете', [d.password_change ? 'можно сменить' : null, d.password_reset ? 'можно сбросить забытый' : null].filter(Boolean).join(', ') || 'не меняется'),
+          fact('Синхронизация', !d.sync_hours ? 'выключена' : h('span', null, `раз в ${d.sync_hours} ч`, d.sync_result ? [', последняя ', timeEl(d.sync_result.at),
+            d.sync_result.present === undefined ? '' : `: сотрудников ${num(d.sync_result.present)}, новых ${num(d.sync_result.created)}, отключено ${num(d.sync_result.disabled)}, включено ${num(d.sync_result.enabled)}`] : ', скоро начнётся')))),
     });
   }
 
@@ -301,6 +306,50 @@ export async function ldapPage(ctx) {
   await load();
 }
 
+// Расписание и пробный просмотр. Просмотр берёт значения из формы, поэтому увидеть последствия можно до сохранения.
+function syncDialog(d, reload) {
+  const f = form([
+    { name: 'groups', type: 'tags', label: 'Группы домена', placeholder: 'VPN Users', hint: 'Сотрудники этих групп появятся в MFA Gate сами, до первого входа. Вложенные группы учитываются. Группа «Пользователи домена» (Domain Users) не подходит.' },
+    { name: 'hours', type: 'number', label: 'Запускать раз в столько часов', half: true, min: 0, max: 720, hint: '0 — синхронизация выключена. Обычно хватает 4 часов.' },
+    { name: 'max_loss', type: 'number', label: 'Предохранитель, %', half: true, min: 1, max: 100, hint: 'Если пропала большая доля сотрудников, никто не отключится, а здесь появится ошибка.' },
+    { name: 'disable', type: 'switch', label: 'Отключать ушедших', hint: 'Кого больше нет в этих группах или кто отключён в домене, тот не сможет войти. Вернётся — включится сам. Главных администраторов и отдельные записи синхронизация не отключает.' },
+  ], { groups: d.sync_groups, hours: d.sync_hours, max_loss: d.sync_max_loss, disable: d.sync_disable });
+  const out = h('div', { 'aria-live': 'polite' });
+  const check = button('Показать, что изменится', { kind: 'secondary', iconName: 'eye' });
+  const save = button('Сохранить', { kind: 'primary', type: 'submit' });
+  const frm = h('form', { id: 'sync-form', novalidate: true, class: 'stack' }, f.el, out);
+  save.setAttribute('form', 'sync-form');
+  const m = modal({ title: `Синхронизация: ${d.name}`, size: 'lg', body: frm, actions: [check, save] });
+  const send = (btn, fn) => busy(btn, async () => {
+    f.clearErrors();
+    clear(out);
+    try { await fn(f.values()); } catch (err) {
+      const rest = err.fields?.length ? f.setErrors(err.fields) : [err.message];
+      if (rest.length) fill(out, notice('error', rest.join('. ')));
+    }
+  });
+  const people = (title, x) => (x.total ? h('details', { open: x.total <= 10 }, h('summary', { text: `${title}: ${num(x.total)}` }),
+    h('p', { class: 'muted', text: x.items.map((u) => (u.display_name && u.display_name !== u.login ? `${u.display_name} (${u.login})` : u.login)).join(', ') + (x.total > x.items.length ? ' и другие' : '') })) : null);
+  check.addEventListener('click', () => send(check, async (v) => {
+    fill(out, h('p', { class: 'hint', role: 'status', text: 'Читаем группы домена…' }));
+    const r = await post(`/ldap/${d.id}/sync/preview`, v);
+    const changes = r.create.total + r.enable.total + r.disable.total;
+    fill(out, h('div', { class: 'stack-s' },
+      r.error ? notice('error', r.error) : notice(r.disable.total ? 'warning' : 'ok', `В группах ${num(r.present)} ${plural(r.present, ['сотрудник', 'сотрудника', 'сотрудников'])}. ${changes ? 'Вот что сделает запуск, пока ничего не изменено.' : 'Менять ничего не нужно.'}`),
+      people('Появятся', r.create), people('Включатся снова', r.enable), people('Отключатся', r.disable),
+      r.conflicts.length ? notice('warning', `Не заведены, потому что логин занят другой записью: ${r.conflicts.join(', ')}`) : null));
+  }));
+  frm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    send(save, async (v) => {
+      await put(`/ldap/${d.id}/sync`, v);
+      m.close();
+      toast(v.hours ? 'Сохранено. Синхронизация начнётся в течение минуты' : 'Сохранено. Синхронизация выключена');
+      reload();
+    });
+  });
+}
+
 function ldapForm(ctx, d, reload, diagnose) {
   const isNew = !d;
   const fields = [
@@ -330,6 +379,8 @@ function ldapForm(ctx, d, reload, diagnose) {
     { name: 'phone_attribute', label: 'Атрибут телефона', mono: true, half: true },
     { name: 'priority', type: 'number', label: 'Приоритет', half: true, min: 0, max: 1000, default: 10, hint: 'Меньше — раньше опрашивается.' },
     { name: 'nested_groups', type: 'switch', label: 'Учитывать вложенные группы', default: true },
+    { name: 'password_change', type: 'switch', label: 'Смена пароля в личном кабинете', hint: 'Сотрудник после подтверждения входа меняет свой доменный пароль, в том числе истёкший. Нужно шифрование.' },
+    { name: 'password_reset', type: 'switch', label: 'Сброс забытого пароля', hint: 'На странице входа появится «Не помню пароль»: сотрудник подтверждает себя телефоном или кодом и задаёт новый пароль. Учётной записи домена нужны права «Сброс пароля» и запись lockoutTime. Для администраторов сброс всегда закрыт.' },
     { name: 'enabled', type: 'switch', label: 'Каталог включён', default: true },
   ];
   formDialog({

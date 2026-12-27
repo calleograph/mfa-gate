@@ -596,7 +596,7 @@ export function themeSwitch() {
 
 // ------------------------------------------------------------------ ожидание push (вход в панель и в портал)
 // start() открывает запрос, poll(id, signal) ждёт решения; onError(err) возвращает true, если ошибку обработал вызывающий.
-export function pushWait({ start, poll, text, doneText, onApproved, onError, retry, alt }) {
+export function pushWait({ start, poll, text, okTitle = 'Вход подтверждён', doneText, onApproved, onError, retry, alt }) {
   const ac = new AbortController();
   let timer = 0;
   const stop = () => { ac.abort(); clearInterval(timer); };
@@ -642,8 +642,8 @@ export function pushWait({ start, poll, text, doneText, onApproved, onError, ret
         if (s.status === 'approved') {
           clearInterval(timer);
           box.classList.add('is-ok');
-          title.textContent = 'Вход подтверждён';
-          say('Вход подтверждён');
+          title.textContent = okTitle;
+          say(okTitle);
           textEl.textContent = doneText;
           time.textContent = '';
           setTimeout(() => onApproved(s.me), 600);
