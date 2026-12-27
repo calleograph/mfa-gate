@@ -133,6 +133,17 @@ function authScreen(message, state) {
     } catch (err) { if (!handled(err)) siteError(err.message, true); }
   }
 
+  // Сайт попросил закончить общий сеанс (Single Logout)
+  async function leaveSite(request) {
+    fill(stage, ...head('Выходим…'));
+    try {
+      const { redirect } = await post('/portal/sso/logout', { request });
+      if (redirect) { location.replace(redirect); return; }
+      history.replaceState(null, '', '/');
+      passwordStep('Вы вышли из всех сервисов MFA Gate.');
+    } catch (err) { siteError(err.message); }
+  }
+
   // Компьютер в браузере: спросить его логин и пароль, подтвердить вход, открыть окно. given переживает повторное подтверждение
   let given = null, ended = state ? message : null;
   async function enterDesk(st) {
@@ -300,6 +311,7 @@ function authScreen(message, state) {
   let site = '';
   const ref = siteRequest();
   if (ref?.startsWith('error:')) { siteError(SITE_ERRORS[ref.slice(6)] || 'Сайт прислал запрос, который не удалось разобрать.'); return; }
+  if (ref?.startsWith('out:')) { leaveSite(ref.slice(4)); return; }
   const start = () => { if (state) next(state); else passwordStep(message); };
   if (!ref || ref.startsWith('app:')) { start(); return; }
   get('/portal/sso', { request: ref }).then((r) => { site = r.name; start(); }).catch((err) => siteError(err.message));

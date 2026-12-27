@@ -89,6 +89,7 @@ class TotpFactor(Base):
     name: Mapped[str] = mapped_column(String(128), default="Аутентификатор")
     secret_enc: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), default="pending")         # pending | active
+    params: Mapped[dict | None] = mapped_column(JSONB)                         # аппаратный токен: digits, period, algorithm
     last_step: Mapped[int | None] = mapped_column(BigInteger)                  # защита от повтора принятого кода
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
@@ -142,7 +143,9 @@ class SsoApp(Base):
     secret_hash: Mapped[str | None] = mapped_column(String(64))                # пусто — сайт без сервера, обязателен PKCE
     redirect_uris: Mapped[list] = mapped_column(JSONB, default=list)           # SAML: адреса ACS
     launch_url: Mapped[str] = mapped_column(String(1024), default="")          # куда ведёт плитка в личном кабинете
-    name_id: Mapped[str] = mapped_column(String(16), default="login")          # SAML: login | email
+    name_id: Mapped[str] = mapped_column(String(16), default="login")          # SAML: login | email | id
+    attributes: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))   # SAML: имя у сайта → поле сотрудника; пусто — обычные
+    logout_url: Mapped[str] = mapped_column(String(1024), default="", server_default="")   # SAML: куда отвечать на запрос выхода
     groups: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # кому виден и открывается; пусто — всем
     category: Mapped[str] = mapped_column(String(64), default="", server_default="")   # раздел каталога в кабинете
     gateway: Mapped[dict | None] = mapped_column(JSONB)                        # web: services/webgate.py; rdp, ssh: services/desk.py

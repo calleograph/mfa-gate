@@ -261,7 +261,7 @@ async def verify_totp(session: AsyncSession, user: User, code: str) -> bool:
     factors = (await session.scalars(select(TotpFactor).where(TotpFactor.user_id == user.id, TotpFactor.status == "active"))).all()
     for factor in factors:
         secret = box().decrypt(factor.secret_enc, aad=b"totp:" + str(factor.id).encode())
-        step = totp.verify(secret, code, factor.last_step)
+        step = totp.verify(secret, code, factor.last_step, **(factor.params or {}))
         if step is None:
             continue
         res = await session.execute(update(TotpFactor)

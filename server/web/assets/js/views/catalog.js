@@ -107,6 +107,8 @@ const publicUrl = async () => (await discovery()).issuer;
 
 const urlCheck = (v) => (/^https?:\/\/[^\s#]+$/.test(v) ? null : `«${v}» — не адрес вида https://portal.example.org/path`);
 
+const SAML_FIELDS = ['login', 'name', 'first_name', 'last_name', 'email', 'phone', 'groups', 'id'];
+const attributeCheck = (v) => { const i = v.indexOf('='), to = v.slice(i + 1).trim(); return i > 0 && (to.startsWith('=') || SAML_FIELDS.includes(to)) ? null : `«${v}» — не вида mail=email`; };
 const LAYOUTS = [['en-us-qwerty', 'Английская (США)'], ['ru-ru-qwerty', 'Русская'], ['en-gb-qwerty', 'Английская (Великобритания)'], ['de-de-qwertz', 'Немецкая'], ['failsafe', 'Любая: отправлять символы']];
 const pathCheck = (v) => (/^\/\S*$/.test(v) ? null : `«${v}» — не раздел сайта вида /owa/*`);
 
@@ -158,13 +160,17 @@ export const ssoFields = (protocol, row) => {
         hint: 'Скопируйте из настроек сайта: сверяется буква в букву. Enter добавляет ещё один.' },
       { name: 'launch_url', label: 'Адрес сайта', mono: true, placeholder: 'https://portal.example.org/', hint: 'Необязательно. С ним в личном кабинете сотрудника появится плитка сайта.' },
       protocol === 'saml' ? { name: 'name_id', type: 'choices', label: 'Как сайт узнаёт сотрудника', default: 'login', options: [
-        { value: 'login', label: 'По логину', icon: 'user-round', hint: 'ivanov' }, { value: 'email', label: 'По почте', icon: 'send', hint: 'ivanov@example.org. Без почты в профиле вход не пройдёт.' }] }
+        { value: 'login', label: 'По логину', icon: 'user-round', hint: 'ivanov' }, { value: 'email', label: 'По почте', icon: 'send', hint: 'ivanov@example.org. Без почты в профиле вход не пройдёт.' },
+        { value: 'id', label: 'По номеру', icon: 'key', hint: 'Постоянный: не меняется при смене логина и почты.' }] }
         : { name: 'public', type: 'switch', label: 'Сайт без серверной части', default: false, hint: 'Для приложений, которые целиком работают в браузере или на телефоне: вместо секрета — PKCE.' },
     ]),
     { name: 'groups', type: 'tags', label: 'Кому доступен', placeholder: 'Бухгалтерия', hint: 'Группы MFA Gate или домена. Остальные не увидят плитку и не войдут. Пусто — всем сотрудникам.' },
     { name: 'category', label: 'Раздел в кабинете', half: true, placeholder: 'Почта и документы', hint: 'Плитки одного раздела стоят рядом.' },
     { name: 'description', label: 'Описание', half: true },
     { name: 'enabled', type: 'switch', label: 'Вход разрешён', default: true },
+    ...(protocol === 'saml' ? [{ type: 'more', label: 'Дополнительно' },
+      { name: 'attributes', type: 'tags', label: 'Свои имена атрибутов', mono: true, validate: attributeCheck, placeholder: 'mail=email', hint: `Имя у сайта=поле, Enter после каждого. Поля: ${SAML_FIELDS.join(', ')}. Постоянное значение — со вторым знаком равенства: role==user. Пусто — обычные login, name, email, groups.` },
+      { name: 'logout_url', label: 'Адрес выхода (SLO)', mono: true, placeholder: 'https://portal.example.org/saml/slo', hint: 'Необязательно: чтобы выход на сайте закрывал и личный кабинет.' }] : []),
     ...(more ? [{ type: 'more', label: 'Дополнительно' }, ...more()] : []),
   ].filter(Boolean);
 };
@@ -177,7 +183,8 @@ export const ssoBody = (v, protocol) => {
   if (protocol === 'rdp' || protocol === 'ssh') {
     return { ...base, sso: { ...sso, desk: { ...pick(v, ['host', 'login_mode', 'username', 'paste_in', 'copy_out', 'sound', 'domain', 'layout', 'fingerprint', 'host_key', 'session_hours']), port: v.port || 0, secret: v.secret || null } } };
   }
-  return { ...base, sso: { ...sso, client_id: v.client_id || '', redirect_uris: v.redirect_uris, launch_url: v.launch_url || '', public: Boolean(v.public), name_id: v.name_id || 'login' } };
+  return { ...base, sso: { ...sso, client_id: v.client_id || '', redirect_uris: v.redirect_uris, launch_url: v.launch_url || '', public: Boolean(v.public), name_id: v.name_id || 'login',
+    attributes: Object.fromEntries((v.attributes || []).map((x) => { const i = x.indexOf('='); return [x.slice(0, i).trim(), x.slice(i + 1).trim()]; })), logout_url: v.logout_url || '' } };
 };
 // логин и пароль нужны, только когда запись одна на всех
 export const ssoReady = (f) => {
@@ -198,10 +205,22 @@ async function ssoForm({ reload }, protocol, values = {}) {
       else if (protocol !== 'web' && !g.desktops) off = ['Рабочие столы в браузере ещё не включены. Выполните на сервере:', 'sudo mfagatectl desktops on'];
     } catch (err) { toastError(err); return; }
   }
-  formDialog({
+  let dialog = null;
+  const file = protocol === 'saml' ? h('input', { type: 'file', accept: '.xml,text/xml,application/xml', hidden: true, on: { change: async () => {
+    try {
+      const got = await post('/resources/saml-metadata', { xml: await file.files[0].text() });
+      dialog.close();
+      ssoForm({ reload }, 'saml', { ...dialog.form.values(), ...got });
+      toast('Метаданные прочитаны: проверьте поля');
+    } catch (err) { toastError(err); }
+    file.value = '';
+  } } }) : null;
+  dialog = formDialog({
     title: published ? { web: 'Открыть внутренний сайт', rdp: 'Открыть рабочий стол Windows', ssh: 'Открыть терминал Linux' }[protocol] : `Подключить сайт по ${RESOURCE_PROTOCOL[protocol]}`, submitLabel: 'Подключить', size: published ? 'lg' : '',
     fields: [off ? { type: 'node', node: h('div', { class: 'stack-s' }, notice('warning', off[0]), secretBox(off[1], 'Скопировать команду')) } : null,
-      { type: 'node', node: guideLink({ web: 'Внутренние-сайты', rdp: 'Рабочий-стол-в-браузере', ssh: 'Рабочий-стол-в-браузере' }[protocol] || 'Единый-вход-на-сайты') }, ...ssoFields(protocol)].filter(Boolean),
+      { type: 'node', node: guideLink({ web: 'Внутренние-сайты', rdp: 'Рабочий-стол-в-браузере', ssh: 'Рабочий-стол-в-браузере' }[protocol] || 'Единый-вход-на-сайты') },
+      file ? { type: 'node', node: h('div', { class: 'stack-s' }, h('div', { class: 'btn-row' }, button('Заполнить из файла метаданных', { size: 'sm', iconName: 'folder-tree', onClick: () => file.click() }), file), h('p', { class: 'hint', text: 'Если сайт даёт скачать метаданные (metadata.xml), вписывать адреса вручную не нужно.' })) } : null,
+      ...ssoFields(protocol)].filter(Boolean),
     values, onReady: ssoReady,
     async onSubmit(v) {
       const res = await post('/resources', ssoBody(v, protocol));
@@ -222,15 +241,15 @@ export async function siteParams(r, secret) {
     me.startsWith('https:') ? null : notice('warning', 'MFA Gate работает без HTTPS. Многие сайты откажутся от такого входа, а перехватить его в сети легко: сначала настройте HTTPS.'),
     h('p', { class: 'muted', text: 'Перенесите эти значения в настройки входа на самом сайте.' }),
     r.sso.protocol === 'saml' ? [
-      row('Адрес метаданных (если сайт умеет их читать, остальное не нужно)', `${me}/sso/saml/metadata`), row('Entity ID (Issuer, издатель)', me), row('Адрес входа (SSO URL)', `${me}/sso/saml`),
+      row('Адрес метаданных (если сайт умеет их читать, остальное не нужно)', `${me}/sso/saml/metadata`), row('Entity ID (Issuer, издатель)', me), row('Адрес входа (SSO URL)', `${me}/sso/saml`), row('Адрес выхода (SLO URL)', `${me}/sso/saml/logout`),
       h('div', { class: 'btn-row' }, button('Скачать сертификат', { size: 'sm', iconName: 'download', href: '/sso/saml/certificate' }), button('Скачать метаданные', { size: 'sm', iconName: 'download', href: '/sso/saml/metadata' })),
-      h('p', { class: 'hint', text: 'Атрибуты сотрудника: login, name, email, groups.' }),
+      h('p', { class: 'hint', text: `Атрибуты сотрудника: ${Object.keys(r.sso.attributes || {}).join(', ') || 'login, name, email, groups'}.` }),
     ] : [
       row('Издатель (Issuer, Discovery URL)', me), row('Идентификатор клиента (Client ID)', r.sso.client_id),
       secret ? [row('Секрет клиента (Client Secret)', secret), notice('warning', 'Секрет показывается один раз. Потеряли — выпустите новый в меню сайта.')]
         : h('p', { class: 'hint', text: r.sso.public ? 'Секрета нет: сайт должен использовать PKCE (S256).' : 'Секрет был показан при подключении. Потерян — выпустите новый в меню сайта.' }),
       h('details', null, h('summary', { text: 'Сайт просит каждый адрес отдельно' }), h('div', { class: 'stack-s' },
-        row('Адрес входа (Authorization)', `${me}/sso/authorize`), row('Адрес токена (Token)', `${me}/sso/token`), row('Сведения о сотруднике (UserInfo)', `${me}/sso/userinfo`), row('Ключи подписи (JWKS)', `${me}/sso/jwks.json`))),
+        row('Адрес входа (Authorization)', `${me}/sso/authorize`), row('Адрес токена (Token)', `${me}/sso/token`), row('Сведения о сотруднике (UserInfo)', `${me}/sso/userinfo`), row('Ключи подписи (JWKS)', `${me}/sso/jwks.json`), row('Адрес выхода (End session)', `${me}/sso/logout`))),
       h('p', { class: 'hint', text: 'Области (scope): openid profile email groups. Логин приходит в preferred_username, группы — в groups.' }),
     ]) });
   done.addEventListener('click', () => m.close());

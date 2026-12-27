@@ -50,7 +50,7 @@ export function resourcesPage(ctx) {
       { name: 'description', label: 'Описание', type: 'textarea', rows: 2 },
       { name: 'enabled', type: 'switch', label: 'Ресурс включён', default: true, hint: 'Выключенный ресурс отклоняет все входы с причиной «Ресурс отключён».' },
     ]),
-    toForm: (r) => ({ ...r.sso, ...r.sso?.gateway, ...r.sso?.desk, ...r }),
+    toForm: (r) => ({ ...r.sso, ...r.sso?.gateway, ...r.sso?.desk, ...r, attributes: Object.entries(r.sso?.attributes || {}).map(([k, v]) => `${k}=${v}`) }),
     onFormReady: ssoReady,
     toBody: (v, row) => (row?.sso ? ssoBody(v, row.sso.protocol) : { name: v.name, kind: v.kind, description: v.description || '', enabled: v.enabled }),
     afterSave: (res) => { if (res.secret) siteParams(res, res.secret); },   // сайт снова стал «с секретом»

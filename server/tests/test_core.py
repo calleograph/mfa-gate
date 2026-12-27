@@ -400,3 +400,16 @@ def test_tls_help_tells_what_to_do():
     assert "корневой сертификат домена" in tls_help("[SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate")
     assert "другое имя" in tls_help("certificate verify failed: IP address mismatch, certificate is not valid for '192.0.2.1'")
     assert tls_help("wrong version number") == "wrong version number"
+
+
+def test_hardware_token_vectors():
+    """Контрольные значения RFC 6238: восемь цифр, SHA-1 и SHA-256."""
+    sha1 = totp.normalize_secret("3132333435363738393031323334353637383930")
+    assert sha1 == totp.normalize_secret("GEZD GNBV-GY3TQOJQGEZDGNBVGY3TQOJQ")
+    assert totp.code_at(sha1, 59, digits=8) == "94287082"
+    assert totp.code_at(totp.normalize_secret((b"1234567890" * 3 + b"12").hex()), 1111111109, digits=8, algorithm="sha256") == "68084774"
+    assert totp.verify(sha1, totp.code_at(sha1, 600, period=60), at=655, period=60) == 10
+    assert totp.verify(sha1, totp.code_at(sha1, 600, digits=8), at=600) is None, "код другой длины не подходит"
+    for bad in ("", "short", "0189", "A" * 200):
+        with pytest.raises(ValueError):
+            totp.normalize_secret(bad)

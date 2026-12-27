@@ -217,6 +217,21 @@ async def logout(request: Request, response: Response, session: AsyncSession = D
     return {"ok": True}
 
 
+class SsoOutIn(BaseModel):
+    request: str = Field(max_length=20_000)
+
+
+@router.post("/sso/logout")
+async def sso_logout(body: SsoOutIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    """Сайт попросил закончить и общий сеанс: закрывает кабинет с открытыми из него сайтами и возвращает адрес, куда вернуть браузер."""
+    try:
+        data = sso.unseal(body.request)
+    except sso.SsoError as exc:
+        raise _sso_fail(str(exc)) from None
+    await logout(request, response, session)
+    return {"redirect": data["to"] or None}
+
+
 @router.post("/mfa")
 async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(get_session)):
     """Код TOTP или запасной код."""

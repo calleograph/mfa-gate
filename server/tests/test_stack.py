@@ -1007,7 +1007,7 @@ def _go(path: str, method: str = "GET", **kw) -> str:
 def test_sso_oidc_code_flow(ctx):
     back = "https://site.example.org/callback?tenant=1"
     site = _site(ctx, "Портал", protocol="oidc", redirect_uris=[back], launch_url="https://site.example.org/")
-    assert ctx.ok(ctx.api.get("/api/v1/resources"))["items"] and "secret" not in str(ctx.ok(ctx.api.get("/api/v1/resources")))
+    assert ctx.ok(ctx.api.get("/api/v1/resources"))["items"] and site["secret"] not in str(ctx.ok(ctx.api.get("/api/v1/resources")))
     auth = (site["sso"]["client_id"], site["secret"])
     meta = ctx.ok(ctx.dev.get("/.well-known/openid-configuration"))
     assert meta["token_endpoint"] == meta["issuer"] + "/sso/token"
@@ -1119,3 +1119,33 @@ def test_sso_saml_both_directions(ctx):
     assert _go("/sso/saml", params={"SAMLRequest": other}) == "/#/sso/error:redirect_uri"
     assert _go("/sso/saml", params={"SAMLRequest": "@@"}) == "/#/sso/error:bad_request"
     assert "EntityDescriptor" in ctx.dev.get("/sso/saml/metadata").text
+
+
+def test_site_logout_closes_the_portal_too(ctx):
+    """Выход с сайта (OpenID Connect и SAML) заканчивает и сеанс кабинета; вернуть можно только на тот же сайт."""
+    res = ctx.ok(ctx.api.post("/api/v1/resources", json={"name": f"Выход {RUN}", "kind": "app", "sso": {
+        "protocol": "oidc", "redirect_uris": ["https://bye.example.org/cb"]}}), 201)
+    client = {"client_id": res["sso"]["client_id"]}
+    assert _go("/sso/logout", params=client | {"post_logout_redirect_uri": "https://evil.example.org/"}) == "/#/sso/error:redirect_uri"
+    assert _go("/sso/logout", params={"client_id": "nobody"}) == "/#/sso/error:unknown_app"
+    portal, _ = _signed_in(ctx, "sso-bye")
+    blob = _go("/sso/logout", params=client | {"post_logout_redirect_uri": "https://bye.example.org/done", "state": "s1"}).removeprefix("/#/sso/out:")
+    assert ctx.ok(portal.get("/me"))["stage"] == "ready", "сам переход по ссылке ещё ничего не закрывает"
+    assert ctx.ok(portal.post("/sso/logout", {"request": blob}))["redirect"] == "https://bye.example.org/done?state=s1"
+    assert portal.get("/me").status_code == 401
+
+
+def test_hardware_token(ctx):
+    """Готовый токен на восемь цифр: привязка только с верным кодом, затем вход этим кодом."""
+    ctx.user("hard-token")
+    uid, secret = ctx.users["hard-token"]["id"], "3132333435363738393031323334353637383930"
+    b32 = totp.normalize_secret(secret)
+    body = {"secret": secret, "name": "SN 1", "digits": 8, "period": 60}
+    now = lambda shift=0: totp.code_at(b32, time.time() + shift, digits=8, period=60)   # noqa: E731
+    assert ctx.api.post(f"/api/v1/users/{uid}/totp/token", json=body | {"code": "00000000" if now() != "00000000" else "11111111"}).status_code == 400
+    assert ctx.api.post(f"/api/v1/users/{uid}/totp/token", json=body | {"secret": "???", "code": now()}).status_code == 422
+    ctx.ok(ctx.api.post(f"/api/v1/users/{uid}/totp/token", json=body | {"code": now()}), 201)
+    portal = Portal()
+    assert portal.login(f"hard-token-{RUN}")["stage"] == "mfa"
+    assert portal.post("/mfa", {"code": now()}).status_code != 200, "код, принятый при привязке, повторно не годится"
+    assert ctx.ok(portal.post("/mfa", {"code": now(60)}))["stage"] == "ready"

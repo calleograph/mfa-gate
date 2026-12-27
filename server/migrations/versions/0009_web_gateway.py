@@ -24,7 +24,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DELETE FROM admin_sessions WHERE kind = 'site'")
-    op.execute("DELETE FROM resources WHERE id IN (SELECT resource_id FROM sso_apps WHERE protocol = 'web')")
+    op.execute("DELETE FROM resources WHERE id IN (SELECT resource_id FROM sso_apps WHERE protocol IN ('web', 'rdp', 'ssh'))")
     op.drop_index("ix_admin_sessions_parent_id", "admin_sessions")
     op.drop_column("admin_sessions", "parent_id")
     op.drop_column("admin_sessions", "resource_id")

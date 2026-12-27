@@ -302,6 +302,38 @@ async def totp_issue(user_id: uuid.UUID, p: Principal = Depends(need("devices:wr
     return issued
 
 
+class TokenIn(BaseModel):
+    """Готовый аппаратный токен: секрет выдаёт поставщик вместе с ним."""
+    secret: str = Field(max_length=256, description="Секрет токена: Base32 или шестнадцатеричный")
+    name: str = Field("Аппаратный токен", min_length=1, max_length=128, description="Например, серийный номер")
+    digits: Literal[6, 8] = 6
+    period: Literal[30, 60] = 30
+    algorithm: Literal["sha1", "sha256", "sha512"] = "sha1"
+    code: str = Field(min_length=6, max_length=8, description="Код, который токен показывает сейчас")
+
+    @field_validator("secret")
+    @classmethod
+    def _secret(cls, v):
+        return totp.normalize_secret(v)
+
+
+@router.post("/users/{user_id}/totp/token", tags=["devices"], status_code=201)
+async def totp_token(user_id: uuid.UUID, body: TokenIn, p: Principal = Depends(need("devices:write")), session: AsyncSession = Depends(get_session)):
+    """Привязать сотруднику аппаратный токен. Код проверяется сразу: так видно, что секрет введён верно и часы токена не ушли."""
+    user = await _admin_target(session, p, user_id)
+    params = {"digits": body.digits, "period": body.period, "algorithm": body.algorithm}
+    step = totp.verify(body.secret, body.code, **params)
+    if step is None:
+        raise HTTPException(400, {"code": "invalid_otp", "message": "Код не подошёл: проверьте секрет, число цифр и период, указанные поставщиком"})
+    factor = TotpFactor(id=uuid.uuid4(), user_id=user.id, name=body.name, status="active", last_step=step, params=params)
+    factor.secret_enc = box().encrypt(body.secret, aad=b"totp:" + str(factor.id).encode())
+    session.add(factor)
+    await authflow.factor_activated(session, user)
+    audit(session, "totp.enrolled", actor=p.name, target=str(user_id), ip=p.ip, kind="token")
+    await session.commit()
+    return {"id": str(factor.id), "status": factor.status}
+
+
 class TotpConfirm(BaseModel):
     code: str = Field(min_length=6, max_length=8)
     name: str = Field("Аутентификатор", max_length=128)
@@ -523,7 +555,25 @@ class SsoSettings(BaseModel):
     desk: DeskSettings | None = Field(None, description="Только для rdp и ssh")
     public: bool = Field(False, description="OpenID Connect: сайт без серверной части, вместо секрета — PKCE")
     launch_url: str = Field("", max_length=1024, description="Адрес, который открывает плитка в личном кабинете")
-    name_id: Literal["login", "email"] = "login"
+    name_id: Literal["login", "email", "id"] = Field("login", description="SAML: NameID — логин, почта или постоянный номер сотрудника")
+    attributes: dict[str, str] = Field({}, max_length=50, description="SAML: свои имена атрибутов. Имя у сайта → login, name, first_name, last_name, "
+                                       "email, phone, groups, id или =постоянное значение. Пусто — login, name, email, groups")
+    logout_url: str = Field("", max_length=1024, description="SAML: адрес выхода (SLO) сайта, на него уходит ответ на запрос выхода")
+
+    @field_validator("attributes")
+    @classmethod
+    def _attributes(cls, v):
+        for name, source in v.items():
+            if not name.strip() or len(name) > 255 or len(source) > 1024 or not (source.startswith("=") or source in sso.FIELDS):
+                raise ValueError(f"«{name[:60]}»: после имени — одно из {', '.join(sso.FIELDS)} или =значение")
+        return v
+
+    @field_validator("logout_url")
+    @classmethod
+    def _logout(cls, v):
+        if v and not sso.http_url(v):
+            raise ValueError("Адрес выхода — вида https://portal.example.org/saml/slo")
+        return v
 
     @field_validator("redirect_uris")
     @classmethod
@@ -577,7 +627,8 @@ def resource_out(r: Resource, app: SsoApp | None = None) -> dict:
                     "desk": {k: v for k, v in app.gateway.items() if k != "secret_enc"} | {"has_secret": bool(app.gateway.get("secret_enc"))}
                     if app.protocol in desk.PROTOCOLS else None,
                     "site_url": webgate.tile_url(app) if app.protocol in ("web", *desk.PROTOCOLS) and webgate.enabled() else None,
-                    "public": app.secret_hash is None, "name_id": app.name_id, "last_used_at": _dt(app.last_used_at)} if app else None}
+                    "public": app.secret_hash is None, "name_id": app.name_id, "attributes": app.attributes, "logout_url": app.logout_url,
+                    "last_used_at": _dt(app.last_used_at)} if app else None}
 
 
 def _desk_gateway(app: SsoApp, new: DeskSettings) -> dict:
@@ -618,6 +669,7 @@ async def _save_sso(session: AsyncSession, res: Resource, body: SsoSettings) -> 
         secret = new_token()
         app.secret_hash = sha256_hex(secret)
     app.redirect_uris, app.launch_url, app.name_id = body.redirect_uris, body.launch_url, body.name_id
+    app.attributes, app.logout_url = body.attributes, body.logout_url
     return app, secret
 
 
@@ -652,6 +704,19 @@ async def update_resource(resource_id: uuid.UUID, body: ResourceIn, p: Principal
     audit(session, "resource.updated", actor=p.name, target=res.name, ip=p.ip)
     await session.commit()
     return resource_out(res, app) | ({"secret": secret} if secret else {})
+
+
+class MetadataIn(BaseModel):
+    xml: str = Field(max_length=500_000)
+
+
+@router.post("/resources/saml-metadata", tags=["resources"])
+async def read_saml_metadata(body: MetadataIn, _: Principal = Depends(need("resources:write"))):
+    """Разобрать метаданные сайта: Entity ID, адреса ACS и выхода для формы. Ничего не сохраняет."""
+    try:
+        return sso.parse_sp_metadata(body.xml.encode())
+    except sso.SsoError as exc:
+        raise HTTPException(422, {"code": "metadata", "message": str(exc)}) from None
 
 
 @router.post("/resources/{resource_id}/sso-secret", tags=["resources"])

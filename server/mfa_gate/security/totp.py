@@ -23,26 +23,41 @@ def new_secret() -> str:
     return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
 
 
-def _hotp(secret: str, counter: int) -> str:
+def normalize_secret(value: str) -> str:
+    """Секрет готового токена в Base32. Поставщики присылают его и шестнадцатеричным; ValueError — ни то ни другое."""
+    raw = "".join(value.split()).replace("-", "").rstrip("=")
+    try:
+        # 40, 64 и 128 знаков 0-9A-F — это SHA-1, SHA-256 и SHA-512 в hex: в Base32 цифр 0, 1, 8 и 9 не бывает
+        data = bytes.fromhex(raw) if len(raw) in (40, 64, 128) and all(c in "0123456789abcdefABCDEF" for c in raw) \
+            else base64.b32decode(raw + "=" * (-len(raw) % 8), casefold=True)
+    except ValueError:
+        data = b""
+    if not 10 <= len(data) <= 64:
+        raise ValueError("Секрет токена — Base32 (буквы A–Z и цифры 2–7) или 40, 64, 128 знаков 0–9, A–F")
+    return base64.b32encode(data).decode().rstrip("=")
+
+
+def _hotp(secret: str, counter: int, digits: int = DIGITS, algorithm: str = "sha1") -> str:
     key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
-    mac = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    mac = hmac.new(key, struct.pack(">Q", counter), algorithm).digest()
     off = mac[-1] & 0x0F
-    return str((struct.unpack(">I", mac[off:off + 4])[0] & 0x7FFFFFFF) % 10**DIGITS).zfill(DIGITS)
+    return str((struct.unpack(">I", mac[off:off + 4])[0] & 0x7FFFFFFF) % 10**digits).zfill(digits)
 
 
-def code_at(secret: str, at: float | None = None) -> str:
-    return _hotp(secret, int((time.time() if at is None else at) // STEP_S))
+def code_at(secret: str, at: float | None = None, *, digits: int = DIGITS, period: int = STEP_S, algorithm: str = "sha1") -> str:
+    return _hotp(secret, int((time.time() if at is None else at) // period), digits, algorithm)
 
 
-def verify(secret: str, code: str, last_step: int | None = None, at: float | None = None) -> int | None:
+def verify(secret: str, code: str, last_step: int | None = None, at: float | None = None, *,
+           digits: int = DIGITS, period: int = STEP_S, algorithm: str = "sha1") -> int | None:
     """Номер принятого шага или None. Шаг не больше `last_step` (уже использованный) не принимается — защита от повтора перехваченного кода."""
     code = "".join(ch for ch in code if ch.isdigit())
-    if len(code) != DIGITS:
+    if len(code) != digits:
         return None
-    now = int((time.time() if at is None else at) // STEP_S)
+    now = int((time.time() if at is None else at) // period)
     hit: int | None = None
     for step in range(now - WINDOW, now + WINDOW + 1):          # без раннего выхода: время проверки не зависит от совпадения
-        if hmac.compare_digest(_hotp(secret, step), code) and (last_step is None or step > last_step):
+        if hmac.compare_digest(_hotp(secret, step, digits, algorithm), code) and (last_step is None or step > last_step):
             hit = step
     return hit
 

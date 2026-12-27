@@ -127,6 +127,19 @@ def http_url(value: str) -> bool:
         return False
 
 
+def same_site(url: str, app: SsoApp) -> bool:
+    return urlsplit(url)[:2] in {urlsplit(u)[:2] for u in (*app.redirect_uris, app.launch_url)}
+
+
+def audience(token: str) -> str:
+    """client_id из id_token_hint. Подпись не важна: по нему только выбирается сайт, адрес возврата сверяется отдельно."""
+    try:
+        aud = json.loads(b64url_decode(token.split(".")[1]))["aud"]
+        return aud if isinstance(aud, str) else ""
+    except (ValueError, KeyError, IndexError, TypeError):
+        return ""
+
+
 def with_query(url: str, **params) -> str:
     return url + ("&" if "?" in url else "?") + urlencode({k: v for k, v in params.items() if v is not None})
 
@@ -154,25 +167,80 @@ async def claims(session: AsyncSession, user: User, scope: str) -> dict:
 SAMLP, SAML, DS = "urn:oasis:names:tc:SAML:2.0:protocol", "urn:oasis:names:tc:SAML:2.0:assertion", "http://www.w3.org/2000/09/xmldsig#"
 POST_BINDING, REDIRECT_BINDING = (f"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-{b}" for b in ("POST", "Redirect"))
 EXC_C14N = "http://www.w3.org/2001/10/xml-exc-c14n#"
-NAME_ID = {"login": "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified", "email": "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"}
+FIELDS = ("login", "name", "first_name", "last_name", "email", "phone", "groups", "id")
+NAME_ID = {"id": "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent",
+           "login": "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified", "email": "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"}
 
 
-def parse_authn_request(value: str, *, deflated: bool) -> dict:
-    """Кто просит вход и на какой запрос отвечать. Подпись запроса не нужна: ответ уходит только на адрес, заданный администратором."""
+def _xml(raw: bytes) -> ElementTree.Element:
+    if b"<!DOCTYPE" in raw.upper() or b"\0" in raw:   # без сущностей и UTF-16, в котором их можно спрятать
+        raise SsoError("bad_request")
+    return ElementTree.fromstring(raw)   # noqa: S314 — DOCTYPE отвергнут выше
+
+
+def parse_request(value: str, *, deflated: bool, kind: str = "AuthnRequest") -> dict:
+    """Кто просит вход (или выход) и на какой запрос отвечать. Подпись запроса не нужна: ответ уходит только на адрес, заданный администратором."""
     try:
         raw = base64.b64decode(value, validate=True)
         if deflated:
             raw = zlib.decompressobj(-15).decompress(raw, 100_000)
-        if len(raw) >= 100_000 or b"<!DOCTYPE" in raw.upper() or b"\0" in raw:   # без сущностей и UTF-16, в котором их можно спрятать
+        if len(raw) >= 100_000:
             raise SsoError("bad_request")
-        root = ElementTree.fromstring(raw)   # noqa: S314 — DOCTYPE отвергнут выше
+        root = _xml(raw)
     except (ValueError, zlib.error, ElementTree.ParseError):
         raise SsoError("bad_request") from None
     request_id = root.get("ID", "")
-    if root.tag != f"{{{SAMLP}}}AuthnRequest" or not re.fullmatch(r"[A-Za-z_][\w.-]{0,255}", request_id, re.ASCII):
+    if root.tag != f"{{{SAMLP}}}{kind}" or not re.fullmatch(r"[A-Za-z_][\w.-]{0,255}", request_id, re.ASCII):
         raise SsoError("bad_request")
     return {"issuer": (root.findtext(f"{{{SAML}}}Issuer") or "").strip(), "id": request_id, "acs": root.get("AssertionConsumerServiceURL"),
             "force": root.get("ForceAuthn") in ("true", "1")}
+
+
+def parse_sp_metadata(raw: bytes) -> dict:
+    md = "{urn:oasis:names:tc:SAML:2.0:metadata}"
+    try:
+        root = _xml(raw)
+    except (SsoError, ElementTree.ParseError):
+        raise SsoError("Это не XML с метаданными сайта") from None
+    entity = next((e for e in root.iter(f"{md}EntityDescriptor") if e.find(f"{md}SPSSODescriptor") is not None), None)
+    if entity is None:
+        raise SsoError("В файле нет раздела SPSSODescriptor: нужны метаданные самого сайта, а не MFA Gate")
+    sp = entity.find(f"{md}SPSSODescriptor")
+    acs = sorted((e for e in sp.iter(f"{md}AssertionConsumerService") if e.get("Binding") == POST_BINDING), key=lambda e: e.get("isDefault") != "true")
+    if not acs:
+        raise SsoError("Сайт не принимает ответ способом HTTP-POST — такой вход не поддерживается")
+    out = [e for e in sp.iter(f"{md}SingleLogoutService") if e.get("Binding") == REDIRECT_BINDING]
+    formats = " ".join(e.text or "" for e in sp.iter(f"{md}NameIDFormat"))
+    return {"client_id": entity.get("entityID", ""), "redirect_uris": [e.get("Location", "") for e in acs],
+            "logout_url": (out[0].get("ResponseLocation") or out[0].get("Location", "")) if out else "",
+            "name_id": "email" if "emailAddress" in formats else "id" if "persistent" in formats else "login"}
+
+
+def logout_response(sign: Signer, app: SsoApp, request_id: str, state: str | None) -> str:
+    """Адрес, на который браузер относит сайту ответ «выход выполнен»: HTTP-Redirect, подписана строка запроса (SAML Bindings 3.4.4.1)."""
+    at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    xml = (f'<samlp:LogoutResponse xmlns:samlp="{SAMLP}" Destination="{_attr(app.logout_url)}" ID="_{uuid.uuid4().hex}" InResponseTo="{_attr(request_id)}" '
+           f'IssueInstant="{at}" Version="2.0"><saml:Issuer xmlns:saml="{SAML}">{_text(issuer())}</saml:Issuer><samlp:Status>'
+           f'<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status></samlp:LogoutResponse>')
+    deflate = zlib.compressobj(wbits=-15)
+    query = {"SAMLResponse": base64.b64encode(deflate.compress(xml.encode()) + deflate.flush()).decode()} | ({"RelayState": state} if state else {}) \
+        | {"SigAlg": "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"}
+    signed = urlencode(query)
+    return app.logout_url + ("&" if "?" in app.logout_url else "?") + signed + "&" + urlencode({"Signature": base64.b64encode(sign.sign(signed.encode())).decode()})
+
+
+def _names(user: User) -> tuple[str, str]:
+    """Имя и фамилия из отображаемого: «Фамилия Имя Отчество» в русских каталогах, «Имя Фамилия» — если слов два."""
+    words = (user.display_name or user.login).split()
+    return (words[1], words[0]) if len(words) == 3 else (words[0], " ".join(words[1:]))
+
+
+def saml_attributes(app: SsoApp, user: User, groups: list[str]) -> dict[str, list[str]]:
+    first, last = _names(user)
+    known = {"login": [user.login], "name": [user.display_name or user.login], "first_name": [first], "last_name": [last] if last else [],
+             "email": [user.email] if user.email else [], "phone": [user.phone] if user.phone else [], "groups": groups, "id": [str(user.id)]}
+    wanted = app.attributes or {k: k for k in ("login", "name", "email", "groups")}
+    return {name: [source[1:]] if source.startswith("=") else known[source] for name, source in wanted.items()}
 
 
 def _text(value: str) -> str:
@@ -191,16 +259,16 @@ def saml_response(sign: Signer, app: SsoApp, user: User, groups: list[str], acs:
     Утверждение сразу пишется в виде Exclusive C14N (порядок атрибутов, пространства имён по месту использования, без пустых тегов),
     поэтому подписывается сама строка и библиотека для XML-подписи не нужна. Проверяет это независимая библиотека в test_sso.py.
     """
-    subject = user.login if app.name_id == "login" else user.email
+    subject = {"login": user.login, "email": user.email, "id": str(user.id)}[app.name_id]
     if not subject:
         raise SsoError("no_email")
     now = datetime.now(UTC).replace(microsecond=0)
     at = lambda **shift: (now + timedelta(**shift)).strftime("%Y-%m-%dT%H:%M:%SZ")   # noqa: E731
     me, sp, aid = _text(issuer()), _text(app.client_id), "_" + secrets.token_hex(20)
     reply = f' InResponseTo="{_attr(request_id)}"' if request_id else ""
-    attrs = {"login": [user.login], "name": [user.display_name or user.login], "email": [user.email] if user.email else [], "groups": groups}
+    attrs = saml_attributes(app, user, groups)
     attributes = "".join(
-        f'<saml:Attribute Name="{k}" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:basic">'
+        f'<saml:Attribute Name="{_attr(k)}" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:{"uri" if ":" in k else "basic"}">'
         + "".join(f"<saml:AttributeValue>{_text(v)}</saml:AttributeValue>" for v in values) + "</saml:Attribute>" for k, values in attrs.items() if values)
     head = f'<saml:Assertion xmlns:saml="{SAML}" ID="{aid}" IssueInstant="{at()}" Version="2.0"><saml:Issuer>{me}</saml:Issuer>'
     body = (f'<saml:Subject><saml:NameID Format="{NAME_ID[app.name_id]}">{_text(subject)}</saml:NameID>'
@@ -228,8 +296,9 @@ def saml_response(sign: Signer, app: SsoApp, user: User, groups: list[str], acs:
 def saml_metadata(sign: Signer) -> str:
     me = _attr(issuer())
     services = "".join(f'<md:SingleSignOnService Binding="{b}" Location="{me}/sso/saml"/>' for b in (REDIRECT_BINDING, POST_BINDING))
+    logout = f'<md:SingleLogoutService Binding="{REDIRECT_BINDING}" Location="{me}/sso/saml/logout"/>'
     formats = "".join(f"<md:NameIDFormat>{f}</md:NameIDFormat>" for f in NAME_ID.values())
     return (f'<?xml version="1.0" encoding="UTF-8"?><md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="{me}">'
             f'<md:IDPSSODescriptor WantAuthnRequestsSigned="false" protocolSupportEnumeration="{SAMLP}"><md:KeyDescriptor use="signing">'
             f'<ds:KeyInfo xmlns:ds="{DS}"><ds:X509Data><ds:X509Certificate>{base64.b64encode(sign.cert_der).decode()}</ds:X509Certificate></ds:X509Data>'
-            f'</ds:KeyInfo></md:KeyDescriptor>{formats}{services}</md:IDPSSODescriptor></md:EntityDescriptor>')
+            f'</ds:KeyInfo></md:KeyDescriptor>{logout}{formats}{services}</md:IDPSSODescriptor></md:EntityDescriptor>')

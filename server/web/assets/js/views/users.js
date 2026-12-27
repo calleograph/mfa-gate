@@ -227,6 +227,27 @@ export async function issueTotp(u, onDone) {
   });
 }
 
+// Готовый токен: секрет приходит от поставщика, код с экрана токена подтверждает, что всё введено верно
+function addToken(u, onDone) {
+  formDialog({
+    title: 'Аппаратный токен', subtitle: u.display_name ? `${u.display_name} (${u.login})` : u.login, submitLabel: 'Привязать',
+    fields: [
+      { name: 'secret', label: 'Секрет токена', required: true, mono: true, hint: 'Его присылает поставщик вместе с токеном: Base32 или шестнадцатеричный.' },
+      { name: 'name', label: 'Номер токена', required: true, placeholder: 'SN 2308123456', hint: 'Чтобы понять, какой токен у кого.' },
+      { name: 'code', label: 'Код на экране токена', required: true, mono: true, inputmode: 'numeric', hint: 'Тот, что показывает сейчас.' },
+      { type: 'more', label: 'Если код не шестизначный или меняется раз в минуту' },
+      { name: 'digits', type: 'select', label: 'Цифр в коде', half: true, default: '6', options: [{ value: '6', label: '6' }, { value: '8', label: '8' }] },
+      { name: 'period', type: 'select', label: 'Код меняется раз в', half: true, default: '30', options: [{ value: '30', label: '30 секунд' }, { value: '60', label: '60 секунд' }] },
+      { name: 'algorithm', type: 'select', label: 'Алгоритм', default: 'sha1', options: [{ value: 'sha1', label: 'SHA-1 (обычный)' }, { value: 'sha256', label: 'SHA-256' }, { value: 'sha512', label: 'SHA-512' }] },
+    ],
+    async onSubmit(v) {
+      await post(`/users/${u.id}/totp/token`, { ...v, digits: Number(v.digits), period: Number(v.period), code: v.code.replace(/\s+/g, '') });
+      toast('Токен привязан');
+      onDone?.();
+    },
+  });
+}
+
 // ------------------------------------------------------------------ карточка
 export async function userCard(ctx) {
   const { main, params, can, signal, navigate } = ctx;
@@ -284,7 +305,7 @@ export async function userCard(ctx) {
 
   const totps = panel({
     title: 'TOTP', count: u.totp_list.filter((t) => t.status === 'active').length,
-    actions: can('devices:write') ? [button('Выпустить', { size: 'sm', iconName: 'plus', onClick: () => issueTotp(u, reload) })] : null,
+    actions: can('devices:write') ? [button('Токен', { size: 'sm', iconName: 'key', onClick: () => addToken(u, reload), ariaLabel: 'Привязать аппаратный токен' }), button('Выпустить', { size: 'sm', iconName: 'plus', onClick: () => issueTotp(u, reload) })] : null,
     body: u.totp_list.length ? h('ul', { class: 'list-rows' }, u.totp_list.map((t) => h('li', null,
       h('div', { class: 'cell-main' }, h('span', { class: 't1', text: t.name }),
         h('span', { class: 't2' }, t.status === 'active' ? statusBadge('ok', 'Подключён', 'plain') : statusBadge('pending', 'Не подтверждён', 'plain'), ' ', 'использован ', timeEl(t.last_used_at))),
