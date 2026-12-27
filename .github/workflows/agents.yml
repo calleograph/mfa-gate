@@ -1,5 +1,5 @@
 name: Agents
-# Второй фактор для входа на серверы (agents/): пакет для Linux с настоящим sshd и сервером MFA Gate, программа для Windows.
+# Второй фактор для входа на серверы (agents/): пакеты для Linux (.deb и .rpm) с настоящими sshd, sudo, su и login и сервером MFA Gate, программа для Windows.
 on:
   push:
     branches: [main, "wip/**"]
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   linux:
-    name: Сборка и вход по SSH
+    name: Сборка и вход в Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -36,13 +36,18 @@ jobs:
         run: |
           python -m venv server/.venv && server/.venv/bin/pip install -q -r server/requirements-dev.txt
           mkdir "$RUNNER_TEMP/stand" && MFA_GATE_E2E_DIR="$RUNNER_TEMP/stand" scripts/e2e.sh --stand
-      - name: Вход по SSH
+      - name: SSH, sudo, su, консоль и xrdp
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q sshpass openssh-server ./agents/dist/*.deb
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends openssh-server pamtester xrdp ./agents/dist/*-linux-amd64.deb
           sudo mkdir -p /run/sshd && sudo systemctl start ssh
           set -a; . "$RUNNER_TEMP/stand/test.env"; set +a
           sudo --preserve-env="$(sed -n 's/^\([A-Z_0-9]*\)=.*/\1/p' "$RUNNER_TEMP/stand/test.env" | paste -sd,)" server/.venv/bin/python agents/linux/check.py
-          sudo apt-get remove -y -q mfa-gate-login
+          sudo mfa-gate-login setup --services ssh,sudo && sudo apt-get remove -y -q mfa-gate-login
+          ! grep -rl mfa.gate /etc/pam.d /etc/ssh
+      - name: Пакет .rpm ставится в семействе RHEL и убирает за собой
+        run: |
+          docker run --rm -v "$PWD/agents/dist:/dist:ro" rockylinux/rockylinux:9 sh -euc '
+            dnf install -y -q /dist/*-linux-x86_64.rpm sudo; mfa-gate-login version; rpm -e mfa-gate-login; [ ! -e /usr/lib64/security/pam_mfa_gate.so ]'
       - uses: actions/upload-artifact@v4
         with: { name: agents, path: "agents/dist/mfa-gate-login-*", if-no-files-found: error }
 

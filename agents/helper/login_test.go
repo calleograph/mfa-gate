@@ -55,7 +55,7 @@ func try(t *testing.T, cfg *Config, user, typed string) (string, error) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	err = login(c, &caller{bufio.NewReader(strings.NewReader(typed)), &out}, user, "198.51.100.7", "пароль")
+	err = login(c, &caller{bufio.NewReader(strings.NewReader(typed)), &out, false}, user, "198.51.100.7", "пароль")
 	return out.String(), err
 }
 
@@ -106,12 +106,55 @@ func TestConfig(t *testing.T) {
 		return loadConfig(path)
 	}
 	c, err := read("\ufeff# комментарий\r\nurl = https://mfa.example.org/\r\nkey = tf_1:abc=\r\nskip_users = root, backup\r\n")
-	if err != nil || c.URL != "https://mfa.example.org" || c.Key != "tf_1:abc=" || !c.skipped("Root") || c.skipped("ivanov") || c.Unavailable != "deny" {
+	if err != nil || c.URL != "https://mfa.example.org" || c.Key != "tf_1:abc=" || !c.exempt("Root", "") || c.exempt("ivanov", "") || c.Unavailable != "deny" {
 		t.Fatal(c, err)
 	}
 	for _, bad := range []string{"", "url = mfa.example.org\nkey = a:b", "url = https://mfa.example.org\nkey = a", "url = https://mfa.example.org\nkey = a:b\nunavailable = yes", "url = https://mfa.example.org\nkey = a:b\nlogin = x"} {
 		if _, err := read(bad); err == nil {
 			t.Fatal("принята неверная настройка:", bad)
+		}
+	}
+}
+
+func TestExempt(t *testing.T) {
+	was := userGroups
+	defer func() { userGroups = was }()
+	userGroups = func(login string) []string { return map[string][]string{"petrov": {"petrov", "Domain Admins"}}[login] }
+	c := &Config{SkipGroups: commaList("аварийные, domain admins"), SkipNets: []string{"192.0.2.0/24", "2001:db8::1"}}
+	for _, x := range []struct {
+		login, source string
+		want          bool
+	}{{"petrov", "", true}, {"ivanov", "192.0.2.7", true}, {"ivanov", "::ffff:192.0.2.7", true}, {"ivanov", "2001:db8::1", true}, {"ivanov", "198.51.100.7", false},
+		{"ivanov", "", false}, {"ivanov", "server.example.org", false}, {"ivanov", "?192.0.2.7", false}} {
+		if c.exempt(x.login, x.source) != x.want {
+			t.Fatal(x)
+		}
+	}
+	if (&Config{URL: "https://mfa.example.org", Key: "a:b", Password: "local", Unavailable: "deny", SkipNets: []string{"192.0.2"}}).check() == nil {
+		t.Fatal("принята неверная сеть")
+	}
+}
+
+func TestSpareAddress(t *testing.T) {
+	s, seen := fakeGate(t)
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(502) }))
+	defer broken.Close()
+	cfg := &Config{URL: dead.URL + "," + broken.URL + "/, " + s.URL, Key: "tf_1:s:x", Password: "local"}
+	if out, err := try(t, cfg, "ivanov", "1\n"); err != nil || len(*seen) != 1 {
+		t.Fatal(out, err)
+	}
+	cfg.Key = "tf_1:wrong"
+	if _, err := try(t, cfg, "ivanov", ""); err == nil || strings.Contains(err.Error(), errUnavailable.Error()) {
+		t.Fatal("отказ по ключу — не повод считать сервер недоступным:", err)
+	}
+}
+
+func TestAuto(t *testing.T) {
+	for want, methods := range map[string][]string{"telegram": {"totp", "telegram", "max"}, "": {"totp"}} {
+		if got, err := (&caller{auto: true, out: io.Discard}).ask(methods, ""); got != want || (err == nil) != (want != "") {
+			t.Fatal(methods, got, err)
 		}
 	}
 }
