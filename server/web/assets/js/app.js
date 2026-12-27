@@ -7,6 +7,7 @@ import { usersList, userCard } from './views/users.js';
 import { groupsPage, devicesPage } from './views/access.js';
 import { resourcesPage, radiusPage, apiClientsPage, ldapPage } from './views/integrations.js';
 import { vpnPage } from './views/vpn.js';
+import { gatewayPage } from './views/gateway.js';
 import { serversPage } from './views/servers.js';
 import { messengersPage } from './views/messengers.js';
 import { publicationPage } from './views/publication.js';
@@ -26,6 +27,7 @@ const NAV = [
   ] },
   { label: 'Что защищаем', icon: 'shield-check', tabs: [
     { path: '/resources', label: 'Все ресурсы', perm: 'resources:read' },
+    { path: '/gateway', label: 'Веб-шлюз', perm: 'resources:read' },
     { path: '/vpn', label: 'Встроенный VPN', perm: 'resources:read' },
     { path: '/radius', label: 'VPN-шлюзы', perm: 'radius:read' },
     { path: '/servers', label: 'Серверы', perm: 'resources:read' },
@@ -54,6 +56,7 @@ const ROUTES = [
   ['/groups', groupsPage, 'groups:read'],
   ['/devices', devicesPage, 'devices:read'],
   ['/resources', resourcesPage, 'resources:read'],
+  ['/gateway', gatewayPage, 'resources:read'],
   ['/vpn', vpnPage, 'resources:read'],
   ['/servers', serversPage, 'resources:read'],
   ['/messengers', messengersPage, 'resources:read'],

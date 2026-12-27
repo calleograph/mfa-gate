@@ -21,6 +21,7 @@ load_env() {
   SERVICES=(api radius worker)
   if [[ -n "${MFA_GATE_VPN_HOST:-}" ]]; then SERVICES+=(vpn); fi
   if [[ -n "${MFA_GATE_WEB_URL:-}" ]]; then SERVICES+=(web); fi
+  if [[ "${MFA_GATE_DESKTOPS:-false}" == true ]]; then SERVICES+=(desk); fi
 }
 
 # compose.override.yml рядом с compose.yml — локальные дополнения экземпляра (файл FCM, переменные HMS), в Git не хранится
@@ -33,6 +34,7 @@ dc() {
     files+=(-f "$HERE/compose.web.yml"); [[ "${MFA_GATE_WEB_TLS:-acme}" == off || -n "${MFA_GATE_WEB_NO_80:-}" ]] || files+=(-f "$HERE/compose.web80.yml")
   fi
   [[ -n "${MFA_GATE_VPN_HOST:-}" ]] && files+=(--profile vpn)
+  [[ "${MFA_GATE_DESKTOPS:-false}" == true ]] && files+=(--profile desktops)
   docker compose --project-directory "$HERE" --env-file "$ENV_FILE" "${files[@]}" -p "$COMPOSE_PROJECT_NAME" "$@"
 }
 
@@ -272,6 +274,7 @@ cmd_rollback() {   # возврат к версии и копии из посл�
   fi
   if [[ -n "${MFA_GATE_WEB_URL:-}" && "$(printf '%s\n' 0.9.0 "$previous" | sort -V | head -n1)" != 0.9.0 ]]; then
     warn "в версии $previous нет веб-шлюза — он выключается, внутренние сайты из интернета открываться не будут"
+    [[ "${MFA_GATE_DESKTOPS:-false}" != true ]] || cmd_desktops off
     cmd_web off
   fi
   (MFA_GATE_VERSION="$previous"; ensure_image) || die "образ $previous недоступен — ничего не изменено"
@@ -347,6 +350,7 @@ cmd_web() {   # web on <адрес кабинета> [порт] [acme|files|inte
       say "имя ${url%:*} и имена сайтов должны вести в DNS на этот сервер; за роутером пробросьте порт $port/tcp$([[ "$tls" == acme ]] && echo ' и 80/tcp')" ;;
     off)
       [[ -n "${MFA_GATE_WEB_URL:-}" ]] || { say "веб-шлюз не включён"; return 0; }
+      [[ "${MFA_GATE_DESKTOPS:-false}" != true ]] || cmd_desktops off   # без веб-шлюза они недоступны
       dc rm -sf web >/dev/null
       set_env MFA_GATE_WEB_URL ""; set_env MFA_GATE_WEB_NO_80 ""
       load_env
@@ -356,6 +360,28 @@ cmd_web() {   # web on <адрес кабинета> [порт] [acme|files|inte
       if [[ -z "${MFA_GATE_WEB_URL:-}" ]]; then say "веб-шлюз не включён: sudo mfagatectl web on <внешнее имя кабинета>"; return 0; fi
       say "$MFA_GATE_WEB_URL (порт $MFA_GATE_WEB_PORT, сертификаты: $MFA_GATE_WEB_TLS)"; dc ps web --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}' ;;
     *) die "использование: mfagatectl web on <имя кабинета> [порт] [acme|files|internal|off] | off | status" ;;
+  esac
+}
+
+cmd_desktops() {   # desktops on | off | status — Windows по RDP и Linux по SSH в браузере, через веб-шлюз
+  load_env
+  case "${1:-status}" in
+    on)
+      [[ -n "${MFA_GATE_WEB_URL:-}" ]] || die "сначала включите веб-шлюз: mfagatectl web on gate.example.org"
+      set_env MFA_GATE_DESKTOPS true; load_env
+      dc up -d || die "контейнеры не запустились: mfagatectl logs desk guacd"
+      wait_healthy 120 || die "служба не запустилась: mfagatectl logs desk guacd"
+      say "готово. Дальше: панель → «Что защищаем» → «Добавить ресурс» → «Windows в браузере» или «Linux в браузере»" ;;
+    off)
+      [[ "${MFA_GATE_DESKTOPS:-false}" == true ]] || { say "рабочие столы в браузере не включены"; return 0; }
+      dc rm -sf desk guacd >/dev/null
+      set_env MFA_GATE_DESKTOPS false; load_env
+      dc up -d
+      say "рабочие столы в браузере выключены; настройки сохранены" ;;
+    status)
+      if [[ "${MFA_GATE_DESKTOPS:-false}" != true ]]; then say "рабочие столы в браузере не включены: sudo mfagatectl desktops on"; return 0; fi
+      dc ps desk guacd --format 'table {{.Service}}\t{{.Status}}' ;;
+    *) die "использование: mfagatectl desktops on | off | status" ;;
   esac
 }
 
@@ -470,6 +496,7 @@ usage() {
   vpn on <адрес> [порт] [udp|tcp] | off | status   встроенный VPN-шлюз
   web on <имя кабинета> [порт] [acme|files|internal|off] | off | status
                           веб-шлюз: внутренние сайты из интернета после входа со вторым фактором
+  desktops on | off | status   Windows (RDP) и Linux (SSH) в браузере, через веб-шлюз
   internal-port on [порт] [адрес] | off | status   кабинет и панель на отдельном внутреннем порту, основной — только для телефонов
   restart [сервис]        перезапуск (api, radius, worker, vpn, web, postgres)
   status                  состояние контейнеров и версия
@@ -502,6 +529,7 @@ main() {
     rollback) cmd_rollback ;;
     vpn) cmd_vpn "$@" ;;
     web) cmd_web "$@" ;;
+    desktops) cmd_desktops "$@" ;;
     internal-port) cmd_internal_port "$@" ;;
     check-update) cmd_check_update ;;
     backup) cmd_backup "${1:-manual}" ;;

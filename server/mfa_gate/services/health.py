@@ -62,6 +62,8 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         services.append(("vpn", "VPN-шлюз", "./mfagatectl logs vpn"))
     if cfg.web_url:
         services.append(("web", "Веб-шлюз", "./mfagatectl logs web"))
+    if cfg.desktops:
+        services.append(("desk", "Рабочие столы в браузере", "./mfagatectl logs desk guacd"))
     beats = {h.service: h for h in (await session.scalars(select(Heartbeat))).all()}
     now = datetime.now(UTC)
     for service, label, action in services:
@@ -69,13 +71,16 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         age = (now - beat.seen_at).total_seconds() if beat else None
         if age is None:
             out.append(_check(label, "error", "ни разу не отметился", f"Проверьте контейнер: {action}"))
+        elif (beat.info or {}).get("error"):
+            out.append(_check(label, "error", f"guacd не отвечает: {beat.info['error']}", f"Проверьте контейнер: {action}"))
         elif age > 60:
             out.append(_check(label, "error", f"последний сигнал {int(age)} с назад", f"Проверьте контейнер: {action}"))
         else:
             info = beat.info or {}
             detail = (f"клиентов {info.get('clients', 0)}, запросов {info.get('requests', 0)}, отброшено {info.get('dropped', 0)}"
                       if service == "radius" else f"подключено: {len(info.get('clients', []))}" if service == "vpn"
-                      else f"{cfg.web_url}, сайтов: {info.get('sites', 0)}" if service == "web" else "работает")
+                      else f"{cfg.web_url}, сайтов: {info.get('sites', 0)}" if service == "web"
+                      else f"открыто сеансов: {info.get('open', 0)}" if service == "desk" else "работает")
             out.append(_check(label, "ok", detail))
 
     for kind in (await session.execute(select(Setting.value).where(Setting.key == "messengers"))).scalar() or {}:

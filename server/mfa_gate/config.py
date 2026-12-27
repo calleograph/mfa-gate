@@ -9,7 +9,7 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 INTERNAL_PORT = 8081   # внутренний порт в контейнере; на хосте — MFA_GATE_INTERNAL_PORT (deploy/compose.internal.yml)
-WEB_PORT, WEB_CONTROL_PORT = 8082, 8083   # для контейнера web (docs/adr/0023): кабинет и настройки с проверкой входа; на хост не публикуются
+WEB_PORT, WEB_CONTROL_PORT, DESK_PORT = 8082, 8083, 8084   # для контейнера web (docs/adr/0023): кабинет и настройки с проверкой входа; на хост не публикуются
 
 
 class Settings(BaseSettings):
@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     # веб-шлюз к внутренним сайтам (docs/adr/0023); пустой адрес — выключен
     web_url: str = ""             # внешний адрес кабинета, куда сайты отправляют сотрудника входить: https://gate.example.org
     web_tls: Literal["acme", "files", "internal", "off"] = "acme"   # off — HTTPS завершает прокси перед шлюзом
+
+    # рабочие столы и терминалы в браузере (docs/adr/0024), работают через веб-шлюз
+    desktops: bool = False
+    guacd: str = "guacd:4822"
 
     push_fcm_credentials_file: str = ""   # service account JSON для FCM HTTP v1; пусто — FCM выключен
     push_hms_app_id: str = ""

@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from cryptography import x509
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import Select, delete, func, or_, select
@@ -24,7 +24,7 @@ from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, 
 from ..radius.packet import parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
-from ..services import authflow, events, messenger, sso, vpn, webgate
+from ..services import authflow, desk, events, messenger, sso, vpn, webgate
 from ..services.audit import audit
 from ..services.policy import norm_name
 from .deps import AREAS, ROLE_LABELS, Principal, need, untrusted_proxies
@@ -487,14 +487,40 @@ class GatewaySettings(BaseModel):
         return v.strip()
 
 
+class DeskSettings(BaseModel):
+    """Компьютер, который открывается в браузере (services/desk.py)."""
+    host: str = Field(max_length=253, description="Имя или адрес компьютера в сети компании")
+    port: int = Field(0, ge=0, le=65535, description="0 — обычный: 3389 для RDP, 22 для SSH")
+    login_mode: Literal["ask", "saved"] = Field("ask", description="ask — сотрудник вводит логин и пароль сам; saved — одна сохранённая запись на всех")
+    username: str = Field("", max_length=255)
+    secret: str | None = Field(None, max_length=20_000, description="Пароль или закрытый ключ SSH для saved. Не указан — прежний; в ответах не возвращается")
+    domain: str = Field("", max_length=255, description="RDP: домен, если его нет в логине")
+    fingerprint: str = Field("", max_length=300, description="RDP: отпечаток сертификата; пусто — не проверяется")
+    host_key: str = Field("", max_length=4000, description="SSH: открытый ключ сервера, строка из ssh-keyscan; пусто — не проверяется")
+    copy_out: bool = Field(False, description="Разрешить копировать текст с удалённого компьютера")
+    paste_in: bool = Field(True, description="Разрешить вставлять текст на удалённый компьютер")
+    sound: bool = False
+    layout: str = Field("en-us-qwerty", max_length=40, pattern=r"^[a-z\-]+$", description="RDP: раскладка клавиатуры на компьютере")
+    session_hours: int = Field(8, ge=1, le=24)
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v):
+        v = v.strip()
+        if not desk.HOST_RE.fullmatch(v) or v.lower() in ("localhost", "guacd", "postgres", "api", "desk", "web") or v.startswith(("127.", "169.254.", "0.")):
+            raise ValueError("Имя или адрес компьютера — вида pc-12.example.org или 192.0.2.15")
+        return v
+
+
 class SsoSettings(BaseModel):
     """Сайт каталога: единый вход или публикация через веб-шлюз. Протокол после создания не меняется."""
-    protocol: Literal["oidc", "saml", "web"]
+    protocol: Literal["oidc", "saml", "web", "rdp", "ssh"]
     client_id: str = Field("", max_length=512, description="SAML: Entity ID сайта. web: внешнее имя, mail.example.org. OpenID Connect: выдаёт MFA Gate")
     redirect_uris: list[str] = Field([], max_length=20, description="Адреса возврата (redirect URI или ACS), сверяются буква в букву; для web не нужны")
     groups: list[str] = Field([], max_length=100, description="Кому сайт виден и открывается: группы MFA Gate или домена; пусто — всем сотрудникам")
     category: str = Field("", max_length=64, description="Раздел каталога в личном кабинете")
     gateway: GatewaySettings | None = Field(None, description="Только для web")
+    desk: DeskSettings | None = Field(None, description="Только для rdp и ssh")
     public: bool = Field(False, description="OpenID Connect: сайт без серверной части, вместо секрета — PKCE")
     launch_url: str = Field("", max_length=1024, description="Адрес, который открывает плитка в личном кабинете")
     name_id: Literal["login", "email"] = "login"
@@ -521,6 +547,12 @@ class SsoSettings(BaseModel):
                 raise ValueError("Начальная страница — путь на сайте, например /owa/")
             self.redirect_uris = [webgate.ENTER]
             return self
+        if self.protocol in desk.PROTOCOLS:
+            if self.desk is None:
+                raise ValueError("Укажите адрес компьютера")
+            self.desk.port = self.desk.port or desk.PROTOCOLS[self.protocol]
+            self.redirect_uris, self.launch_url = [], ""
+            return self
         if self.launch_url and not sso.http_url(self.launch_url):
             raise ValueError(f"«{self.launch_url[:100]}» — не адрес вида https://portal.example.org/path")
         if not self.redirect_uris:
@@ -541,9 +573,23 @@ class ResourceIn(BaseModel):
 def resource_out(r: Resource, app: SsoApp | None = None) -> dict:
     return {"id": str(r.id), "name": r.name, "kind": r.kind, "description": r.description, "enabled": r.enabled, "created_at": _dt(r.created_at),
             "sso": {"protocol": app.protocol, "client_id": app.client_id, "redirect_uris": app.redirect_uris, "launch_url": app.launch_url,
-                    "groups": app.groups, "category": app.category, "gateway": app.gateway,
-                    "site_url": webgate.origin(app.client_id) + app.launch_url if app.protocol == "web" and webgate.enabled() else None,
+                    "groups": app.groups, "category": app.category, "gateway": app.gateway if app.protocol == "web" else None,
+                    "desk": {k: v for k, v in app.gateway.items() if k != "secret_enc"} | {"has_secret": bool(app.gateway.get("secret_enc"))}
+                    if app.protocol in desk.PROTOCOLS else None,
+                    "site_url": webgate.tile_url(app) if app.protocol in ("web", *desk.PROTOCOLS) and webgate.enabled() else None,
                     "public": app.secret_hash is None, "name_id": app.name_id, "last_used_at": _dt(app.last_used_at)} if app else None}
+
+
+def _desk_gateway(app: SsoApp, new: DeskSettings) -> dict:
+    old, out = app.gateway or {}, new.model_dump(exclude={"secret"})
+    if new.login_mode == "saved":
+        if new.secret:
+            out["secret_enc"] = box().encrypt(new.secret, aad=desk.aad(app))
+        elif old.get("secret_enc") and (old["host"], old["port"], old["username"]) == (new.host, new.port, new.username):
+            out["secret_enc"] = old["secret_enc"]
+        else:   # иначе сохранённый пароль можно было бы отправить на свой компьютер, просто сменив адрес
+            raise HTTPException(422, {"code": "secret_required", "message": "Введите пароль или ключ: он нужен для сохранённой записи и после смены адреса или логина"})
+    return out
 
 
 async def _save_sso(session: AsyncSession, res: Resource, body: SsoSettings) -> tuple[SsoApp, str | None]:
@@ -551,7 +597,7 @@ async def _save_sso(session: AsyncSession, res: Resource, body: SsoSettings) -> 
     app = await session.scalar(select(SsoApp).where(SsoApp.resource_id == res.id))
     if app and app.protocol != body.protocol:
         raise HTTPException(409, {"code": "protocol", "message": "Протокол изменить нельзя: добавьте сайт заново"})
-    if body.protocol != "oidc" and await session.scalar(select(SsoApp.id).where(SsoApp.client_id == body.client_id, SsoApp.resource_id != res.id)):
+    if body.protocol in ("saml", "web") and await session.scalar(select(SsoApp.id).where(SsoApp.client_id == body.client_id, SsoApp.resource_id != res.id)):
         raise HTTPException(409, {"code": "exists", "message": "Сайт с таким " + ("Entity ID" if body.protocol == "saml" else "внешним именем") + " уже подключён"})
     if body.protocol == "web" and body.client_id == webgate.web_host():
         raise HTTPException(409, {"code": "exists", "message": "Это имя занято личным кабинетом: сайту нужно своё"})
@@ -559,10 +605,14 @@ async def _save_sso(session: AsyncSession, res: Resource, body: SsoSettings) -> 
         app = SsoApp(resource_id=res.id, protocol=body.protocol, client_id=new_token(16))
         session.add(app)
     secret = None
-    app.groups, app.category, app.gateway = body.groups, body.category.strip(), body.gateway.model_dump() if body.gateway else None
-    if body.protocol != "oidc":
+    app.groups, app.category = body.groups, body.category.strip()
+    if body.protocol in desk.PROTOCOLS:
+        app.gateway = _desk_gateway(app, body.desk)
+    elif body.protocol == "web":
+        app.gateway = body.gateway.model_dump()
+    if body.protocol in ("saml", "web"):
         app.client_id = body.client_id
-    elif body.public:
+    elif body.protocol != "oidc" or body.public:
         app.secret_hash = None
     elif app.secret_hash is None:
         secret = new_token()
@@ -626,6 +676,30 @@ async def delete_resource(resource_id: uuid.UUID, p: Principal = Depends(need("r
     # ключ привязан к этому ресурсу: оставшись без него, он подошёл бы к любому
     await session.execute(delete(ApiClient).where(ApiClient.resource_id == res.id))
     await session.delete(res)
+    await session.commit()
+
+
+# ------------------------------------------------------------------------------- веб-шлюз: включён ли и что через него открыто
+@router.get("/gateway", tags=["resources"])
+async def get_gateway(_: Principal = Depends(need("resources:read")), session: AsyncSession = Depends(get_session)):
+    """Внешний адрес, доступны ли рабочие столы и открытые сейчас сеансы сайтов, рабочих столов и терминалов."""
+    rows = await session.execute(select(AdminSession, User, SsoApp).join(User, User.id == AdminSession.user_id)
+                                 .join(SsoApp, SsoApp.resource_id == AdminSession.resource_id)
+                                 .where(AdminSession.kind == "site", AdminSession.expires_at > datetime.now(UTC))
+                                 .order_by(AdminSession.created_at.desc()).limit(500))
+    items = [{"id": s.id[:16], "login": u.login, "display_name": u.display_name, "resource": a.resource.name, "kind": a.protocol, "ip": s.ip,
+              "created_at": _dt(s.created_at), "expires_at": _dt(s.expires_at)} for s, u, a in rows]
+    return {"web_url": settings().web_url, "desktops": desk.enabled(), "items": items, "total": len(items)}
+
+
+@router.delete("/gateway/sessions/{session_id}", tags=["resources"], status_code=204)
+async def close_gateway_session(session_id: str = Path(pattern="^[0-9a-f]{16}$"), p: Principal = Depends(need("resources:write")),
+                                session: AsyncSession = Depends(get_session)):
+    """Закрыть сеанс. Сайт закроется за 10 секунд, рабочий стол — за 15; войти снова сотрудник сможет, если правила разрешают."""
+    row = _404(await session.scalar(select(AdminSession).where(AdminSession.kind == "site", AdminSession.id.startswith(session_id))))
+    user, app = await session.get(User, row.user_id), await session.scalar(select(SsoApp).where(SsoApp.resource_id == row.resource_id))
+    audit(session, "site.closed", actor=p.name, target=f"{user.login}: {app.resource.name if app else ''}", ip=p.ip, severity="warning")
+    await session.delete(row)
     await session.commit()
 
 

@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..config import WEB_CONTROL_PORT, WEB_PORT, settings
+from ..config import DESK_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
 from ..models import AdminSession, OneTimeToken, Policy, Resource, SsoApp, User
 from ..security.crypto import new_token, same_hash, sha256_hex
 from . import authflow, sso
@@ -51,6 +51,15 @@ def web_host() -> str:
     return (urlsplit(settings().web_url).hostname or "").lower()
 
 
+def tile_url(app: SsoApp) -> str | None:
+    """Куда ведёт плитка каталога; None — вход без адреса сайта (SAML из кабинета)."""
+    if app.protocol == "web":
+        return origin(app.client_id) + app.launch_url
+    if app.protocol in ("rdp", "ssh"):   # работает только на внешнем адресе: оттуда же открывается WebSocket
+        return f"{settings().web_url}/#/desk/{app.resource_id}"
+    return app.launch_url or None
+
+
 def check_upstream(value: str) -> str:
     """Внутренний адрес сайта без пути; ValueError — с объяснением."""
     try:
@@ -70,9 +79,9 @@ def check_upstream(value: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------- настройки Caddy
-def _to_api(port: int) -> dict:
+def _to_api(port: int, service: str = "api") -> dict:
     """Запрос к MFA Gate: адрес сотрудника определил Caddy, присланное снаружи не доходит."""
-    return {"handler": "reverse_proxy", "upstreams": [{"dial": f"api:{port}"}],
+    return {"handler": "reverse_proxy", "upstreams": [{"dial": f"{service}:{port}"}],
             "headers": {"request": {"set": {"X-Forwarded-For": ["{http.vars.client_ip}"], "X-Forwarded-Proto": [urlsplit(settings().web_url).scheme]},
                                     "delete": ["Forwarded", "X-Real-Ip"]}}}
 
@@ -139,7 +148,8 @@ def caddy_config(apps: list[SsoApp]) -> dict:
     hosts = [web_host(), *(a.client_id for a in apps)]
     server: dict = {
         "listen": [":80"] if http_only else [":443"],
-        "routes": [{"match": [{"host": [web_host()]}], "handle": [_to_api(WEB_PORT)], "terminal": True}, *map(_site_route, apps),
+        "routes": [*([{"match": [{"host": [web_host()], "path": ["/desk/ws"]}], "handle": [_to_api(DESK_PORT, "desk")], "terminal": True}] if cfg.desktops else []),
+                   {"match": [{"host": [web_host()]}], "handle": [_to_api(WEB_PORT)], "terminal": True}, *map(_site_route, apps),
                    {"handle": [{"handler": "static_response", "status_code": 404, "body": "Not found"}]}],
         "logs": {}, "protocols": ["h1", "h2"], "read_header_timeout": 10_000_000_000,
     }

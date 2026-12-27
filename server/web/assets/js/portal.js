@@ -3,6 +3,7 @@ import { api, get, post, del, setCsrf, onSessionLost } from './api.js';
 import { h, icon, brandMark, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, modal, panel, table,
   cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait } from './ui.js';
 import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, MESSENGER_ICON } from './labels.js';
+import { openDesk, deskSize } from './desk.js';
 
 // кабинет открыт на самом телефоне: навести камеру на свой же экран нельзя — вместо QR-кодов кнопки
 const onAndroid = /Android/.test(navigator.userAgent);
@@ -32,11 +33,13 @@ onSessionLost(() => authScreen('Сессия истекла — войдите �
 function apply(state) {
   me = state;
   setCsrf(state.csrf);
-  if (state.stage === 'ready' && !siteRequest()) cabinet(); else authScreen(null, state);
+  if (state.stage === 'ready' && !siteRequest() && !deskRequest()) cabinet(); else authScreen(null, state);
 }
 
 // Вход на сайт: сервер прислал сюда браузер с запросом сайта в адресе (#/sso/…), app:<id> — плитка в самом кабинете
 const siteRequest = () => location.hash.match(/^#\/sso\/(.+)$/)?.[1];
+// рабочий стол или терминал: #/desk/<id ресурса>
+const deskRequest = () => location.hash.match(/^#\/desk\/([0-9a-f-]{36})$/)?.[1];
 const SITE_ERRORS = { unknown_app: 'Этот сайт не подключён к MFA Gate или отключён администратором.', redirect_uri: 'Адрес возврата сайта не совпадает с тем, что записан в MFA Gate. Сообщите администратору.' };
 
 const factorCount = (f) => (f ? f.totp.length + f.devices.length + f.messengers.length : 0);
@@ -70,7 +73,7 @@ function authScreen(message, state) {
   function next(st) {
     me = st;
     setCsrf(st.csrf);
-    if (st.stage === 'ready') { stop(); setStep(3); if (siteRequest()) enterSite(st); else cabinet(); return; }
+    if (st.stage === 'ready') { stop(); setStep(3); if (siteRequest()) enterSite(st); else if (deskRequest()) enterDesk(st); else cabinet(); return; }
     setStep(2);
     if (st.stage === 'mfa') mfaStep(st);
     else if (st.stage === 'enroll') enrollStep(st);
@@ -130,10 +133,45 @@ function authScreen(message, state) {
     } catch (err) { if (!handled(err)) siteError(err.message, true); }
   }
 
-  function siteError(message, signedIn) {
+  // Компьютер в браузере: спросить его логин и пароль, подтвердить вход, открыть окно. given переживает повторное подтверждение
+  let given = null, ended = state ? message : null;
+  async function enterDesk(st) {
+    const id = deskRequest();
+    try {
+      const info = await get(`/portal/desk/${id}`);
+      document.title = `${info.name} — MFA Gate`;
+      if (!given && (info.ask || ended)) { deskForm(st, info); return; }
+      fill(stage, ...head(info.name), h('p', { class: 'pw-text', role: 'status', text: 'Подключаемся…' }));
+      const r = await post(`/portal/desk/${id}`, { ...given, ...deskSize() });
+      if (r.step_up) { given ||= {}; setStep(2); mfaStep({ ...st, login_methods: r.step_up, lead: `Для «${r.name}» нужно подтвердить вход ещё раз.` }); return; }
+      openDesk(root, info, r.ticket, (text) => authScreen(text || 'Сеанс завершён.', st));
+    } catch (err) { if (!handled(err)) siteError(err.message, true, 'Не удалось подключиться'); }
+  }
+
+  function deskForm(st, info) {
+    const login = h('input', { class: 'input', id: 'dk-login', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true });
+    login.value = info.login;
+    const pass = h('input', { class: 'input', id: 'dk-pass', type: 'password', autocomplete: 'current-password' });
+    const errBox = h('div', { 'aria-live': 'polite' }, ended ? notice('info', ended) : null);
+    const frm = h('form', { class: 'auth-panel', novalidate: true }, errBox,
+      info.ask ? [h('div', { class: 'field' }, h('label', { for: 'dk-login', text: 'Логин на этом компьютере' }), login), h('div', { class: 'field' }, h('label', { for: 'dk-pass', text: 'Пароль' }), pass)] : null,
+      button(ended ? 'Подключиться снова' : 'Подключиться', { kind: 'primary', type: 'submit', iconName: info.protocol === 'ssh' ? 'terminal' : 'monitor' }),
+      h('div', { class: 'auth-alt' }, button('Открыть личный кабинет', { kind: 'ghost', iconName: 'house', onClick: toCabinet })));
+    frm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (info.ask && !login.value.trim()) { fill(errBox, notice('error', 'Введите логин')); login.focus(); return; }
+      given = info.ask ? { login: login.value.trim(), password: pass.value } : {};
+      enterDesk(st);
+    });
+    fill(stage, ...head(info.name, info.description || (info.protocol === 'ssh' ? 'Терминал Linux откроется в этом окне.' : 'Рабочий стол откроется в этом окне.')), frm);
+    (info.ask ? (login.value ? pass : login) : frm.querySelector('button')).focus();
+  }
+
+  const toCabinet = () => { history.replaceState(null, '', '/'); location.reload(); };
+  function siteError(message, signedIn, title = 'Не удалось войти на сайт') {
     stop();
-    fill(stage, ...head('Не удалось войти на сайт'), h('div', { class: 'auth-panel' }, notice('error', message),
-      button(signedIn ? 'Открыть личный кабинет' : 'Перейти в личный кабинет', { kind: 'secondary', iconName: 'house', onClick: () => { history.replaceState(null, '', '/'); location.reload(); } })));
+    fill(stage, ...head(title), h('div', { class: 'auth-panel' }, notice('error', message),
+      button(signedIn ? 'Открыть личный кабинет' : 'Перейти в личный кабинет', { kind: 'secondary', iconName: 'house', onClick: toCabinet })));
   }
 
   function mfaStep(st, prefer) {
@@ -448,9 +486,19 @@ function render(content) {
   get('/portal/apps').then(({ items }) => {
     if (!items.length) return;
     sites.hidden = false;
-    fill(sites, panel({ title: 'Мои сайты', body: h('div', { class: 'panel-body choices', dataset: { n: '2' } }, items.map((a) => h('a',
-      { class: 'choice method', href: a.url || `#/sso/app:${a.id}`, ...(a.url ? { target: '_blank', rel: 'noopener' } : { on: { click: () => setTimeout(() => apply(me)) } }) },
-      h('span', { class: 'c-title' }, icon(a.url ? 'external-link' : 'log-in'), a.name), a.description ? h('span', { class: 'c-text', text: a.description }) : null))) }));
+    const look = { web: 'app-window', rdp: 'monitor', ssh: 'terminal' };
+    const tile = (a) => h('a', { class: 'choice method', href: a.url || `#/sso/app:${a.id}`, ...(a.url ? { target: '_blank', rel: 'noopener' } : { on: { click: () => setTimeout(() => apply(me)) } }) },
+      h('span', { class: 'c-title' }, icon(look[a.kind] || (a.url ? 'external-link' : 'log-in')), a.name), a.description ? h('span', { class: 'c-text', text: a.description }) : null);
+    const names = [...new Set(items.map((a) => a.category))].sort((a, b) => !a - !b || a.localeCompare(b, 'ru'));   // без раздела — последними
+    const list = h('div', { class: 'stack', 'aria-live': 'polite' });
+    const show = (q = '') => {
+      const found = items.filter((a) => `${a.name} ${a.description} ${a.category}`.toLowerCase().includes(q.trim().toLowerCase()));
+      fill(list, found.length ? names.map((c) => { const own = found.filter((a) => a.category === c); return own.length ? h('section', { class: 'stack-s' },
+        names.length > 1 ? h('h3', { text: c || 'Остальное' }) : null, h('div', { class: 'choices', dataset: { n: '2' } }, own.map(tile))) : null; }) : h('p', { class: 'muted', text: 'Ничего не нашлось' }));
+    };
+    show();
+    const find = items.length > 8 ? h('input', { class: 'input', type: 'search', placeholder: 'Найти', 'aria-label': 'Найти сервис', on: { input: () => show(find.value) } }) : null;
+    fill(sites, panel({ title: 'Мои сервисы', body: h('div', { class: 'panel-body stack-s' }, find, list) }));
   }).catch(() => {});   // без плиток кабинет полностью работает
 
   const vpnBody = h('div');
@@ -542,4 +590,5 @@ async function newBackupCodes(refresh, hadCodes) {
 }
 
 root.removeAttribute('aria-busy');
+window.addEventListener('hashchange', () => deskRequest() && location.reload());   // закладка на компьютер открыта в той же вкладке
 get('/portal/me').then(apply).catch(() => authScreen());

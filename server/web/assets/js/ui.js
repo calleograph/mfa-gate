@@ -458,7 +458,7 @@ export function form(fields, values = {}) {
       const unknown = [];
       let first = null;
       for (const { field, message } of list) {
-        const name = field.split('.')[0];
+        const name = field.split('.').find((x) => errors[x]);   // sso.gateway.upstream → upstream
         const e = errors[name];
         if (!e || wraps[name].hidden) { unknown.push(message); continue; }
         e.hidden = false;

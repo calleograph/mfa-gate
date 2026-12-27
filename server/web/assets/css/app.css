@@ -857,3 +857,21 @@ button.choice:focus-visible, a.choice:focus-visible { outline: 2px solid var(--f
 h1 + .auth-panel { margin-top: var(--s4); }
 .step .btn-row { grid-column: 2; }
 @media (max-width: 479px) { .simple .choices { grid-template-columns: minmax(0, 1fr); } }
+
+/* рабочий стол или терминал на всё окно: картинка компьютера вписана, полоса управления всегда видна */
+.desk { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; background: #0b0f17; }
+.desk-bar { display: flex; align-items: center; gap: var(--s2); min-height: 56px; padding: var(--s1) var(--s4); background: var(--surface); border-bottom: 1px solid var(--line); }
+.desk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk-state { flex: none; font-size: var(--f14); color: var(--muted); }
+.desk-tools { display: flex; flex: none; gap: var(--s1); margin-left: auto; }
+.desk-tools .btn { min-height: 44px; }
+.desk-stage { flex: 1; min-height: 0; display: grid; place-content: center; overflow: hidden; outline: none; touch-action: none; }
+.desk-clip { position: absolute; top: 64px; right: var(--s4); z-index: 2; display: grid; gap: var(--s3); width: min(400px, calc(100% - 2 * var(--s4))); padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r2); background: var(--surface); box-shadow: var(--shadow-pop); }
+.desk-clip[hidden] { display: none; }
+.desk-typing { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: var(--f16); }
+@media (max-width: 767px) {
+  .desk-bar { flex-wrap: wrap; padding: var(--s2) var(--s3); }
+  .desk-tools { width: 100%; margin: 0; overflow-x: auto; }
+  .desk-tools .btn { flex: none; }
+  .desk-tools .btn:last-child { order: -1; }   /* «Завершить» видно без прокрутки */
+}

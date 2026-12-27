@@ -4,8 +4,8 @@ import {
   h, icon, pageHead, panel, button, busy, statusBadge, statusIcon, chip, risk, cellMain, timeEl, empty, errorState, loadingRegion, actionMenu,
   toast, toastError, formDialog, confirmDialog, secretDialog, notice, modal, form, num, clear, fill } from '../ui.js';
 import { crudPage } from './crud.js';
-import { openCatalog, siteParams, ssoFields, ssoBody } from './catalog.js';
-import { RESOURCE_KIND, ENCRYPTION } from '../labels.js';
+import { openCatalog, siteParams, ssoFields, ssoBody, ssoReady } from './catalog.js';
+import { RESOURCE_KIND, RESOURCE_PROTOCOL, ENCRYPTION } from '../labels.js';
 
 const enabledBadge = (on) => (on ? statusBadge('ok', 'Включён') : statusBadge('neutral', 'Выключен'));
 const switchBadge = (on) => (on ? chip('Включён') : statusBadge('neutral', 'Выключен'));
@@ -21,7 +21,8 @@ const CIDR_RE = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
 const cidrCheck = (v) => (CIDR_RE.test(v) ? null : `«${v}» — не IP-адрес и не сеть`);
 
 // ------------------------------------------------------------------ ресурсы
-const SSO = { oidc: 'OpenID Connect', saml: 'SAML 2.0' };
+const SSO_KIND = { rdp: 'Рабочий стол Windows', ssh: 'Терминал Linux' };
+const inBrowser = (r) => ['web', 'rdp', 'ssh'].includes(r.sso?.protocol);
 export function resourcesPage(ctx) {
   return crudPage(ctx, {
     area: 'resources', endpoint: '/resources', title: 'Что защищаем',
@@ -32,12 +33,13 @@ export function resourcesPage(ctx) {
     onCreate: openCatalog,
     columns: () => [
       { label: 'Ресурс', primary: true, render: (r) => cellMain(r.name, r.description) },
-      { label: 'Тип', render: (r) => (r.sso ? cellMain('Сайт', SSO[r.sso.protocol]) : RESOURCE_KIND[r.kind] || r.kind) },
+      { label: 'Тип', render: (r) => (r.sso ? cellMain(SSO_KIND[r.sso.protocol] || 'Сайт', RESOURCE_PROTOCOL[r.sso.protocol]) : RESOURCE_KIND[r.kind] || r.kind) },
+      { label: 'Кому', opt: true, render: (r) => (r.sso?.groups.length ? r.sso.groups.join(', ') : 'по правилам входа') },
       { label: 'Статус', render: (r) => switchBadge(r.enabled) },
       { label: 'Создан', opt: true, render: (r) => timeEl(r.created_at) },
     ],
     formSize: 'lg',
-    fields: (_, row) => (row?.sso ? ssoFields(row.sso.protocol) : [
+    fields: (_, row) => (row?.sso ? ssoFields(row.sso.protocol, row) : [
       { name: 'name', label: 'Название', required: true, placeholder: 'VPN головного офиса' },
       { name: 'kind', type: 'choices', label: 'Тип', default: 'vpn', options: [
         { value: 'vpn', label: 'VPN', icon: 'router', hint: 'Шлюз проверяет вход по RADIUS.' },
@@ -48,18 +50,20 @@ export function resourcesPage(ctx) {
       { name: 'description', label: 'Описание', type: 'textarea', rows: 2 },
       { name: 'enabled', type: 'switch', label: 'Ресурс включён', default: true, hint: 'Выключенный ресурс отклоняет все входы с причиной «Ресурс отключён».' },
     ]),
-    toForm: (r) => ({ ...r.sso, ...r }),
+    toForm: (r) => ({ ...r.sso, ...r.sso?.gateway, ...r.sso?.desk, ...r }),
+    onFormReady: ssoReady,
     toBody: (v, row) => (row?.sso ? ssoBody(v, row.sso.protocol) : { name: v.name, kind: v.kind, description: v.description || '', enabled: v.enabled }),
     afterSave: (res) => { if (res.secret) siteParams(res, res.secret); },   // сайт снова стал «с секретом»
     rowMenu: (r, { reload, writable }) => (r.sso ? [
-      { label: 'Настройки для сайта', icon: 'book-open-text', onSelect: () => siteParams(r) },
+      inBrowser(r) ? (r.sso.site_url ? { label: 'Открыть', icon: 'external-link', onSelect: () => window.open(r.sso.site_url, '_blank', 'noopener') } : null)
+        : { label: 'Настройки для сайта', icon: 'book-open-text', onSelect: () => siteParams(r) },
       writable && r.sso.protocol === 'oidc' && !r.sso.public ? { label: 'Выпустить новый секрет', icon: 'refresh-cw', onSelect: async () => {
         const res = await confirmDialog({ title: `Новый секрет для «${r.name}»?`, confirmLabel: 'Выпустить', danger: true, action: () => post(`/resources/${r.id}/sso-secret`),
           text: 'Старый секрет перестанет действовать сразу. Вход на сайт не заработает, пока вы не впишете новый в его настройки.' });
         if (res) { siteParams(res, res.secret); reload(); }
       } } : null,
     ].filter(Boolean) : []),
-    deleteText: (r) => r.sso ? 'Сотрудники больше не смогут войти на этот сайт через MFA Gate. Если другого входа на нём нет, сначала включите его.' : 'Связанные VPN-шлюзы перестанут работать.',
+    deleteText: (r) => r.sso ? 'Сотрудники больше не смогут открыть его через MFA Gate. Если другого входа на нём нет, сначала включите его.' : 'Связанные VPN-шлюзы перестанут работать.',
   });
 }
 

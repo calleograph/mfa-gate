@@ -6,6 +6,7 @@ MFA_GATE_PORTAL_ENROLL_GROUPS (docs/adr/0017). Добавлять и удаля�
 """
 from __future__ import annotations
 
+import json
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -22,7 +23,7 @@ from ..db import get_session
 from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Policy, SsoApp, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, messenger, sso, vpn, webgate
+from ..services import authflow, desk, messenger, sso, vpn, webgate
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS, evaluate
 from .auth import CodeIn, LoginIn, check_lock, session_push, session_push_result
@@ -298,10 +299,36 @@ async def my_apps(request: Request, session: AsyncSession = Depends(get_session)
     groups = await authflow._groups(session, user)
     apps = sorted((await session.scalars(select(SsoApp))).all(), key=lambda a: a.resource.name.lower())
     return {"items": [{"id": str(a.resource_id), "name": a.resource.name, "description": a.resource.description, "category": a.category,
-                       "url": webgate.origin(a.client_id) + a.launch_url if a.protocol == "web" else a.launch_url or None}
-                      for a in apps if a.resource.enabled and (a.launch_url or a.protocol == "saml") and webgate.visible(a, groups)
-                      and (a.protocol != "web" or webgate.enabled())
+                       "kind": a.protocol,
+                       "url": webgate.tile_url(a)}
+                      for a in apps if a.resource.enabled and (a.launch_url or a.protocol != "oidc") and webgate.visible(a, groups)
+                      and (a.protocol != "web" or webgate.enabled()) and (a.protocol not in desk.PROTOCOLS or desk.enabled())
                       and evaluate(policies, a.resource_id, groups).action != "deny"]}
+
+
+async def _admit(session: AsyncSession, row: AdminSession, user: User, app: SsoApp, ip: str, data: dict) -> tuple[AuthRequest, dict | None]:
+    """Пускают ли правила в ресурс каталога. Второе значение — нужно подтвердить вход ещё раз; запрет — исключение 403."""
+    policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
+    groups = await authflow._groups(session, user)
+    decision = evaluate(policies, app.resource_id, groups)
+    req = AuthRequest(login=user.login, user_id=user.id, channel="sso", client_name=app.resource.name, source_ip=ip, resource_id=app.resource_id,
+                      resource_name=app.resource.name, method=row.method, policy_id=decision.policy.id if decision.policy else None,
+                      decided_at=datetime.now(UTC))
+    if decision.action == "deny" or not webgate.visible(app, groups):
+        req.status, req.reason = "rejected", "policy_deny"
+        session.add(req)
+        audit(session, "sso.login", actor=user.login, target=app.resource.name, ip=ip, result="fail", severity="warning", reason="policy_deny")
+        await session.commit()
+        raise HTTPException(403, {"code": "policy_deny", "message": f"Вход на «{app.resource.name}» вам не разрешён. Обратитесь к администратору."})
+    # сессию подтвердили способом, который этому сайту не подходит (или давно, а сайт просит заново), — подтверждаем ещё раз
+    fresh = row.confirmed_at is not None and ("max_age" not in data or row.confirmed_at.timestamp() >= data["at"] - data["max_age"])
+    if not fresh or (decision.action == "mfa" and row.method not in decision.methods):
+        ways = await authflow.user_methods(session, user, decision.methods)
+        if not ways:
+            raise HTTPException(403, {"code": "no_factor", "message": f"Для «{app.resource.name}» нужен другой способ входа. "
+                                      "Подключите его в личном кабинете или обратитесь к администратору."})
+        return req, {"step_up": ways, "name": app.resource.name}
+    return req, None
 
 
 @router.post("/sso")
@@ -317,26 +344,9 @@ async def sso_enter(body: SsoIn, request: Request, session: AsyncSession = Depen
         target = data.get("to") or app.redirect_uris[0]
         if target not in app.redirect_uris:   # адрес убрали из настроек, пока сотрудник входил
             raise sso.SsoError("bad_request")
-        policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-        groups = await authflow._groups(session, user)
-        decision = evaluate(policies, app.resource_id, groups)
-        req = AuthRequest(login=user.login, user_id=user.id, channel="sso", client_name=app.resource.name, source_ip=ip, resource_id=app.resource_id,
-                          resource_name=app.resource.name, method=row.method, policy_id=decision.policy.id if decision.policy else None,
-                          decided_at=datetime.now(UTC))
-        if decision.action == "deny" or not webgate.visible(app, groups):
-            req.status, req.reason = "rejected", "policy_deny"
-            session.add(req)
-            audit(session, "sso.login", actor=user.login, target=app.resource.name, ip=ip, result="fail", severity="warning", reason="policy_deny")
-            await session.commit()
-            raise HTTPException(403, {"code": "policy_deny", "message": f"Вход на «{app.resource.name}» вам не разрешён. Обратитесь к администратору."})
-        # сессию подтвердили способом, который этому сайту не подходит (или давно, а сайт просит заново), — подтверждаем ещё раз
-        fresh = row.confirmed_at is not None and ("max_age" not in data or row.confirmed_at.timestamp() >= data["at"] - data["max_age"])
-        if not fresh or (decision.action == "mfa" and row.method not in decision.methods):
-            ways = await authflow.user_methods(session, user, decision.methods)
-            if not ways:
-                raise HTTPException(403, {"code": "no_factor", "message": f"Для «{app.resource.name}» нужен другой способ входа. "
-                                          "Подключите его в личном кабинете или обратитесь к администратору."})
-            return {"step_up": ways, "name": app.resource.name}
+        req, step_up = await _admit(session, row, user, app, ip, data)
+        if step_up:
+            return step_up
         if app.protocol == "saml":
             xml = sso.saml_response(await sso.signer(session), app, user, await sso.user_groups(session, user), target, data.get("request_id"))
             out = {"post": {"url": target, "fields": {"SAMLResponse": xml} | ({"RelayState": data["state"]} if data.get("state") else {})}}
@@ -354,6 +364,56 @@ async def sso_enter(body: SsoIn, request: Request, session: AsyncSession = Depen
     audit(session, "sso.login", actor=user.login, target=app.resource.name, ip=ip, method=row.method)
     await session.commit()
     return out | {"name": app.resource.name}
+
+
+# ------------------------------------------------------------------------------- рабочие столы и терминалы в браузере
+class DeskIn(BaseModel):
+    login: str = Field("", max_length=255)
+    password: str = Field("", max_length=256)
+    width: int = Field(1280, ge=200, le=8192)
+    height: int = Field(720, ge=200, le=8192)
+    dpi: int = Field(96, ge=48, le=384)
+    timezone: str = Field("", max_length=64, pattern=r"^[A-Za-z0-9_+/\-]*$")
+
+
+async def _desk_app(session: AsyncSession, resource_id: uuid.UUID) -> SsoApp:
+    app = await _sso_app(session, resource_id)
+    if app.protocol not in desk.PROTOCOLS or not desk.enabled():
+        raise _sso_fail("unknown_app")
+    return app
+
+
+@router.get("/desk/{resource_id}")
+async def desk_info(resource_id: uuid.UUID, request: Request, session: AsyncSession = Depends(get_session)):
+    """Что спросить перед подключением. Закрытый для сотрудника ресурс неотличим от несуществующего."""
+    _, user = await _session(request, session, stages=("ready",))
+    app = await _desk_app(session, resource_id)
+    if not webgate.visible(app, await authflow._groups(session, user)):
+        raise _sso_fail("unknown_app")
+    g = app.gateway
+    return {"name": app.resource.name, "description": app.resource.description, "protocol": app.protocol, "ask": g["login_mode"] == "ask",
+            "login": user.login if user.source == "ldap" else "", "copy_out": g.get("copy_out", False), "paste_in": g.get("paste_in", False)}
+
+
+@router.post("/desk/{resource_id}")
+async def desk_enter(resource_id: uuid.UUID, body: DeskIn, request: Request, session: AsyncSession = Depends(get_session)):
+    """Одноразовый билет для WebSocket: пароль уходит в него зашифрованным и стирается при подключении."""
+    row, user = await _session(request, session, stages=("ready",))
+    ip = client_ip(request)
+    app = await _desk_app(session, resource_id)
+    req, step_up = await _admit(session, row, user, app, ip, {})
+    if step_up:
+        return step_up
+    ticket = new_token()
+    given = {"login": body.login.strip(), "password": body.password, "screen": [body.width, body.height, body.dpi], "timezone": body.timezone}
+    session.add(OneTimeToken(user_id=user.id, purpose="desk_ticket", token_hash=sha256_hex(ticket), created_by=user.login,
+                             expires_at=datetime.now(UTC) + timedelta(seconds=desk.TICKET_SECONDS),
+                             data={"app": str(app.resource_id), "parent": row.id, "login_enc": box().encrypt(json.dumps(given), aad=b"desk:ticket")}))
+    req.status, app.last_used_at = "approved", datetime.now(UTC)
+    session.add(req)
+    audit(session, "sso.login", actor=user.login, target=app.resource.name, ip=ip, method=row.method)
+    await session.commit()
+    return {"ticket": ticket, "name": app.resource.name}
 
 
 # ------------------------------------------------------------------------------------------------ свои факторы

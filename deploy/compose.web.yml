@@ -6,6 +6,9 @@ services:
     environment:
       MFA_GATE_PUBLISHED_WEB: ${MFA_GATE_WEB_BIND:-0.0.0.0}:${MFA_GATE_WEB_PORT:-443}
 
+  desk:
+    networks: [backend, desk, web]
+
   web:
     image: ${MFA_GATE_WEB_IMAGE:-caddy:2.11.9-alpine}
     command: ["caddy", "run", "--config", "/bootstrap.json"]

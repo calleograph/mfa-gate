@@ -14,7 +14,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 
-from .config import INTERNAL_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
+from .config import DESK_PORT, INTERNAL_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
 
 
 def _logging() -> None:
@@ -71,6 +71,13 @@ def cmd_vpn(_args) -> None:
     from .vpn.server import serve   # noqa: PLC0415
     _logging()
     asyncio.run(serve())
+
+
+def cmd_desk(_args) -> None:
+    import uvicorn   # noqa: PLC0415
+    _logging()
+    uvicorn.run("mfa_gate.desk.server:app", host="0.0.0.0", port=DESK_PORT, proxy_headers=False, log_level="warning", access_log=False,   # noqa: S104
+                ws_max_size=1 << 20)
 
 
 def cmd_worker(_args) -> None:
@@ -230,7 +237,7 @@ def cmd_gen_key(_args) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mfa_gate")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("api", cmd_api), ("radius", cmd_radius), ("worker", cmd_worker), ("vpn", cmd_vpn), ("migrate", cmd_migrate),
+    for name, fn in (("api", cmd_api), ("radius", cmd_radius), ("worker", cmd_worker), ("vpn", cmd_vpn), ("desk", cmd_desk), ("migrate", cmd_migrate),
                      ("diagnose", cmd_diagnose), ("gen-master-key", cmd_gen_key)):
         sub.add_parser(name).set_defaults(fn=fn)
     p = sub.add_parser("create-admin", help="создать/восстановить главного администратора (локального)")

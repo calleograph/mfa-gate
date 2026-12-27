@@ -79,6 +79,7 @@ export const AUDIT_EVENT = {
   'totp.revoked': 'Удалён TOTP',
   'group.created': 'Создана группа', 'group.updated': 'Изменена группа', 'group.deleted': 'Удалена группа',
   'resource.created': 'Создан ресурс', 'resource.updated': 'Изменён ресурс', 'resource.deleted': 'Удалён ресурс', 'resource.sso_secret': 'Выпущен новый секрет сайта', 'sso.login': 'Вход на сайт',
+  'site.opened': 'Открыт внутренний сайт', 'site.closed': 'Закрыт сеанс веб-шлюза', 'desk.opened': 'Открыт удалённый компьютер', 'desk.closed': 'Закрыт удалённый компьютер',
   'radius_client.created': 'Добавлен RADIUS-клиент', 'radius_client.updated': 'Изменён RADIUS-клиент', 'radius_client.deleted': 'Удалён RADIUS-клиент',
   'api_client.created': 'Создан API-клиент', 'api_client.updated': 'Изменён API-клиент', 'api_client.rotated': 'Сменён секрет API-клиента', 'api_client.deleted': 'Удалён API-клиент',
   'policy.created': 'Добавлено правило входа', 'policy.updated': 'Изменено правило входа', 'policy.deleted': 'Удалено правило входа',
@@ -88,5 +89,6 @@ export const AUDIT_EVENT = {
 export const AUDIT_GROUPS = [
   ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['messenger.', 'Мессенджеры'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
-  ['policy.', 'Правила входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
+  ['policy.', 'Правила входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'], ['site.', 'Внутренние сайты'], ['desk.', 'Удалённые компьютеры'],
 ];
+export const RESOURCE_PROTOCOL = { oidc: 'OpenID Connect', saml: 'SAML 2.0', web: 'через веб-шлюз', rdp: 'в браузере', ssh: 'в браузере' };

@@ -35,6 +35,7 @@ x-app: &app
     MFA_GATE_PUBLISHED_RADIUS: ${MFA_GATE_RADIUS_BIND}:${MFA_GATE_RADIUS_PORT}
     MFA_GATE_WEB_URL: ${MFA_GATE_WEB_URL:-}
     MFA_GATE_WEB_TLS: ${MFA_GATE_WEB_TLS:-acme}
+    MFA_GATE_DESKTOPS: ${MFA_GATE_DESKTOPS:-false}
     MFA_GATE_VPN_HOST: ${MFA_GATE_VPN_HOST:-}
     MFA_GATE_VPN_PORT: ${MFA_GATE_VPN_PORT:-1194}
     MFA_GATE_VPN_PROTO: ${MFA_GATE_VPN_PROTO:-udp}
@@ -152,6 +153,33 @@ services:
       retries: 4
       start_period: 20s
 
+  desk:   # рабочие столы и терминалы в браузере (docs/adr/0024): включаются командой mfagatectl desktops on
+    <<: *app
+    command: ["desk"]
+    profiles: [desktops]
+    networks: [backend, desk]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      guacd: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/desk.alive') < 45 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  guacd:   # разбирает RDP и SSH; базы данных и мастер-ключа не видит
+    image: ${MFA_GATE_GUACD_IMAGE:-guacamole/guacd:1.6.0}
+    profiles: [desktops]
+    restart: unless-stopped
+    logging: *logging
+    read_only: true
+    tmpfs: ["/tmp"]
+    environment: {HOME: /tmp}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [desk]
+
 secrets:
   master_key:
     file: ${MFA_GATE_DATA:?}/secrets/master.key
@@ -160,3 +188,4 @@ networks:
   backend: {}
   # выход клиентов VPN. Имя раньше «backend» по алфавиту: Docker берёт из такой сети маршрут по умолчанию; vpn проверяет это при запуске
   access: {}
+  desk: {}

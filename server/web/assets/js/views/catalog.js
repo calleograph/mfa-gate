@@ -3,6 +3,7 @@ import { get, post } from '../api.js';
 import { h, icon, button, modal, formDialog, secretDialog, secretBox, notice, toast, toastError } from '../ui.js';
 import { radiusFields, radiusBody } from './integrations.js';
 import { connectServer } from './servers.js';
+import { RESOURCE_PROTOCOL } from '../labels.js';
 
 const WIKI = 'https://github.com/calleograph/mfa-gate/wiki/';
 const VPN_GUIDE = 'Подключение-VPN';
@@ -11,6 +12,13 @@ const SITES = [
   { icon: 'fingerprint', title: 'OpenID Connect', text: 'В настройках сайта есть «OpenID Connect», «OIDC» или «OAuth 2.0».', open: (d) => ssoForm(d, 'oidc') },
   { icon: 'key-round', title: 'SAML 2.0', text: 'В настройках сайта есть «SAML», «IdP» или «единый вход (SSO)».', open: (d) => ssoForm(d, 'saml') },
   { icon: 'braces', title: 'Своё приложение', text: 'Разработчики добавят проверку входа по REST API.', perm: 'apiclients:write', open: apiForm },
+];
+// через веб-шлюз: сотрудник открывает их из интернета в обычном браузере
+const PUBLISHED = [
+  { icon: 'app-window', title: 'Внутренний сайт', text: 'Портал, Вики, 1С: откроется из интернета после входа со вторым фактором.', open: (d) => ssoForm(d, 'web') },
+  { icon: 'send', title: 'Почта Outlook (OWA)', text: 'Веб-почта Exchange: наружу открыты только её разделы.', open: (d) => ssoForm(d, 'web', { name: 'Почта', launch_url: '/owa/', paths: ['/owa/*', '/ecp/*'], category: 'Почта' }) },
+  { icon: 'monitor', title: 'Windows в браузере', text: 'Удалённый рабочий стол без программ и VPN.', open: (d) => ssoForm(d, 'rdp') },
+  { icon: 'terminal', title: 'Linux в браузере', text: 'Терминал SSH без программ и VPN.', open: (d) => ssoForm(d, 'ssh') },
 ];
 const gateway = (title, text, guide = VPN_GUIDE) => ({ icon: 'router', title, text, perm: 'radius:write', open: (d) => radiusForm(d, title, guide) });
 const VPN = [
@@ -39,12 +47,13 @@ const SERVERS = [
 export function openCatalog(d) {
   const tile = (x) => h('button', { type: 'button', class: 'choice method', on: { click: () => { m.close(); x.open(d); } } },
     h('span', { class: 'c-title' }, icon(x.icon), x.title), h('span', { class: 'c-text', text: x.text }));
-  const group = (title, hint, items) => {
+  const group = (title, hint, items, n) => {
     const shown = items.filter((x) => !x.perm || d.ctx.can(x.perm));
-    return shown.length ? h('section', { class: 'stack-s' }, h('div', { class: 'form-section' }, h('h3', { text: title }), h('p', { text: hint })), h('div', { class: 'choices' }, shown.map(tile))) : null;
+    return shown.length ? h('section', { class: 'stack-s' }, h('div', { class: 'form-section' }, h('h3', { text: title }), h('p', { text: hint })), h('div', { class: 'choices', dataset: n ? { n } : {} }, shown.map(tile))) : null;
   };
   const m = modal({ title: 'Что защищаем?', subtitle: 'Выберите — откроется нужная форма и подсказки', size: 'lg', body: h('div', { class: 'stack' },
     group('Сайты', 'Сотрудник входит на сайт через личный кабинет: один вход на все сайты.', SITES),
+    group('Открыть из интернета', 'Сотрудник входит в кабинет, выбирает плитку и работает в браузере. В интернет смотрит только MFA Gate.', PUBLISHED, '2'),
     group('VPN и сеть', 'Шлюз спрашивает MFA Gate, пускать ли сотрудника.', VPN),
     group('Серверы и прочее', 'Второй фактор после пароля сервера.', SERVERS)) });
 }
@@ -98,31 +107,106 @@ const publicUrl = async () => (await discovery()).issuer;
 
 const urlCheck = (v) => (/^https?:\/\/[^\s#]+$/.test(v) ? null : `«${v}» — не адрес вида https://portal.example.org/path`);
 
-export const ssoFields = (protocol) => [
-  { name: 'name', label: 'Название', required: true, placeholder: 'Портал заявок', hint: 'Его увидит сотрудник на странице входа и в личном кабинете.' },
-  protocol === 'saml' ? { name: 'client_id', label: 'Entity ID сайта', required: true, mono: true, placeholder: 'https://portal.example.org/saml/metadata', hint: 'Другие названия: Audience, SP Entity ID, идентификатор поставщика услуг. Скопируйте из настроек сайта без изменений.' } : null,
-  { name: 'redirect_uris', type: 'tags', label: protocol === 'saml' ? 'Адрес ACS' : 'Адрес возврата (redirect URI)', required: true, mono: true, validate: urlCheck,
-    placeholder: protocol === 'saml' ? 'https://portal.example.org/saml/acs' : 'https://portal.example.org/oauth/callback',
-    hint: 'Скопируйте из настроек сайта: сверяется буква в букву. Enter добавляет ещё один.' },
-  { name: 'launch_url', label: 'Адрес сайта', mono: true, placeholder: 'https://portal.example.org/', hint: 'Необязательно. С ним в личном кабинете сотрудника появится плитка сайта.' },
-  protocol === 'saml' ? { name: 'name_id', type: 'choices', label: 'Как сайт узнаёт сотрудника', default: 'login', options: [
-    { value: 'login', label: 'По логину', icon: 'user-round', hint: 'ivanov' }, { value: 'email', label: 'По почте', icon: 'send', hint: 'ivanov@example.org. Без почты в профиле вход не пройдёт.' }] }
-    : { name: 'public', type: 'switch', label: 'Сайт без серверной части', default: false, hint: 'Для приложений, которые целиком работают в браузере или на телефоне: вместо секрета — PKCE.' },
-  { name: 'description', label: 'Описание', type: 'textarea', rows: 2 },
-  { name: 'enabled', type: 'switch', label: 'Вход разрешён', default: true },
-].filter(Boolean);
+const LAYOUTS = [['en-us-qwerty', 'Английская (США)'], ['ru-ru-qwerty', 'Русская'], ['en-gb-qwerty', 'Английская (Великобритания)'], ['de-de-qwertz', 'Немецкая'], ['failsafe', 'Любая: отправлять символы']];
+const pathCheck = (v) => (/^\/\S*$/.test(v) ? null : `«${v}» — не раздел сайта вида /owa/*`);
 
-export const ssoBody = (v, protocol) => ({ name: v.name, kind: 'app', description: v.description || '', enabled: v.enabled,
-  sso: { protocol, client_id: v.client_id || '', redirect_uris: v.redirect_uris, launch_url: v.launch_url || '', public: Boolean(v.public), name_id: v.name_id || 'login' } });
+const webFields = () => [
+  { name: 'client_id', label: 'Внешнее имя', required: true, mono: true, half: true, placeholder: 'mail.example.org', hint: 'Запись DNS с этим именем должна вести на веб-шлюз.' },
+  { name: 'upstream', label: 'Внутренний адрес', required: true, mono: true, half: true, placeholder: 'https://192.0.2.10', hint: 'Как сайт открывается внутри сети, без пути.' },
+  { name: 'launch_url', label: 'Начальная страница', mono: true, half: true, default: '/', hint: 'Откроется по плитке.' },
+  { name: 'session_hours', label: 'Войти заново через, часов', type: 'number', min: 1, max: 168, half: true, default: 8 },
+];
+const webMore = () => [
+  { name: 'paths', type: 'tags', label: 'Доступны только разделы', mono: true, validate: pathCheck, placeholder: '/owa/*', hint: 'Пусто — весь сайт.' },
+  { name: 'open_paths', type: 'tags', label: 'Разделы без входа', mono: true, validate: pathCheck, placeholder: '/webhook/*', hint: 'Их откроет кто угодно из интернета. Нужны только для запросов от других программ.' },
+  { name: 'send_user', type: 'switch', label: 'Передавать сайту, кто вошёл', default: false, hint: 'Заголовки X-Remote-User, X-Remote-Name, X-Remote-Email, X-Remote-Groups. Сайт должен принимать их только от этого сервера.' },
+  { name: 'inner_host', type: 'switch', label: 'Обращаться к сайту по внутреннему имени', default: false, hint: 'Включите, если сайт не отвечает на внешнее имя.' },
+  { name: 'verify_tls', type: 'switch', label: 'Проверять сертификат внутреннего сайта', default: true },
+  { name: 'ca_cert', type: 'textarea', label: 'Сертификат своего центра сертификации', mono: true, rows: 3, placeholder: '-----BEGIN CERTIFICATE-----', hint: 'Нужен, если сертификат сайта выпустила сама компания.' },
+];
+const deskFields = (rdp, saved) => [
+  { name: 'host', label: 'Адрес компьютера', required: true, mono: true, half: true, placeholder: rdp ? 'pc-12.example.org' : '192.0.2.15' },
+  { name: 'port', label: 'Порт', type: 'number', min: 1, max: 65535, half: true, default: rdp ? 3389 : 22 },
+  { name: 'login_mode', type: 'choices', label: 'Чей логин и пароль', default: 'ask', options: [
+    { value: 'ask', label: 'Вводит сотрудник', icon: 'user-round', hint: 'Каждый входит под своей записью.' }, { value: 'saved', label: 'Одна запись на всех', icon: 'key-round', hint: 'Пароль хранится здесь, сотрудник его не видит.' }] },
+  { name: 'username', label: 'Логин', mono: true, half: true },
+  rdp ? { name: 'secret', label: 'Пароль', type: 'password', autocomplete: 'new-password', trim: false, half: true, hint: saved ? 'Пусто — оставить прежний.' : null }
+    : { name: 'secret', label: 'Пароль или закрытый ключ', type: 'textarea', mono: true, rows: 3, trim: false, hint: saved ? 'Пусто — оставить прежний.' : 'Ключ — целиком, вместе со строками BEGIN и END.' },
+];
+const deskMore = (rdp) => [
+  { name: 'paste_in', type: 'switch', label: 'Можно вставлять текст на компьютер', default: true },
+  { name: 'copy_out', type: 'switch', label: 'Можно копировать текст с компьютера', default: false, hint: 'Данные компании попадут на устройство сотрудника.' },
+  ...(rdp ? [
+    { name: 'sound', type: 'switch', label: 'Звук', default: false },
+    { name: 'domain', label: 'Домен', mono: true, half: true, placeholder: 'EXAMPLE', hint: 'Если его нет в логине.' },
+    { name: 'layout', type: 'select', label: 'Раскладка клавиатуры', half: true, default: 'en-us-qwerty', options: LAYOUTS.map(([value, label]) => ({ value, label })) },
+    { name: 'fingerprint', label: 'Отпечаток сертификата', mono: true, hint: 'Пусто — подлинность компьютера не проверяется.' },
+  ] : [{ name: 'host_key', type: 'textarea', label: 'Открытый ключ сервера', mono: true, rows: 2, placeholder: 'ssh-ed25519 AAAA…', hint: 'Команда: ssh-keyscan адрес. Пусто — подлинность сервера не проверяется.' }]),
+  { name: 'session_hours', label: 'Закрыть сеанс через, часов', type: 'number', min: 1, max: 24, default: 8 },
+];
 
-function ssoForm({ reload }, protocol) {
+// protocol: oidc | saml | web | rdp | ssh; groups — названия групп для подсказки
+export const ssoFields = (protocol, row) => {
+  const own = { web: webFields, rdp: () => deskFields(true, row?.sso.desk.has_secret), ssh: () => deskFields(false, row?.sso.desk.has_secret) }[protocol];
+  const more = { web: webMore, rdp: () => deskMore(true), ssh: () => deskMore(false) }[protocol];
+  return [
+    { name: 'name', label: 'Название', required: true, placeholder: { rdp: 'Компьютер бухгалтера', ssh: 'Сервер отчётов', web: 'Внутренний портал' }[protocol] || 'Портал заявок', hint: 'Его увидит сотрудник на странице входа и в личном кабинете.' },
+    ...(own ? own() : [
+      protocol === 'saml' ? { name: 'client_id', label: 'Entity ID сайта', required: true, mono: true, placeholder: 'https://portal.example.org/saml/metadata', hint: 'Другие названия: Audience, SP Entity ID, идентификатор поставщика услуг. Скопируйте из настроек сайта без изменений.' } : null,
+      { name: 'redirect_uris', type: 'tags', label: protocol === 'saml' ? 'Адрес ACS' : 'Адрес возврата (redirect URI)', required: true, mono: true, validate: urlCheck,
+        placeholder: protocol === 'saml' ? 'https://portal.example.org/saml/acs' : 'https://portal.example.org/oauth/callback',
+        hint: 'Скопируйте из настроек сайта: сверяется буква в букву. Enter добавляет ещё один.' },
+      { name: 'launch_url', label: 'Адрес сайта', mono: true, placeholder: 'https://portal.example.org/', hint: 'Необязательно. С ним в личном кабинете сотрудника появится плитка сайта.' },
+      protocol === 'saml' ? { name: 'name_id', type: 'choices', label: 'Как сайт узнаёт сотрудника', default: 'login', options: [
+        { value: 'login', label: 'По логину', icon: 'user-round', hint: 'ivanov' }, { value: 'email', label: 'По почте', icon: 'send', hint: 'ivanov@example.org. Без почты в профиле вход не пройдёт.' }] }
+        : { name: 'public', type: 'switch', label: 'Сайт без серверной части', default: false, hint: 'Для приложений, которые целиком работают в браузере или на телефоне: вместо секрета — PKCE.' },
+    ]),
+    { name: 'groups', type: 'tags', label: 'Кому доступен', placeholder: 'Бухгалтерия', hint: 'Группы MFA Gate или домена. Остальные не увидят плитку и не войдут. Пусто — всем сотрудникам.' },
+    { name: 'category', label: 'Раздел в кабинете', half: true, placeholder: 'Почта и документы', hint: 'Плитки одного раздела стоят рядом.' },
+    { name: 'description', label: 'Описание', half: true },
+    { name: 'enabled', type: 'switch', label: 'Вход разрешён', default: true },
+    ...(more ? [{ type: 'more', label: 'Дополнительно' }, ...more()] : []),
+  ].filter(Boolean);
+};
+
+const pick = (v, names) => Object.fromEntries(names.filter((n) => v[n] !== undefined).map((n) => [n, v[n]]));
+export const ssoBody = (v, protocol) => {
+  const base = { name: v.name, kind: ['rdp', 'ssh'].includes(protocol) ? 'server' : 'app', description: v.description || '', enabled: v.enabled };
+  const sso = { protocol, groups: v.groups, category: v.category };
+  if (protocol === 'web') return { ...base, sso: { ...sso, client_id: v.client_id, launch_url: v.launch_url, gateway: pick(v, ['upstream', 'session_hours', 'paths', 'open_paths', 'send_user', 'inner_host', 'verify_tls', 'ca_cert']) } };
+  if (protocol === 'rdp' || protocol === 'ssh') {
+    return { ...base, sso: { ...sso, desk: { ...pick(v, ['host', 'login_mode', 'username', 'paste_in', 'copy_out', 'sound', 'domain', 'layout', 'fingerprint', 'host_key', 'session_hours']), port: v.port || 0, secret: v.secret || null } } };
+  }
+  return { ...base, sso: { ...sso, client_id: v.client_id || '', redirect_uris: v.redirect_uris, launch_url: v.launch_url || '', public: Boolean(v.public), name_id: v.name_id || 'login' } };
+};
+// логин и пароль нужны, только когда запись одна на всех
+export const ssoReady = (f) => {
+  const mode = f.controls.login_mode;
+  if (!mode) return;
+  const sync = () => ['username', 'secret'].forEach((n) => f.show(n, mode.getValue() === 'saved'));
+  mode.addEventListener('change', sync);
+  sync();
+};
+
+async function ssoForm({ reload }, protocol, values = {}) {
+  const published = ['web', 'rdp', 'ssh'].includes(protocol);
+  let off = null;
+  if (published) {
+    try {
+      const g = await get('/gateway');
+      if (!g.web_url) off = ['Веб-шлюз ещё не включён. Ресурс можно добавить сейчас, а откроется он после команды на сервере:', 'sudo mfagatectl web on gate.example.org'];
+      else if (protocol !== 'web' && !g.desktops) off = ['Рабочие столы в браузере ещё не включены. Выполните на сервере:', 'sudo mfagatectl desktops on'];
+    } catch (err) { toastError(err); return; }
+  }
   formDialog({
-    title: protocol === 'saml' ? 'Подключить сайт по SAML' : 'Подключить сайт по OpenID Connect', submitLabel: 'Подключить',
-    fields: [{ type: 'node', node: guideLink('Единый-вход-на-сайты') }, ...ssoFields(protocol)],
+    title: published ? { web: 'Открыть внутренний сайт', rdp: 'Открыть рабочий стол Windows', ssh: 'Открыть терминал Linux' }[protocol] : `Подключить сайт по ${RESOURCE_PROTOCOL[protocol]}`, submitLabel: 'Подключить', size: published ? 'lg' : '',
+    fields: [off ? { type: 'node', node: h('div', { class: 'stack-s' }, notice('warning', off[0]), secretBox(off[1], 'Скопировать команду')) } : null,
+      { type: 'node', node: guideLink({ web: 'Внутренние-сайты', rdp: 'Рабочий-стол-в-браузере', ssh: 'Рабочий-стол-в-браузере' }[protocol] || 'Единый-вход-на-сайты') }, ...ssoFields(protocol)].filter(Boolean),
+    values, onReady: ssoReady,
     async onSubmit(v) {
       const res = await post('/resources', ssoBody(v, protocol));
-      toast('Сайт подключён');
-      siteParams(res, res.secret);
+      toast(published ? 'Готово: плитка появится в кабинете сотрудников' : 'Сайт подключён');
+      if (!published) siteParams(res, res.secret);
       reload();
     },
   });

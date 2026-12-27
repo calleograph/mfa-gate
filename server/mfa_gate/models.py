@@ -112,7 +112,7 @@ class OneTimeToken(Base):
     __tablename__ = "one_time_tokens"
     id: Mapped[uuid.UUID] = _id()
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    purpose: Mapped[str] = mapped_column(String(32))                           # enroll_device | emergency_admin | backup_code | reenroll | link_* | sso_code
+    purpose: Mapped[str] = mapped_column(String(32))                           # enroll_device | emergency_admin | backup_code | reenroll | link_* | sso_code | …
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -137,15 +137,15 @@ class SsoApp(Base):
     __tablename__ = "sso_apps"
     id: Mapped[uuid.UUID] = _id()
     resource_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"), unique=True)
-    protocol: Mapped[str] = mapped_column(String(8))                           # oidc | saml | web
-    client_id: Mapped[str] = mapped_column(String(512), unique=True)           # SAML: Entity ID сайта; web: внешнее имя сайта
+    protocol: Mapped[str] = mapped_column(String(8))                           # oidc | saml | web | rdp | ssh
+    client_id: Mapped[str] = mapped_column(String(512), unique=True)           # SAML: Entity ID сайта; web: внешнее имя сайта; rdp, ssh: случайное
     secret_hash: Mapped[str | None] = mapped_column(String(64))                # пусто — сайт без сервера, обязателен PKCE
     redirect_uris: Mapped[list] = mapped_column(JSONB, default=list)           # SAML: адреса ACS
     launch_url: Mapped[str] = mapped_column(String(1024), default="")          # куда ведёт плитка в личном кабинете
     name_id: Mapped[str] = mapped_column(String(16), default="login")          # SAML: login | email
     groups: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # кому виден и открывается; пусто — всем
     category: Mapped[str] = mapped_column(String(64), default="", server_default="")   # раздел каталога в кабинете
-    gateway: Mapped[dict | None] = mapped_column(JSONB)                        # web: куда и как направлять запросы (services/webgate.py)
+    gateway: Mapped[dict | None] = mapped_column(JSONB)                        # web: services/webgate.py; rdp, ssh: services/desk.py
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
 

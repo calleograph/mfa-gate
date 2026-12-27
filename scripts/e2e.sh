@@ -98,12 +98,13 @@ run "$CTL" internal-port off && [[ "$(curl -s -o /dev/null -w '%{http_code}' "ht
 
 step "веб-шлюз к внутренним сайтам"
 WEB_PORT="$(free_port STREAM)"
-if MFA_GATE_WEB_NO_80=1 run "$CTL" web on "gate.e2e.invalid" "$WEB_PORT" internal && MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" \
+if MFA_GATE_WEB_NO_80=1 run "$CTL" web on "gate.e2e.invalid" "$WEB_PORT" internal && run "$CTL" desktops on && MFA_GATE_TEST_URL="http://127.0.0.1:$HTTP_PORT" MFA_GATE_TEST_RADIUS="127.0.0.1:$RADIUS_PORT" \
    MFA_GATE_TEST_KEY="$KEY" MFA_GATE_TEST_CLIENT_CIDR="$SUBNET" MFA_GATE_TEST_PUSH_TIMEOUT=10 MFA_GATE_TEST_WEB="127.0.0.1:$WEB_PORT" \
-   MFA_GATE_TEST_WEB_HOST="gate.e2e.invalid:$WEB_PORT" MFA_GATE_TEST_INNER="${BOTS%:*}" \
-   run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_webgate.py"; then
+   MFA_GATE_TEST_WEB_HOST="gate.e2e.invalid:$WEB_PORT" MFA_GATE_TEST_INNER="${BOTS%:*}" MFA_GATE_TEST_DESK_PROJECT="$NAME" \
+   run "$ROOT/server/.venv/bin/pytest" -q -rfE --tb=short -p no:cacheprovider "$ROOT/server/tests/test_webgate.py" "$ROOT/server/tests/test_desk.py"; then
   ok "веб-шлюз: $(tail -n1 "$WORK/last.log")"
 else bad "веб-шлюз"; fi
+run "$CTL" desktops off && [[ -z "$(dc --profile desktops ps -q desk guacd)" ]] && ok "desktops off убирает службы" || bad "desktops off"
 run "$CTL" web off && ! curl -sk -m 3 "https://127.0.0.1:$WEB_PORT/" && ok "web off убирает шлюз" || bad "web off"
 
 step "сохранность данных при пересоздании контейнеров"
