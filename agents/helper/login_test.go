@@ -174,7 +174,7 @@ func TestAutoWithoutNumber(t *testing.T) {
 }
 
 func TestAuto(t *testing.T) {
-	for want, methods := range map[string][]string{"telegram": {"totp", "telegram", "max"}, "": {"totp"}} {
+	for want, methods := range map[string][]string{"telegram": {"totp", "sms", "telegram", "max"}, "": {"totp", "sms"}} {
 		if got, err := (&caller{auto: true, out: io.Discard}).ask(methods, ""); got != want || (err == nil) != (want != "") {
 			t.Fatal(methods, got, err)
 		}

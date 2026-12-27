@@ -246,6 +246,9 @@ cmd_external_db() {   # перенос данных из встроенной б
   postgres_image || die "не удалось загрузить образ PostgreSQL"
   tables="$(pg psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'" < /dev/null)" || die "база не отвечает по этому адресу — ничего не изменено"
   [[ "$tables" == 0 ]] || die "база не пустая (таблиц: $tables) — ничего не изменено. Нужна новая база"
+  # копии делает pg_dump 16, а он не читает базу новее себя: иначе это всплыло бы на первой же резервной копии
+  local version; version="$(pg psql -tAc "SHOW server_version_num" < /dev/null)"
+  (( version < 170000 )) || die "нужна PostgreSQL 16 или старше, эта новее — ничего не изменено"
   MFA_GATE_DATABASE_URL=""
   say "остановка сервисов и перенос данных"
   dc stop "${SERVICES[@]}"

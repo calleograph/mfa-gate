@@ -118,7 +118,7 @@ func (t *caller) say(verb, text string) {
 func (t *caller) ask(methods []string, text string) (string, error) {
 	if t.auto {
 		for _, m := range methods {
-			if m != "totp" {
+			if m != "totp" && m != "sms" { // и код из SMS ввести негде
 				return m, nil
 			}
 		}
