@@ -326,7 +326,7 @@ def test_scoped_role(ctx, root):
         assert r.status_code == 404, f"{name}: {r.status_code} {r.text}"
         tried += 1
     assert tried == sum("{" in n for n in OPEN_TO_SCOPED)
-    assert ctx.ok(ctx.api.get(f"/api/v1/users/{outside['id']}"))["devices"], "чужой сотрудник не тронут"
+    assert ctx.ok(ctx.api.get(f"/api/v1/users/{outside["id"]}"))["device_list"][0]["status"] == "active", "чужой сотрудник не тронут"
     invited = web.post("/api/v1/notifications/invites", json={"user_ids": [outside["id"]]})
     assert invited.status_code != 200 or outside["login"] not in invited.text and not invited.json().get("sent"), invited.text
 

@@ -18,7 +18,7 @@ export function rolesPage(ctx) {
     empty: { iconName: 'key-round', title: 'Своих ролей пока нет', text: 'Создайте роль, если готовые не подходят: например, поддержка филиала, которая видит только своих сотрудников.' },
     columns: ({ groups }) => [
       { label: 'Роль', primary: true, render: (r) => cellMain(r.name, r.admins ? `назначена: ${num(r.admins)}` : 'никому не назначена') },
-      { label: 'Права', render: (r) => h('div', { class: 'chips' }, areas(r.permissions).map((a) => chip(`${AREA[a] || a}: ${LEVEL[level(r.permissions, a)]}`))) },
+      { label: 'Права', render: (r) => areas(r.permissions).map((a) => `${AREA[a] || a}: ${LEVEL[level(r.permissions, a)]}`).join('; ') },
       { label: 'Кого видит', render: (r) => (r.group_ids.length ? h('div', { class: 'chips' }, r.group_ids.map((id) => chip(groups.find((g) => g.id === id)?.name || 'удалённая группа'))) : 'всех сотрудников') },
     ],
     fields: ({ groups }, row, data) => [
