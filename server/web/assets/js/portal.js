@@ -1,7 +1,7 @@
 // Портал сотрудника: вход доменной учётной записью, первичная настройка второго фактора, свои способы входа, история и сеансы.
 import { api, get, post, del, setCsrf, onSessionLost, ApiError } from './api.js';
 import { h, icon, appInfo, brandBox, contactBox, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, modal, form, formDialog, panel, table,
-  cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait } from './ui.js';
+  cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait, smsCode } from './ui.js';
 import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, MESSENGER_ICON } from './labels.js';
 import { openDesk, deskSize } from './desk.js';
 import { createKey, useKey, keysSupported } from './keys.js';
@@ -47,6 +47,7 @@ const ASK = {
   push: { label: 'Запрос на телефон', icon: 'smartphone', text: 'Возьмите телефон, откройте уведомление MFA Gate и нажмите «Подтвердить».' },
   telegram: { label: MESSENGER.telegram, icon: MESSENGER_ICON.telegram, text: 'Откройте сообщение бота в Telegram и нажмите «Подтвердить».' },
   max: { label: MESSENGER.max, icon: MESSENGER_ICON.max, text: 'Откройте сообщение бота в MAX и нажмите «Подтвердить».' },
+  sms: { label: 'Код по SMS', icon: 'message-circle' },
 };
 const head = (title, lead) => [h('h1', { text: title }), lead ? h('p', { class: 'lead', text: lead }) : null];
 
@@ -67,7 +68,7 @@ function authScreen(message, state) {
     foldB.className = 'fold ' + (n === 2 ? 'is-current' : n > 2 ? 'is-done' : '');
   };
   const sessionLost = (err) => { stop(); passwordStep(err.message); };
-  const handled = (err) => { if (err.status === 401 && !['invalid_otp', 'locked'].includes(err.code)) { sessionLost(err); return true; } return false; };
+  const handled = (err) => { if (err.status === 401 && !['invalid_otp', 'locked', 'sms_over'].includes(err.code)) { sessionLost(err); return true; } return false; };
 
   function next(st) {
     me = st;
@@ -279,8 +280,10 @@ function authScreen(message, state) {
   }
 
   function mfaStep(st, prefer) {
-    const asks = st.login_methods.filter((m) => ASK[m]);
-    if (hasKey(st) && !prefer) { if (asks.length || hasCode(st)) chooseStep(st, asks); else keyStep(st); return; }
+    const all = st.login_methods.filter((m) => ASK[m]);
+    if (hasKey(st) && !prefer) { if (all.length || hasCode(st)) chooseStep(st, all); else keyStep(st); return; }
+    // есть приложение с кодами — SMS само не отправляется: оно платное и слабее, остаётся кнопкой под полем кода
+    const asks = all.filter((m) => m !== 'sms' || !st.login_methods.includes('totp'));
     if (asks.length === 1 && prefer !== 'code') askStep(st, asks[0]); else if (asks.length && prefer !== 'code') chooseStep(st, asks); else codeStep(st);
   }
 
@@ -296,7 +299,7 @@ function authScreen(message, state) {
     stop();
     fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль верный. Как подтвердить, что это вы?'), h('div', { class: 'auth-panel' }, h('div', { class: 'methods' },
       hasKey(st) ? methodButton('fingerprint', 'Ключ безопасности', 'USB-ключ, отпечаток или ПИН-код этого компьютера', null, () => keyStep(st, true)) : null,
-      asks.map((m) => methodButton(ASK[m].icon, ASK[m].label, m === 'push' ? 'Придёт уведомление, нажмёте одну кнопку' : 'Бот пришлёт сообщение с кнопкой', null, () => askStep(st, m))),
+      asks.map((m) => methodButton(ASK[m].icon, ASK[m].label, { push: 'Придёт уведомление, нажмёте одну кнопку', sms: 'Придёт на номер, который записан у администратора' }[m] || 'Бот пришлёт сообщение с кнопкой', null, () => askStep(st, m))),
       hasCode(st) ? methodButton('key', 'Ввести код', st.login_methods.includes('totp') ? 'Шесть цифр из приложения или запасной код' : 'Запасной код', null, () => codeStep(st)) : null)));
     stage.querySelector('button').focus();
   }
@@ -346,7 +349,16 @@ function authScreen(message, state) {
     if (chosen) go.click();
   }
 
+  function smsStep(st) {
+    stop();
+    const w = smsCode({ send: () => post('/portal/mfa/sms'), check: async (id, code) => next(await post(`/portal/mfa/sms/${encodeURIComponent(id)}`, { code })), onError: handled, alt: others(st, 'sms') });
+    stop = w.stop;
+    fill(stage, ...head('Подтвердите вход', st.lead || 'Пароль верный. Остался один шаг.'), w.el);
+    w.input.focus();
+  }
+
   function askStep(st, method) {
+    if (method === 'sms') { smsStep(st); return; }
     stop();
     const w = pushWait({
       start: () => api('/portal/mfa/push', { method: 'POST', body: {}, query: { method } }),

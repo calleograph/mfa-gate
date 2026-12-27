@@ -52,7 +52,8 @@ def test_exclude_groups_and_unknown_methods():
     rule = policy(groups=["vpn"], exclude_groups=["contractors"], action="allow")
     assert verdict([rule], R1, {"vpn"}).action == "allow"
     assert verdict([rule], R1, {"vpn", "contractors"}).action == "mfa"
-    assert verdict([policy(methods=["sms"])], R1, set()).methods == ["push", "telegram", "max", "totp", "webauthn"]
+    assert verdict([policy(methods=["fax"])], R1, set()).methods == ["push", "telegram", "max", "totp", "webauthn"], "SMS сама не появляется"
+    assert verdict([policy(methods=["sms"])], R1, set()).methods == ["sms"]
 
 
 OFFICE, HOME = "192.0.2.10", "198.51.100.7"
@@ -239,7 +240,7 @@ def test_compose_database_url_matches_postgres_service():
     import re
     from pathlib import Path
     compose = (Path(__file__).resolve().parents[2] / "deploy" / "compose.yml").read_text()
-    user, db = re.search(r"postgresql\+asyncpg://([^:]+):\$\{POSTGRES_PASSWORD:\?\}@postgres:5432/(\S+)", compose).groups()
+    user, db = re.search(r"postgresql\+asyncpg://([^:]+):\$\{POSTGRES_PASSWORD:\?\}@postgres:5432/(\w+)", compose).groups()
     assert f"POSTGRES_USER: {user}" in compose and f"POSTGRES_DB: {db}" in compose
 
 
@@ -493,17 +494,18 @@ async def test_impossible_login_is_unknown_not_a_crash():
         assert await authflow.find_user(None, login) is None
 
 
-def test_messenger_session_does_not_give_admin_a_stronger_factor():
+async def test_messenger_session_does_not_give_admin_a_stronger_factor():
     from types import SimpleNamespace as Row
 
     from fastapi import HTTPException
 
     from mfa_gate.api.portal import _need_strong
     for role, method in ((None, "telegram"), ("admin", "totp"), ("admin", "push"), ("admin", None)):
-        _need_strong(Row(method=method), Row(admin_role=role))
-    for kind in ("telegram", "max"):
+        await _need_strong(None, Row(method=method), Row(admin_role=role))
+    await _need_strong(None, Row(method="sms"), Row(admin_role=None, mfa_enrolled_at=None))   # первый настоящий способ
+    for kind in ("telegram", "max", "sms"):
         with pytest.raises(HTTPException):
-            _need_strong(Row(method=kind), Row(admin_role="auditor"))
+            await _need_strong(None, Row(method=kind), Row(admin_role="auditor"))
 
 
 def test_tls_help_tells_what_to_do():

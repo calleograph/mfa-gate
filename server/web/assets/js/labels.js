@@ -11,7 +11,7 @@ export const REQUEST_STATUS = {
 export const CHANNEL = { radius: 'RADIUS', ldap: 'LDAP', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет', sso: 'Сайт' };
 export const MESSENGER = { telegram: 'Telegram', max: 'MAX' };
 export const MESSENGER_ICON = { telegram: 'send', max: 'message-circle' };
-export const METHOD = { push: 'Телефон', ...MESSENGER, totp: 'Код', webauthn: 'Ключ безопасности', choice: 'Выбирает сотрудник', setup: 'Подключает телефон', policy: 'Правило', emergency: 'Аварийный код', backup_code: 'Запасной код' };
+export const METHOD = { push: 'Телефон', ...MESSENGER, totp: 'Код', sms: 'Код по SMS', webauthn: 'Ключ безопасности', choice: 'Выбирает сотрудник', setup: 'Подключает телефон', policy: 'Правило', emergency: 'Аварийный код', backup_code: 'Запасной код' };
 // Совпадает с authflow.REASONS на сервере: нужен для фильтра (в ответе списка есть reason_text)
 export const REASONS = {
   local_password: 'Неверный пароль (локальная запись)',
@@ -62,6 +62,8 @@ export const AUDIT_EVENT = {
   'auth.accept': 'Вход разрешён',
   'auth.reject': 'Вход отклонён',
   'auth.push_sent': 'Отправлен push',
+  'auth.sms_sent': 'Отправлено SMS с кодом', 'auth.sms_failed': 'SMS с кодом не отправлено', 'auth.sms_limited': 'SMS не отправлено: исчерпан предел',
+  'sms.updated': 'Изменены настройки SMS', 'sms.test': 'Проверочное SMS',
   'auth.admin_skip': 'Администратор пропустил вход',
   'auth.identity_conflict': 'Конфликт учётной записи каталога',
   'device.bad_signature': 'Неверная подпись устройства',
@@ -111,7 +113,7 @@ export const AUDIT_EVENT = {
   'ldap.created': 'Добавлен каталог', 'ldap.updated': 'Изменён каталог', 'ldap.deleted': 'Удалён каталог', 'ldap.diagnosed': 'Диагностика каталога', 'ldap.sync_updated': 'Изменена синхронизация каталога', 'ldap.synced': 'Синхронизация каталога',
 };
 export const AUDIT_GROUPS = [
-  ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['portal.', 'Личный кабинет'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['key.', 'Ключи безопасности'], ['messenger.', 'Мессенджеры'],
+  ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['portal.', 'Личный кабинет'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['key.', 'Ключи безопасности'], ['messenger.', 'Мессенджеры'], ['sms.', 'SMS'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['ldap_proxy.', 'Программы по LDAP'], ['api_client.', 'API-клиенты'],
   ['site.', 'Внутренние сайты'], ['desk.', 'Удалённые компьютеры'],
   ['policy.', 'Правила входа'], ['organization.', 'Часовой пояс и сверка числа'], ['role.', 'Роли администраторов'], ['branding.', 'Вид страниц входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],

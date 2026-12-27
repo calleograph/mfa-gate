@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import ColumnElement, case, cast, func, or_, select, text, update
+from sqlalchemy import ColumnElement, case, cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from ..db import get_session
 from ..models import AdminRole, AdminSession, ApiClient, Device, Group, User, UserGroup
 from ..security.crypto import same_hash, sha256_hex
 from ..services.policy import in_networks
+from ..services import limits
 
 SESSION_COOKIE = "mfa_gate_session"
 PORTAL_COOKIE = "mfa_gate_portal"
@@ -146,20 +147,13 @@ def cookie_secure(request: Request) -> bool:
 
 
 class RateLimiter:
-    """Окно фиксированной длины в PostgreSQL: одно атомарное INSERT … ON CONFLICT … RETURNING на попытку, общий счёт для всех
-    экземпляров api. Устаревшие окна удаляет worker."""
+    """Предел попыток в окне фиксированной длины (services/limits.py)."""
 
     def __init__(self, name: str, limit: int, window: int, message: str = "Слишком много попыток, повторите через минуту"):
         self.name, self.limit, self.window, self.message = name, limit, window, message
 
     async def check(self, session: AsyncSession, key: str) -> None:
-        hits = await session.scalar(text("""
-            INSERT INTO rate_limits (key, window_start, hits)
-            VALUES (:key, to_timestamp(floor(extract(epoch FROM now()) / :w) * :w), 1)
-            ON CONFLICT (key) DO UPDATE SET
-              hits = CASE WHEN rate_limits.window_start = EXCLUDED.window_start THEN rate_limits.hits + 1 ELSE 1 END,
-              window_start = EXCLUDED.window_start
-            RETURNING hits"""), {"key": f"{self.name}:{key}"[:128], "w": self.window})
+        hits = await limits.hit(session, f"{self.name}:{key}", self.window)
         await session.commit()
         if hits > self.limit:
             raise HTTPException(429, {"code": "rate_limited", "message": self.message})

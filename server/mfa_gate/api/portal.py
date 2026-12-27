@@ -29,7 +29,7 @@ from ..services import authflow, branding, desk, ldap, messenger, sso, vpn, weba
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
-                   session_push_result)
+                   session_push_result, session_sms_answer)
 from .deps import (PORTAL_COOKIE, check_login_rate, check_reset_rate, client_ip, cookie_secure, network_ip, portal_session, reset_code,
                    reset_push)
 from .manage import issue_enrollment, vpn_profile_response
@@ -59,6 +59,12 @@ async def _methods(session: AsyncSession, user: User, ip: str) -> list[str]:
     decision = (await authflow.rules(session, user, ip))[1](None)
     bots = await messenger.bots(session)
     return [m for m in (decision.methods if decision.action == "mfa" else DEFAULT_METHODS) if m in bots or m not in messenger.TITLES]
+
+
+async def _login_ways(session: AsyncSession, user: User, request: Request) -> list[str]:
+    """Чем сотрудник может подтвердить вход в кабинет. Подключённое годится всегда, SMS — только там, где её разрешило правило."""
+    allowed = METHODS if "sms" in await _methods(session, user, network_ip(request)) else DEFAULT_METHODS
+    return await authflow.user_methods(session, user, allowed, _rp(request))
 
 
 async def _factors(session: AsyncSession, user: User) -> dict:
@@ -95,11 +101,11 @@ async def _portal_denied(session: AsyncSession, user: User, request: Request) ->
 async def _state(session: AsyncSession, row: AdminSession, user: User, request: Request) -> dict:
     rp = _rp(request)
     if row.kind != "portal":   # сначала новый пароль: ни настройки способов входа, ни кабинета до него нет
-        ways = await authflow.user_methods(session, user, METHODS, rp) + (["backup"] if (await _factors(session, user))["backup_codes_left"] else [])
+        ways = await _login_ways(session, user, request) + (["backup"] if (await _factors(session, user))["backup_codes_left"] else [])
         return {"login": user.login, "display_name": user.display_name, "csrf": row.csrf, "stage": "password" if row.mfa_passed else "mfa",
                 "mode": row.kind, "login_methods": ways, "expires_at": row.expires_at.isoformat()}
     factors = await _factors(session, user)
-    login_methods = await authflow.user_methods(session, user, METHODS, rp) + (["backup"] if factors["backup_codes_left"] else [])
+    login_methods = await _login_ways(session, user, request) + (["backup"] if factors["backup_codes_left"] else [])
     denied = None
     if row.mfa_passed:
         stage = "ready"
@@ -211,7 +217,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
         message = {"policy_deny": "Вход сюда не разрешён, обратитесь к администратору",
                    "password_change_required": "Сначала смените временный пароль в панели управления"}.get(reason, authflow.GENERIC_PRIMARY)
         raise HTTPException(401, {"code": "bad_credentials", "message": message})
-    if kind == "expired" and not await authflow.user_methods(session, user, METHODS, _rp(request)):
+    if kind == "expired" and not await _login_ways(session, user, request):
         audit(session, "portal.password_failed", actor=user.login, ip=ip, result="fail", severity="warning", reason="no_factor")
         await session.commit()
         raise HTTPException(403, {"code": "no_factor", "message": "Срок действия пароля истёк. Сменить его здесь может только тот, кто подключил "
@@ -297,6 +303,27 @@ async def mfa_push_status(request_id: uuid.UUID, request: Request, wait: int = Q
         method = await session.scalar(select(AuthRequest.method).where(AuthRequest.id == request_id))
         return {"status": "approved", "me": await _confirmed(session, row, user, request, method)}
     return {"status": status}
+
+
+@router.post("/mfa/sms")
+async def mfa_sms(request: Request, session: AsyncSession = Depends(get_session)):
+    """Отправляет код по SMS на номер из карточки. Повтор раньше чем через минуту нового сообщения не отправляет."""
+    row, user = await _session(request, session, kinds=("portal", "expired"))
+    await check_login_rate(session, client_ip(request), user.login)
+    await check_lock(session, user)
+    # подтверждённому сеансу SMS может понадобиться для сайта, чьё правило её разрешает; решает потом само правило сайта
+    if not row.mfa_passed and "sms" not in await _login_ways(session, user, request):
+        raise HTTPException(403, {"code": "method_not_allowed", "message": "Код по SMS для вас недоступен"})
+    return await session_push(session, row, user, client_ip(request), "portal", TITLE, "sms")
+
+
+@router.post("/mfa/sms/{request_id}")
+async def mfa_sms_answer(request_id: uuid.UUID, body: CodeIn, request: Request, session: AsyncSession = Depends(get_session)):
+    row, user = await _session(request, session, kinds=("portal", "expired"))
+    ip = client_ip(request)
+    await check_login_rate(session, ip, user.login)
+    await session_sms_answer(session, row, user, request_id, "portal", body.code, ip, "portal.mfa")
+    return await _confirmed(session, row, user, request, "sms")
 
 
 # --------------------------------------------------------------------------------------------------- доменный пароль
@@ -673,7 +700,7 @@ async def mfa_key(body: KeyAnswer, request: Request, session: AsyncSession = Dep
 @router.post("/keys/begin")
 async def key_begin(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
-    _need_strong(row, user)
+    await _need_strong(session, row, user)
     await _need_method(session, user, "webauthn", network_ip(request))
     if (rp := _rp(request)) is None:
         raise HTTPException(409, {"code": "keys_need_https", "message": "Ключи безопасности работают только на адресе кабинета с HTTPS"})
@@ -685,7 +712,7 @@ async def key_begin(request: Request, session: AsyncSession = Depends(get_sessio
 @router.post("/keys")
 async def key_add(body: KeyIn, request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
-    _need_strong(row, user)
+    await _need_strong(session, row, user)
     try:
         key = await webauthn.register_finish(session, user, row.id, body.ticket, body.response, body.name.strip())
     except webauthn.KeyRejected:
@@ -713,8 +740,12 @@ async def key_delete(key_id: uuid.UUID, request: Request, session: AsyncSession 
     return await _state(session, row, user, request)
 
 
-def _need_strong(row: AdminSession, user: User) -> None:
-    """Администратор, вошедший через мессенджер, не может выдать себе способ сильнее: иначе мессенджер открывал бы панель управления."""
+async def _need_strong(session: AsyncSession, row: AdminSession, user: User) -> None:
+    """Администратор, вошедший через мессенджер, не может выдать себе способ сильнее: иначе мессенджер открывал бы панель управления.
+    По SMS добавить способ может лишь тот, у кого другого ещё не было: иначе перехваченное сообщение заменило бы телефон с ключом."""
+    if row.method == "sms" and (user.admin_role or await authflow.reenroll_closed(session, user)):
+        raise HTTPException(403, {"code": "weak_session", "message": "Вы вошли по SMS. Чтобы добавить способ входа, выйдите и войдите тем, который уже "
+                                  "подключён. Если его больше нет — обратитесь к администратору."})
     if user.admin_role and row.method in messenger.TITLES:
         raise HTTPException(403, {"code": "weak_session", "message": "Вы вошли через мессенджер. Чтобы добавить этот способ, выйдите и войдите "
                                   "с кодом или телефоном. Если их нет — обратитесь к главному администратору."})
@@ -728,7 +759,7 @@ async def _need_method(session: AsyncSession, user: User, method: str, ip: str) 
 @router.post("/totp")
 async def totp_start(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
-    _need_strong(row, user)
+    await _need_strong(session, row, user)
     await _need_method(session, user, "totp", network_ip(request))
     issued = await authflow.issue_totp(session, user, "Приложение-аутентификатор")
     await session.commit()
@@ -738,7 +769,7 @@ async def totp_start(request: Request, session: AsyncSession = Depends(get_sessi
 @router.post("/totp/{factor_id}/confirm")
 async def totp_confirm(factor_id: uuid.UUID, body: TotpConfirmIn, request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
-    _need_strong(row, user)
+    await _need_strong(session, row, user)
     factor = await session.get(TotpFactor, factor_id)
     if factor is None or factor.user_id != user.id or factor.status != "pending":
         raise HTTPException(404, {"code": "not_found", "message": "Настройка не найдена — начните заново"})
@@ -778,6 +809,8 @@ async def totp_delete(factor_id: uuid.UUID, request: Request, session: AsyncSess
 async def messenger_link(kind: Literal["telegram", "max"], request: Request, session: AsyncSession = Depends(get_session)):
     """Ссылка на бота организации: открыв её в мессенджере и нажав «Старт», сотрудник подключает его как второй фактор."""
     row, user = await _session(request, session, stages=("ready", "enroll"))
+    if row.method == "sms":
+        await _need_strong(session, row, user)
     await _need_method(session, user, kind, network_ip(request))
     url = await messenger.issue_link(session, user, (await messenger.bots(session))[kind], user.login)
     audit(session, "messenger.link_issued", actor=user.login, target=kind, ip=client_ip(request))
@@ -803,7 +836,7 @@ async def messenger_delete(link_id: uuid.UUID, request: Request, session: AsyncS
 @router.post("/devices/enrollment")
 async def device_enrollment(request: Request, session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, stages=("ready", "enroll"))
-    _need_strong(row, user)
+    await _need_strong(session, row, user)
     await _need_method(session, user, "push", network_ip(request))
     return await issue_enrollment(session, user, user.login, client_ip(request), timedelta(minutes=PENDING_MINUTES))
 
@@ -826,7 +859,7 @@ async def device_revoke(device_id: uuid.UUID, request: Request, session: AsyncSe
 async def backup_codes(request: Request, session: AsyncSession = Depends(get_session)):
     """Новый набор запасных кодов; прежние неиспользованные перестают действовать. Коды показываются один раз."""
     row, user = await _session(request, session, stages=("ready",))
-    _need_strong(row, user)
+    await _need_strong(session, row, user)
     await session.execute(delete(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == "backup_code"))
     codes = new_backup_codes()
     expires = datetime.now(UTC) + timedelta(days=3650)

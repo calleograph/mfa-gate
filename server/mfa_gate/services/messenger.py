@@ -28,7 +28,7 @@ from ..config import settings
 from ..db import sessionmaker
 from ..models import AuthRequest, Heartbeat, MessengerLink, OneTimeToken, Setting, User
 from ..security.crypto import box, new_token, sha256_hex
-from . import authflow, events
+from . import authflow, cluster, events
 from .audit import audit
 
 log = logging.getLogger("mfa_gate.messenger")
@@ -360,12 +360,18 @@ async def _receive(kind: str) -> None:
     """Нажатия и привязки: опрос, а у MAX с HTTPS — Webhook, подписка на который ежечасно подтверждается."""
     async with http_client(kind, read=POLL_SECONDS + 10) as http:
         ready, marker, webhook = "", None, False   # ready — токен бота, для которого приём уже настроен
+        leader = cluster.Leader(f"bot-{kind}")   # второй одновременный опрос мессенджер отклоняет
         while True:
             try:
                 bot = await _current(kind)
                 if bot is None:
                     ready = ""
+                    await leader.release()
                     await events.hub.wait("messenger", 10)
+                    continue
+                if not await leader.held():
+                    ready = ""
+                    await asyncio.sleep(5)
                     continue
                 if ready != bot.token:
                     marker = None
@@ -386,6 +392,7 @@ async def _receive(kind: str) -> None:
                 ready = ""
                 log.warning("%s", exc)
                 await _report(kind, str(exc), False)
+                await leader.release()   # у другого узла связь с мессенджером может быть
                 await asyncio.sleep(5)
             except Exception:
                 log.exception("приём событий %s завершился ошибкой", TITLES[kind])

@@ -65,6 +65,11 @@ def build(cfg: Settings, radius_clients: list[tuple[str, str, str]], directories
         items.append({"id": "radius-upstream", "name": f"RADIUS-сервер для «{name}»", "purpose": "Проверяет пароль вместо MFA Gate",
                       "address": ", ".join(f"{h}:{port}" for h in hosts), "protocol": f"RADIUS, UDP {port}", "direction": "исходящее",
                       "access": "сервер MFA Gate → этот сервер; добавьте MFA Gate в его список клиентов RADIUS", "proxy": "нет", "upstream": ""})
+    if cfg.published_metrics:
+        items.append({"id": "metrics", "name": "Метрики Prometheus", "purpose": "Число входов, очереди и состояние служб для мониторинга",
+                      "address": f"http://{cfg.published_metrics}/metrics", "protocol": "HTTP без пароля", "direction": "входящее",
+                      "access": "только сервер мониторинга; логинов и адресов сотрудников в метриках нет", "proxy": "нет: закройте порт межсетевым экраном",
+                      "upstream": cfg.published_metrics})
     for name, hosts, port, enc in directories:
         items.append({"id": "ldap", "name": f"Каталог «{name}»", "purpose": "Проверка доменных учётных записей и групп",
                       "address": ", ".join(f"{h}:{port}" for h in hosts), "protocol": {"ldaps": "LDAPS", "starttls": "LDAP + STARTTLS"}.get(enc, "LDAP без шифрования"),

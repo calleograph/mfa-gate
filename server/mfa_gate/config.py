@@ -5,11 +5,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 INTERNAL_PORT = 8081   # внутренний порт в контейнере; на хосте — MFA_GATE_INTERNAL_PORT (deploy/compose.internal.yml)
 WEB_PORT, WEB_CONTROL_PORT, DESK_PORT = 8082, 8083, 8084   # для контейнера web (docs/adr/0023): кабинет и настройки с проверкой входа; на хост не публикуются
+METRICS_PORT = 8085   # /metrics; на хосте — MFA_GATE_METRICS_PORT (deploy/compose.metrics.yml)
 
 LDAP_PROXY_PORT, LDAP_PROXY_TLS_PORT = 1389, 1636   # посредник LDAP в контейнере; на хосте — MFA_GATE_LDAP_PROXY_PORT и MFA_GATE_LDAP_PROXY_TLS_PORT
 
@@ -18,6 +19,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MFA_GATE_", extra="ignore")
 
     database_url: str = "postgresql+asyncpg://mfagate:mfagate@postgres:5432/mfagate"
+    node: str = Field("", pattern=r"^([a-z0-9][a-z0-9-]{0,19})?$")   # имя второго узла; пусто — основной, он обновляет схему базы
     master_key: str = ""              # base64 от 32 байт; шифрует TOTP-секреты, секреты RADIUS/LDAP, push-токены
     master_key_file: str = ""         # альтернатива master_key: путь к файлу с ключом
     public_url: str = "http://localhost:8080"   # внутренний адрес портала сотрудника и панели (/admin/)
@@ -80,6 +82,7 @@ class Settings(BaseSettings):
     published_radius: str = ""
     published_web: str = ""
     published_ldap: str = ""      # адреса портов посредника LDAP: LDAPS и LDAP, через запятую
+    published_metrics: str = ""   # адрес:порт хоста для Prometheus; пусто — метрики выключены
 
     log_level: str = "INFO"
     docs_enabled: bool = True

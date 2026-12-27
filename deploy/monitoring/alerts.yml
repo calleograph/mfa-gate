@@ -1,0 +1,48 @@
+# Пример правил оповещений Prometheus для MFA Gate. Пороги — отправная точка, подберите под свою нагрузку.
+# Метрики считаются по общей базе, поэтому с двумя серверами правила не удваиваются: агрегаты max by убирают метку instance.
+#
+# prometheus.yml:
+#   rule_files: [mfa-gate-alerts.yml]
+#   scrape_configs:
+#     - job_name: mfa-gate
+#       static_configs: [{targets: ["192.0.2.10:9185", "192.0.2.11:9185"]}]
+groups:
+  - name: mfa-gate
+    rules:
+      - alert: MfaGateDown
+        expr: up{job="mfa-gate"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "MFA Gate {{ $labels.instance }} не отвечает", description: "Проверьте сервер: mfagatectl status"}
+      - alert: MfaGateServiceDown
+        expr: max by (service, node) (mfa_gate_service_up) == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Служба {{ $labels.service }} не работает (сервер {{ $labels.node }})", description: "mfagatectl logs {{ $labels.service }}"}
+      - alert: MfaGateManyFailures
+        expr: >
+          max(sum by (instance) (mfa_gate_logins_last_5m{outcome!="accepted"})) > 20
+          and max(sum by (instance) (mfa_gate_logins_last_5m{outcome!="accepted"})) > 0.5 * max(sum by (instance) (mfa_gate_logins_last_5m))
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Больше половины входов неудачны", description: "Сбой push или домена, либо перебор паролей. Панель: «История входов»"}
+      - alert: MfaGateQueueStuck
+        expr: max by (queue) (mfa_gate_queue_oldest_seconds) > 600
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Очередь {{ $labels.queue }} стоит больше 10 минут", description: "mfagatectl logs worker"}
+      - alert: MfaGateIntegrationError
+        expr: max by (name) (mfa_gate_integration_error) == 1
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "Не удаётся отправлять через {{ $labels.name }}", description: "Панель: «Проверка системы»"}
+      - alert: MfaGateCertificateExpires
+        expr: min by (certificate) (mfa_gate_certificate_expiry_timestamp_seconds) - time() < 14 * 86400
+        for: 1h
+        labels: {severity: warning}
+        annotations: {summary: "Сертификат {{ $labels.certificate }} истекает через {{ $value | humanizeDuration }}"}
+      - alert: MfaGateVersionMismatch
+        expr: count(count by (version) (mfa_gate_build_info)) > 1
+        for: 30m
+        labels: {severity: warning}
+        annotations: {summary: "На двух серверах разные версии MFA Gate", description: "mfagatectl update на обоих"}

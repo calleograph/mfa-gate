@@ -16,7 +16,7 @@ from ..db import get_session, sessionmaker
 from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Resource, SecurityKey, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, hash_password, new_token, sha256_hex, verify_password
-from ..services import authflow, webauthn
+from ..services import authflow, sms, webauthn
 from ..services.audit import audit
 from .deps import SESSION_COOKIE, Principal, admin_session, check_login_rate, client_ip, cookie_secure, in_networks, need, network_ip, role_of
 
@@ -40,6 +40,11 @@ async def _me(session: AsyncSession, user: User, row: AdminSession) -> dict:
 
 
 PANEL_METHODS = ("push", "totp", "webauthn")   # мессенджер слабее телефона с ключом: в панель не пускает
+
+
+async def panel_methods(session: AsyncSession) -> tuple[str, ...]:
+    """SMS — только если это отдельно разрешено в её настройках."""
+    return (*PANEL_METHODS, "sms") if await sms.for_panel(session) else PANEL_METHODS
 
 
 async def _pending_session(request: Request, session: AsyncSession) -> tuple[AdminSession, User]:
@@ -67,7 +72,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
     row = AdminSession(id=sha256_hex(token), user_id=user.id, csrf=new_token(16), ip=ip,
                        expires_at=datetime.now(UTC) + timedelta(minutes=10))   # до прохождения MFA — короткая сессия
     session.add(row)
-    methods = await authflow.user_methods(session, user, PANEL_METHODS, _rp(request))
+    methods = await authflow.user_methods(session, user, await panel_methods(session), _rp(request))
     await session.commit()
     response.set_cookie(SESSION_COOKIE, token, httponly=True, secure=cookie_secure(request), samesite="strict", path="/")
     nxt = "password_change" if user.must_change_password else ("mfa" if methods else "totp_setup")
@@ -109,7 +114,7 @@ async def change_password(body: PasswordIn, request: Request, session: AsyncSess
     await session.commit()
     if row.mfa_passed:
         return {"ok": True}
-    methods = await authflow.user_methods(session, user, PANEL_METHODS, _rp(request))
+    methods = await authflow.user_methods(session, user, await panel_methods(session), _rp(request))
     return {"next": "mfa" if methods else "totp_setup", "methods": methods, "csrf": row.csrf}
 
 
@@ -154,13 +159,15 @@ async def session_push(session: AsyncSession, row: AdminSession, user: User, ip:
     """Запрос на телефон или в мессенджер для входа в панель или портал: один открытый на сессию, повторное нажатие возвращает его же."""
     open_req = await session.scalar(select(AuthRequest).where(
         AuthRequest.session_ref == row.id, AuthRequest.status == "pending", AuthRequest.expires_at > datetime.now(UTC)).limit(1))
-    if open_req is not None and open_req.method != method:   # передумали и выбрали другой способ
+    again = method == "sms" and open_req is not None and open_req.created_at < datetime.now(UTC) - timedelta(seconds=sms.RESEND)
+    if open_req is not None and (open_req.method != method or again):   # передумали и выбрали другой способ или просят ещё одно SMS
         await authflow.expire(session, open_req.id)
     elif open_req is not None:
         return {"request_id": str(open_req.id), "expires_at": open_req.expires_at.isoformat(), "number": open_req.number}
     if method not in await authflow.user_methods(session, user, (method,)):
-        raise HTTPException(400, {"code": "no_factor", "message": "Нет привязанных устройств" if method == "push" else "Мессенджер не подключён"})
-    if await authflow.push_flooded(session, user):
+        raise HTTPException(400, {"code": "no_factor", "message": {"push": "Нет привязанных устройств", "sms": "Код по SMS для вас недоступен"}
+                                  .get(method, "Мессенджер не подключён")})
+    if method != "sms" and await authflow.push_flooded(session, user):   # у SMS свои пределы, и об исчерпании ответ не говорит
         raise HTTPException(429, {"code": "push_limited", "message": authflow.REASONS["push_limited"]})
     req = AuthRequest(login=user.login, channel=channel, client_name=title, source_ip=ip, resource_name=title, status="pending",
                       session_ref=row.id)
@@ -180,6 +187,22 @@ async def session_push_result(session: AsyncSession, row: AdminSession, user: Us
                                     .values(status="consumed").returning(AuthRequest.id))
         return "approved" if used else "consumed"
     return req.status
+
+
+async def session_sms_answer(session: AsyncSession, row: AdminSession, user: User, request_id: uuid.UUID, channel: str, code: str, ip: str, event: str) -> None:
+    """Код из SMS. Неверный, просроченный или чужой запрос — исключение."""
+    req = await session.get(AuthRequest, request_id)
+    if req is None or req.method != "sms" or req.user_id != user.id or req.channel != channel or req.session_ref != row.id:
+        raise HTTPException(404, {"code": "not_found", "message": "Запрос не найден"})
+    outcome = await authflow.answer_challenge(session, request_id, code)
+    if outcome.status == "accept":
+        req.status = "consumed"   # как у push: подтверждение одноразовое
+        return
+    audit(session, event, actor=user.login, ip=ip, result="fail", severity="warning", method="sms")
+    await session.commit()
+    if outcome.status == "challenge":
+        raise HTTPException(401, {"code": "invalid_otp", "message": "Код не подошёл. Проверьте цифры и введите ещё раз"})
+    raise HTTPException(401, {"code": "sms_over", "message": "Этот код больше не действует. Запросите новый"})
 
 
 def _rp(request: Request) -> str | None:
@@ -246,6 +269,30 @@ async def mfa_push_status(request_id: uuid.UUID, request: Request, wait: int = Q
     return {"status": status}
 
 
+@router.post("/auth/mfa/sms")
+async def mfa_sms(request: Request, session: AsyncSession = Depends(get_session)):
+    """Код по SMS для входа в панель; работает, только если это разрешено в настройках SMS."""
+    row, user = await _pending_session(request, session)
+    await check_login_rate(session, client_ip(request), user.login)
+    _require_password_changed(user)
+    await check_lock(session, user)
+    if not await sms.for_panel(session):
+        raise HTTPException(403, {"code": "method_not_allowed", "message": "Вход в панель по SMS не разрешён"})
+    return await session_push(session, row, user, client_ip(request), "admin", "Панель управления MFA Gate", "sms")
+
+
+@router.post("/auth/mfa/sms/{request_id}")
+async def mfa_sms_answer(request_id: uuid.UUID, body: CodeIn, request: Request, session: AsyncSession = Depends(get_session)):
+    row, user = await _pending_session(request, session)
+    ip = client_ip(request)
+    await check_login_rate(session, ip, user.login)
+    _require_password_changed(user)
+    if not await sms.for_panel(session):   # разрешение могли снять, пока код был в пути
+        raise HTTPException(403, {"code": "method_not_allowed", "message": "Вход в панель по SMS не разрешён"})
+    await session_sms_answer(session, row, user, request_id, "admin", body.code, ip, "admin.mfa")
+    return await _mfa_ok(session, row, user, ip, "sms")
+
+
 async def _require_no_factor(session: AsyncSession, user: User) -> None:
     """Первичная настройка в сессии «только пароль» допустима, лишь пока у администратора нет НИ ОДНОГО фактора —
     иначе знание пароля позволило бы подменить второй фактор (например, у входящего только через телефон)."""
@@ -253,7 +300,8 @@ async def _require_no_factor(session: AsyncSession, user: User) -> None:
     if (await session.scalar(select(TotpFactor.id).where(TotpFactor.user_id == user.id, TotpFactor.status == "active").limit(1))
             or await session.scalar(select(Device.id).where(Device.user_id == user.id).limit(1))
             or await session.scalar(select(SecurityKey.id).where(SecurityKey.user_id == user.id).limit(1))
-            or await session.scalar(select(MessengerLink.id).where(MessengerLink.user_id == user.id).limit(1))):
+            or await session.scalar(select(MessengerLink.id).where(MessengerLink.user_id == user.id).limit(1))
+            or await authflow.user_methods(session, user, await panel_methods(session))):
         # мессенджер слабее телефона с ключом, поэтому панель его не принимает, а кабинет с ним не даёт добавить более сильный способ
         raise HTTPException(409, {"code": "already_enrolled", "message": "Второй фактор уже подключался — войдите с ним; "
                                   "если подключён только мессенджер, код или телефон выдаст главный администратор; "
@@ -321,7 +369,7 @@ class AccessRequestIn(BaseModel):
 
 
 class AnswerIn(BaseModel):
-    code: str = Field(min_length=3, max_length=64, description="Код, а при status=choice — ещё и выбранный способ: push, telegram или max")
+    code: str = Field(min_length=3, max_length=64, description="Код, а при status=choice — ещё и выбранный способ: push, telegram, max или sms")
     number: bool = Field(False, description="То же, что в запросе доступа: приложение покажет число из ответа")
 
 
@@ -331,9 +379,12 @@ STATUS_MAP = {"approved": "accepted", "allowed": "accepted", "pending": "pending
 
 def _ar(req: AuthRequest) -> dict:
     status = STATUS_MAP.get(req.status, "rejected")
-    if status == "pending" and req.method in ("totp", "choice"):
-        status = {"totp": "challenge", "choice": "choice"}[req.method]
-    return {"id": str(req.id), "status": status, "reason": req.reason, "message": authflow.public_message(req.reason) if req.reason else "",
+    message = authflow.public_message(req.reason) if req.reason else ""
+    if status == "pending" and req.method in ("totp", "sms", "choice"):
+        status = "choice" if req.method == "choice" else "challenge"
+        if req.method == "sms":
+            message = sms.WRONG if req.attempts else sms.PROMPT
+    return {"id": str(req.id), "status": status, "reason": req.reason, "message": message,
             "method": req.method, "expires_at": req.expires_at.isoformat() if req.expires_at else None,
             "number": req.number if status == "pending" else None}
 
@@ -353,7 +404,7 @@ async def create_access_request(body: AccessRequestIn, p: Principal = Depends(ne
                                    source_ip=body.source_ip, api_client_id=p.api_client.id if p.api_client else None, choose=body.choose, number=body.number)
     await session.commit()
     req = await session.get(AuthRequest, outcome.request_id)
-    return _ar(req) | ({"methods": outcome.methods} if outcome.methods else {})
+    return _ar(req) | ({"methods": outcome.methods} if outcome.status == "choice" else {})
 
 
 async def _own(session: AsyncSession, request_id: uuid.UUID, p: Principal) -> AuthRequest:

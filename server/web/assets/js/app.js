@@ -11,6 +11,7 @@ import { vpnPage } from './views/vpn.js';
 import { gatewayPage } from './views/gateway.js';
 import { serversPage } from './views/servers.js';
 import { messengersPage } from './views/messengers.js';
+import { smsPage } from './views/sms.js';
 import { notificationsPage } from './views/notifications.js';
 import { publicationPage } from './views/publication.js';
 import { rolesPage } from './views/roles.js';
@@ -48,6 +49,7 @@ const NAV = [
   { label: 'Настройки', icon: 'waypoints', tabs: [
     { path: '/ldap', label: 'Домен (AD)', perm: 'ldap:read' },
     { path: '/messengers', label: 'Telegram и MAX', perm: 'resources:read', whole: true },
+    { path: '/sms', label: 'Код по SMS', perm: 'resources:read', whole: true },
     { path: '/notifications', label: 'Уведомления', perm: 'system:read' },
     { path: '/branding', label: 'Вид страниц входа', perm: 'system:read' },
     { path: '/publication', label: 'Адреса', perm: 'system:read' },
@@ -71,6 +73,7 @@ const ROUTES = [
   ['/vpn', vpnPage, 'resources:read'],
   ['/servers', serversPage, 'resources:read'],
   ['/messengers', messengersPage, 'resources:read'],
+  ['/sms', smsPage, 'resources:read'],
   ['/notifications', notificationsPage, 'system:read'],
   ['/radius', radiusPage, 'radius:read'],
   ['/ldap-proxy', ldapProxyPage, 'ldap:read'],

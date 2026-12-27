@@ -308,14 +308,15 @@ class AuthRequest(Base):
     source_ip: Mapped[str | None] = mapped_column(String(64))                  # адрес пользователя (Calling-Station-Id)
     nas_ip: Mapped[str | None] = mapped_column(String(64))                     # шлюз RADIUS или программа LDAP
     status: Mapped[str] = mapped_column(String(24), index=True)                # pending | approved | denied | expired | rejected | allowed
-    method: Mapped[str | None] = mapped_column(String(16))                     # push | totp | telegram | max | choice | setup | policy
+    method: Mapped[str | None] = mapped_column(String(16))                     # push | totp | telegram | max | sms | choice | setup | policy
     reason: Mapped[str | None] = mapped_column(String(64))
     challenge: Mapped[str | None] = mapped_column(String(64))
     number: Mapped[int | None] = mapped_column(SmallInteger)                   # число с экрана входа: телефон присылает его вместе с «Подтвердить»
     number_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))
     session_ref: Mapped[str | None] = mapped_column(String(64))                # вход в панель: id сессии, которой выдан этот push
     device_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"))
-    message_ref: Mapped[str | None] = mapped_column(String(128))               # сообщение в мессенджере; пусто — кнопки уже убраны
+    message_ref: Mapped[str | None] = mapped_column(String(128))               # сообщение в мессенджере; пусто — кнопки уже убраны, а SMS — уже взята в отправку
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # неверных кодов из SMS
     policy_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("policies.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

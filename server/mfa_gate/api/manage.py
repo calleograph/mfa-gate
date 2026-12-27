@@ -10,6 +10,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterable
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from zoneinfo import available_timezones
 
 from cryptography import x509
@@ -26,12 +27,12 @@ from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, 
 from ..radius.packet import REPLY_ATTRIBUTES, parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
-from ..services import authflow, desk, events, messenger, sso, vpn, webgate
+from ..services import authflow, desk, events, messenger, sms, sso, vpn, webgate
 from ..services.audit import audit
 from ..services.notify import NO_FACTOR
 from ..services.policy import METHODS, Decision, norm_name, parse_ip
 from ..services.policy import timezone as organization_timezone
-from .deps import AREAS, ROLES, Principal, allowed, custom_role, in_scope, need, role_labels, untrusted_proxies
+from .deps import AREAS, ROLES, Principal, RateLimiter, allowed, custom_role, in_scope, need, role_labels, untrusted_proxies
 
 router = APIRouter(prefix="/api/v1")
 REENROLL_HOURS = 24
@@ -1122,7 +1123,7 @@ class PolicyIn(BaseModel):
     groups: list[str] = []
     exclude_groups: list[str] = []
     action: Literal["mfa", "allow", "deny"] = "mfa"
-    methods: list[Literal["push", "telegram", "max", "totp", "webauthn"]] = ["push", "telegram", "max", "totp", "webauthn"]
+    methods: list[Literal["push", "telegram", "max", "totp", "sms", "webauthn"]] = ["push", "telegram", "max", "totp", "webauthn"]
     on_unavailable: Literal["deny", "allow"] = "deny"
     networks: list[str] = Field([], max_length=100, description="Сети сотрудника, CIDR; пусто — любые")
     weekdays: list[Annotated[int, Field(ge=1, le=7)]] = Field([], description="1 — понедельник … 7 — воскресенье; пусто — любые")
@@ -1623,6 +1624,70 @@ async def delete_messenger(kind: Literal["telegram", "max"], p: Principal = Depe
     await messenger.save(session, None, kind)
     audit(session, "messenger.disabled", actor=p.name, target=kind, ip=p.ip, severity="warning")
     await session.commit()
+
+
+# ------------------------------------------------------------------------------------------------------ код по SMS
+class SmsIn(sms.Sms):
+    secret: str | None = Field(None, max_length=1024, description="Ключ шлюза для подстановки {secret}. Не передан — оставить прежний, пустая строка — убрать")
+
+
+class SmsProbeIn(BaseModel):
+    phone: str = Field(min_length=5, max_length=64)
+
+
+_sms_probe = RateLimiter("sms-test", 5, 600, "Проверочных сообщений слишком много. Повторите через 10 минут")
+
+
+async def _sms_out(session: AsyncSession) -> dict:
+    cfg, secret = await sms.load(session)
+    beat = await session.get(Heartbeat, "sms")
+    phones = (await session.scalars(select(User.phone).where(User.status == "active"))).all()
+    rules = (await session.scalars(select(Policy.name).where(Policy.enabled, Policy.action == "mfa", Policy.methods.contains(["sms"])).order_by(Policy.priority))).all()
+    return cfg.model_dump() | {"has_secret": bool(secret), "error": beat.info.get("error") if beat and cfg.enabled else None,
+                               "with_phone": sum(bool(sms.number(x)) for x in phones), "total": len(phones), "rules": rules}
+
+
+@router.get("/sms", tags=["sms"])
+async def get_sms(_: Principal = Depends(need("resources:read")), session: AsyncSession = Depends(get_session)):
+    """Настройки SMS-шлюза. Ключ не возвращается."""
+    return await _sms_out(session)
+
+
+@router.put("/sms", tags=["sms"])
+async def put_sms(body: SmsIn, p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
+    old, secret = await sms.load(session)
+    cfg = sms.Sms(**body.model_dump(exclude={"secret"}))
+    # сохранённый ключ уйдёт на другой узел: без повторного ввода его мог бы получить любой, кто правит настройки
+    if secret and body.secret is None and (old.url, old.ca_cert) != (cfg.url, cfg.ca_cert):
+        message = "Адрес шлюза изменён — введите ключ заново"
+        raise HTTPException(422, {"code": "password_required", "message": message, "fields": [{"field": "secret", "message": message}]})
+    await sms.save(session, cfg, secret if body.secret is None else body.secret)
+    audit(session, "sms.updated", actor=p.name, target=urlsplit(cfg.url).hostname or "", ip=p.ip, severity="warning", enabled=cfg.enabled, panel=cfg.panel,
+          secret_changed=body.secret is not None, person_limit=cfg.person_limit, address_limit=cfg.address_limit)
+    await session.commit()
+    return await _sms_out(session)
+
+
+@router.post("/sms/test", tags=["sms"])
+async def test_sms(body: SmsProbeIn, p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
+    """Проверочное сообщение по сохранённым настройкам, даже если способ ещё выключен."""
+    cfg, secret = await sms.load(session)
+    to = sms.number(body.phone)
+    if not to:
+        message = "Нужен один номер с кодом страны: +7 900 000-00-00"
+        raise HTTPException(422, {"code": "bad_phone", "message": message, "fields": [{"field": "phone", "message": message}]})
+    if not cfg.url:
+        raise HTTPException(422, {"code": "disabled", "message": "Сначала укажите адрес шлюза и сохраните настройки"})
+    await _sms_probe.check(session, p.name)
+    try:
+        status, answer = await sms.send(cfg, secret, to, "Проверка SMS-шлюза MFA Gate")
+        error = None
+    except sms.SmsError as exc:
+        status, answer, error = None, "", str(exc)
+    audit(session, "sms.test", actor=p.name, target=f"…{to[-4:]}", ip=p.ip, result="fail" if error else "ok", **({"error": error} if error else {}))
+    await sms.report(session, error)
+    await session.commit()
+    return {"ok": not error, "status": status, "answer": answer, "error": error}
 
 
 # ------------------------------------------------------------------------------------------------- состояние

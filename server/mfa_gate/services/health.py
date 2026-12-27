@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..models import Device, Heartbeat, LdapDirectory, NotifyOutbox, RadiusClient, Setting
-from . import ldap_proxy, notify
+from . import cluster, ldap_proxy, notify, sms
 from .messenger import TITLES
 from ..security.crypto import box
 from .push import build_providers
@@ -54,9 +54,16 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
 
     try:
         box().decrypt(box().encrypt("probe"))
-        out.append(_check("Мастер-ключ", "ok", "Ключ шифрования загружен"))
+        if await cluster.key_matches(session) is False:
+            out.append(_check("Мастер-ключ", "error", "Ключ не тот, которым зашифрованы данные в базе",
+                              "Верните прежний data/secrets/master.key и перезапустите MFA Gate"))
+        else:
+            out.append(_check("Мастер-ключ", "ok", "Ключ шифрования загружен"))
     except Exception:  # noqa: BLE001
         out.append(_check("Мастер-ключ", "error", "Ключ не задан или повреждён", "Проверьте MFA_GATE_MASTER_KEY_FILE и права на файл"))
+
+    if (skew := await cluster.clock_skew(session)) > cluster.SKEW:
+        out.append(_check("Часы сервера", "error", f"расходятся с сервером базы на {skew:.0f} с: сроки кодов и запросов неверны", "Включите синхронизацию времени (NTP)"))
 
     services = [("radius", "RADIUS-сервер", "./mfagatectl logs radius"), ("worker", "Фоновые задачи и push", "./mfagatectl logs worker")]
     if cfg.vpn_host:
@@ -69,6 +76,15 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         services.append(("ldap-proxy", "Посредник LDAP", "./mfagatectl logs ldap-proxy"))
     beats = {h.service: h for h in (await session.scalars(select(Heartbeat))).all()}
     now = datetime.now(UTC)
+    nodes = sorted({name.partition("@")[2] for name in beats if "@" in name})
+    if nodes:
+        services = [(s, f"{label}, основной узел", action) if s in ("radius", "worker") else (s, label, action) for s, label, action in services]
+        services += [(f"{s}@{n}", f"{label}, узел {n}", f"{action} на узле {n}. Узел убран насовсем — mfagatectl node leave")
+                     for n in nodes
+                     for s, label, action in (("radius", "RADIUS-сервер", "./mfagatectl logs radius"), ("worker", "Фоновые задачи и push", "./mfagatectl logs worker"))]
+        versions = {b.info["version"] for name, b in beats.items() if name.partition("@")[0] in ("radius", "worker") and b.info.get("version")}
+        out.append(_check("Версии узлов", "ok" if len(versions) < 2 else "warning", ", ".join(sorted(versions)),
+                          "" if len(versions) < 2 else "Поставьте на оба узла одну версию: mfagatectl update"))
     for service, label, action in services:
         beat = beats.get(service)
         age = (now - beat.seen_at).total_seconds() if beat else None
@@ -81,7 +97,7 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         else:
             info = beat.info or {}
             detail = (f"клиентов {info.get('clients', 0)}, запросов {info.get('requests', 0)}, отброшено {info.get('dropped', 0)}"
-                      if service == "radius" else f"подключено: {len(info.get('clients', []))}" if service == "vpn"
+                      if service.startswith("radius") else f"подключено: {len(info.get('clients', []))}" if service == "vpn"
                       else f"{cfg.web_url}, сайтов: {info.get('sites', 0)}" if service == "web"
                       else f"открыто сеансов: {info.get('open', 0)}" if service == "desk"
                       else f"программ: {info.get('clients', 0)}, соединений: {info.get('open', 0)}, отклонено: {info.get('dropped', 0)}" if service == "ldap-proxy"
@@ -99,6 +115,11 @@ async def checks(session: AsyncSession, untrusted_proxies: list[str] | None = No
         error = "ещё не подключался" if beat is None else beat.info.get("error")
         out.append(_check(f"Бот {TITLES[kind]}", "error" if error else "ok", error or "отвечает",
                           "Проверьте токен в разделе «Telegram и MAX» и доступ сервера к мессенджеру (MFA_GATE_MESSENGER_PROXY)" if error else ""))
+
+    if await sms.enabled(session):
+        error = beats["sms"].info.get("error") if "sms" in beats else None
+        out.append(_check("Код по SMS", "error" if error else "ok", error or "шлюз принимает сообщения" if "sms" in beats else "ещё ничего не отправляли",
+                          "Последнее сообщение не ушло. Проверьте настройки и отправьте проверочное: «Настройки → Код по SMS»" if error else ""))
 
     mail, syslog = await notify.load(session, notify.Mail), await notify.load(session, notify.Syslog)
     if mail.enabled:

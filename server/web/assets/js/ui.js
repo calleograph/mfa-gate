@@ -588,6 +588,44 @@ export async function changePassword(v) {
   }
 }
 
+// ------------------------------------------------------------------ код по SMS (вход в кабинет и в панель)
+// send() → {request_id}, check(id, код) завершает вход; onError(err) → true, если ошибку уже показали иначе
+export function smsCode({ send, check, onError, alt }) {
+  let id = '', timer = 0;
+  const errBox = h('div', { 'aria-live': 'polite' });
+  const code = h('input', { class: 'input otp-input', id: 'sms-code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '000000', 'aria-describedby': 'sms-code-h' });
+  const submit = button('Войти', { kind: 'primary', type: 'submit' });
+  const again = button('Отправить ещё раз', { kind: 'ghost', iconName: 'refresh-cw', onClick: () => start() });
+  const left = h('p', { class: 'hint' });
+  const fail = (err) => { if (!onError(err)) fill(errBox, notice('error', err.message)); };
+  const wait = (s) => {
+    clearInterval(timer);
+    const show = () => { again.disabled = s > 0; left.textContent = s > 0 ? `Отправить ещё раз можно через ${s} с` : ''; if (s-- <= 0) clearInterval(timer); };
+    show();
+    timer = setInterval(show, 1000);
+  };
+  async function start() {
+    clear(errBox);
+    again.disabled = true;
+    try { id = (await send()).request_id; wait(60); code.value = ''; code.focus(); } catch (err) { wait(0); fail(err); }
+  }
+  const el = h('form', { class: 'auth-panel', novalidate: true },
+    h('div', { class: 'field' }, h('label', { for: 'sms-code', text: 'Код из SMS' }), code,
+      h('p', { class: 'hint', id: 'sms-code-h', text: 'Шесть цифр. Сообщение приходит на номер, который записан у администратора, обычно в течение минуты. Не пришло — попробуйте другой способ или обратитесь к администратору.' })),
+    errBox, submit, left, h('div', { class: 'auth-alt' }, again, alt));
+  el.addEventListener('submit', (e) => {
+    e.preventDefault();
+    clear(errBox);
+    const value = code.value.replace(/\D/g, '');
+    if (value.length !== 6 || !id) { errBox.append(notice('error', id ? 'Введите шесть цифр из SMS' : 'Сначала запросите код')); code.focus(); return; }
+    busy(submit, async () => {
+      try { await check(id, value); } catch (err) { if (err.code === 'sms_over') { id = ''; wait(0); } fail(err); code.select(); }
+    });
+  });
+  start();
+  return { el, stop: () => clearInterval(timer), input: code };
+}
+
 // ------------------------------------------------------------------ заголовок страницы
 export function pageHead({ title, count, back, desc, actions, meta }) {
   document.title = `${title} — MFA Gate`;

@@ -31,6 +31,8 @@ export COMPOSE_PROGRESS="${COMPOSE_PROGRESS:-quiet}"   # без десятков
 dc() {
   local files=(-f "$COMPOSE_FILE"); [[ -f "$OVERRIDE_FILE" ]] && files+=(-f "$OVERRIDE_FILE")
   [[ -n "${MFA_GATE_INTERNAL_PORT:-}" ]] && files+=(-f "$HERE/compose.internal.yml")
+  [[ -n "${MFA_GATE_METRICS_PORT:-}" ]] && files+=(-f "$HERE/compose.metrics.yml")
+  [[ -n "${MFA_GATE_DATABASE_URL:-}" ]] && files+=(-f "$HERE/compose.external-db.yml")
   if [[ -n "${MFA_GATE_WEB_URL:-}" ]]; then
     files+=(-f "$HERE/compose.web.yml"); [[ "${MFA_GATE_WEB_TLS:-acme}" == off || -n "${MFA_GATE_WEB_NO_80:-}" ]] || files+=(-f "$HERE/compose.web80.yml")
   fi
@@ -41,13 +43,31 @@ dc() {
 }
 
 set_env() {   # set_env KEY VALUE — заменить или добавить строку в .env
-  local key="$1" value="$2"
+  local key="$1" value="$2" escaped
+  escaped="$(printf '%s' "$value" | sed 's/[&|\\]/\\&/g')"
   if grep -q "^${key}=" "$ENV_FILE"; then
-    sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
+    sed -i "s|^${key}=.*|${key}=${escaped}|" "$ENV_FILE"
   else
     printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
   fi
 }
+
+# адрес своей базы: без кавычек, $ и пробелов — строку читают и bash, и compose; такие знаки пароля кодируются процентами
+DB_URL='^postgresql(\+asyncpg)?://([A-Za-z0-9._~%-]+):([A-Za-z0-9._~%!*+,;=-]+)@([A-Za-z0-9._:,-]+|\[[0-9A-Fa-f:]+\](:[0-9]+)?)/([A-Za-z0-9._~%-]+)(\?[A-Za-z0-9._~%&=/-]+)?$'
+
+db_password() { [[ "$MFA_GATE_DATABASE_URL" =~ $DB_URL ]] || die "MFA_GATE_DATABASE_URL в .env: нужен адрес вида postgresql://логин:пароль@db.example.org:5432/mfagate"; printf '%b' "${BASH_REMATCH[3]//%/\\x}"; }
+
+pg() {   # pg <psql|pg_dump|pg_restore> [аргументы] — программа PostgreSQL для рабочей базы: встроенной или своей
+  local tool="$1" password; shift
+  if [[ -z "${MFA_GATE_DATABASE_URL:-}" ]]; then dc exec -T postgres "$tool" -U mfagate -d mfagate "$@"; return; fi
+  password="$(db_password)" || exit 1
+  [[ "$MFA_GATE_DATABASE_URL" =~ $DB_URL ]]
+  # пароль — через окружение: аргументы команды видны всем в списке процессов
+  PGPASSWORD="$password" PGCONNECT_TIMEOUT=10 docker run --rm -i -e PGPASSWORD -e PGCONNECT_TIMEOUT -e PGOPTIONS postgres:16-alpine \
+    "$tool" -d "postgresql://${BASH_REMATCH[2]}@${BASH_REMATCH[4]}/${BASH_REMATCH[6]}${BASH_REMATCH[7]}" "$@"
+}
+
+primary_only() { [[ -z "${MFA_GATE_NODE:-}" ]] || die "$1 — только на основном сервере, а это второй («$MFA_GATE_NODE»)"; }
 
 valid_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "версия должна быть вида 1.2.3, получено: $1"; }
 
@@ -81,10 +101,13 @@ wait_healthy() {   # ждём healthy у всех включённых серв�
   return 1
 }
 
+postgres_image() { docker image inspect postgres:16-alpine >/dev/null 2>&1 || docker pull --quiet postgres:16-alpine >/dev/null; }
+
 ensure_image() {
   if [[ "$MFA_GATE_IMAGE" == */* ]]; then
     say "загрузка образа $MFA_GATE_IMAGE:$MFA_GATE_VERSION"
-    if dc pull --quiet migrate "${SERVICES[@]}" postgres; then return 0; fi
+    local base=(postgres); [[ -z "${MFA_GATE_DATABASE_URL:-}" ]] || base=()   # со своей базой службы postgres нет, а образ нужен для копий
+    if dc pull --quiet migrate "${SERVICES[@]}" "${base[@]}" && postgres_image; then return 0; fi
     # нет доступа к реестру или версия ещё не опубликована — собрать можно только ту версию, что лежит в этом каталоге
     [[ "${MFA_GATE_NO_BUILD:-}" == 1 ]] && die "не удалось загрузить образ $MFA_GATE_IMAGE:$MFA_GATE_VERSION"
     [[ -f "$HERE/../server/Dockerfile" ]] || die "образ $MFA_GATE_IMAGE:$MFA_GATE_VERSION недоступен, исходников для сборки нет"
@@ -96,7 +119,7 @@ ensure_image() {
     say "локальная сборка образа $MFA_GATE_IMAGE:$MFA_GATE_VERSION"
   fi
   COMPOSE_PROGRESS=plain dc build migrate || die "сборка образа не удалась"
-  docker image inspect postgres:16-alpine >/dev/null 2>&1 || dc pull --quiet postgres || die "не удалось загрузить образ PostgreSQL"
+  postgres_image || die "не удалось загрузить образ PostgreSQL"
 }
 
 cmd_install() {
@@ -121,6 +144,7 @@ cmd_install() {
   mkdir -p "$DATA/postgres" "$DATA/secrets" "$BACKUPS"
   chmod 700 "$DATA/secrets" "$BACKUPS"
   if [[ ! -s "$DATA/secrets/master.key" ]]; then
+    [[ -z "${MFA_GATE_NODE:-}" ]] || die "скопируйте мастер-ключ с основного сервера в $DATA/secrets/master.key: с новым ключом данные общей базы не расшифровать"
     openssl rand -base64 32 > "$DATA/secrets/master.key"
     # каталог 0700 защищает ключ на хосте; сам файл читаем процессом контейнера (uid 10001)
     chmod 644 "$DATA/secrets/master.key"
@@ -132,7 +156,7 @@ cmd_install() {
   fi
   ensure_image
   say "запуск (миграции выполняются сервисом migrate перед стартом api/radius/worker)"
-  dc up -d || die "контейнеры не запустились: ./mfagatectl logs"
+  dc up -d || { dc logs --no-color --no-log-prefix --tail 5 migrate >&2 || true; die "контейнеры не запустились: ./mfagatectl logs"; }
   wait_healthy 180 || die "сервисы не стали healthy за 3 мин: ./mfagatectl status; ./mfagatectl logs"
   say "готово: панель $MFA_GATE_PUBLIC_URL/admin/"
   say "первый администратор: ./mfagatectl admin <логин>"
@@ -142,6 +166,7 @@ cmd_status() {
   load_env
   dc ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
   printf '\nверсия: %s, образ: %s\n' "$MFA_GATE_VERSION" "$MFA_GATE_IMAGE"
+  [[ -z "${MFA_GATE_DATABASE_URL:-}" ]] || printf 'сервер: %s, база своя\n' "${MFA_GATE_NODE:-основной}"
 }
 
 cmd_backup() {   # backup [метка] — pg_dump в каталог с манифестом; печатает путь
@@ -150,8 +175,8 @@ cmd_backup() {   # backup [метка] — pg_dump в каталог с мани
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
   dir="$BACKUPS/$ts-$label"
   mkdir -p "$dir"
-  dc exec -T postgres pg_dump -U mfagate -d mfagate -Fc > "$dir/db.dump" || { rm -rf "$dir"; die "pg_dump не выполнен (postgres запущен?)"; }
-  rev="$(dc exec -T postgres psql -U mfagate -d mfagate -tAc 'SELECT version_num FROM alembic_version' 2>/dev/null || echo unknown)"
+  pg pg_dump -Fc > "$dir/db.dump" || { rm -rf "$dir"; die "pg_dump не выполнен (база запущена?)"; }
+  rev="$(pg psql -tAc 'SELECT version_num FROM alembic_version' 2>/dev/null || echo unknown)"
   ( cd "$dir" && sha256sum db.dump > SHA256SUMS )
   printf 'version=%s\nschema=%s\ncreated=%s\nmaster_key_sha256=%s\n' "$MFA_GATE_VERSION" "$rev" "$ts" \
     "$(sha256sum "$DATA/secrets/master.key" | cut -c1-16)" > "$dir/manifest"
@@ -166,6 +191,7 @@ cmd_backup() {   # backup [метка] — pg_dump в каталог с мани
 
 cmd_restore() {   # restore <каталог копии>; второй аргумент — версия для отката
   load_env
+  primary_only "восстановление базы"
   local dir="${1:?укажите каталог резервной копии}"
   [[ -f "$dir/db.dump" && -f "$dir/manifest" ]] || die "$dir не похож на резервную копию MFA Gate"
   ( cd "$dir" && sha256sum -c --quiet SHA256SUMS ) || die "контрольная сумма копии не совпала"
@@ -173,6 +199,7 @@ cmd_restore() {   # restore <каталог копии>; второй аргум
   key_now="$(sha256sum "$DATA/secrets/master.key" | cut -c1-16)"
   key_then="$(grep '^master_key_sha256=' "$dir/manifest" | cut -d= -f2)"
   [[ "$key_now" == "$key_then" ]] || die "копия сделана с другим мастер-ключом: верните прежний data/secrets/master.key"
+  if [[ -n "${MFA_GATE_DATABASE_URL:-}" ]]; then restore_external "$dir" "${2:-}"; return; fi
   say "восстановление базы из $dir (сервисы работают, пока копия не загружена целиком)"
   dc exec -T -e PGOPTIONS='-c client_min_messages=warning' postgres psql -U mfagate -d postgres -qc 'DROP DATABASE IF EXISTS mfa_gate_restore' >/dev/null
   dc exec -T postgres psql -U mfagate -d postgres -qc 'CREATE DATABASE mfa_gate_restore' >/dev/null
@@ -190,6 +217,106 @@ cmd_restore() {   # restore <каталог копии>; второй аргум
   dc up -d
   wait_healthy 180 || die "после восстановления сервисы не стали healthy: ./mfagatectl logs"
   say "восстановлено; прежняя база сохранена как mfa_gate_prev"
+}
+
+restore_external() {   # своя база: права создавать базы может не быть, поэтому замена таблиц одной транзакцией
+  local dir="$1" sql; sql="$(mktemp)"
+  say "восстановление своей базы из $dir. Второй сервер на это время остановите: mfagatectl stop"
+  docker run --rm -i postgres:16-alpine pg_restore --no-owner --no-privileges -f - < "$dir/db.dump" > "$sql" || { rm -f "$sql"; die "копия не читается, база не тронута, сервисы не останавливались"; }
+  dc stop "${SERVICES[@]}"
+  if ! { printf '%s\n' "SET lock_timeout = '15s';" "DO \$\$ DECLARE t text; BEGIN FOR t IN SELECT format('%I.%I', schemaname, tablename) FROM pg_tables WHERE schemaname = 'public' LOOP EXECUTE 'DROP TABLE ' || t || ' CASCADE'; END LOOP; END \$\$;"
+         cat "$sql"; } | PGOPTIONS='-c client_min_messages=warning' pg psql -q -1 -v ON_ERROR_STOP=1 >/dev/null; then
+    rm -f "$sql"; dc up -d || true
+    die "восстановление не выполнено, база осталась прежней. Проверьте, что второй сервер остановлен, а таблицы принадлежат пользователю из MFA_GATE_DATABASE_URL"
+  fi
+  rm -f "$sql"
+  [[ -z "$2" ]] || { set_env MFA_GATE_VERSION "$2"; load_env; }
+  dc up -d
+  wait_healthy 180 || die "после восстановления сервисы не стали healthy: ./mfagatectl logs"
+  say "восстановлено"
+}
+
+cmd_external_db() {   # перенос данных из встроенной базы в свою PostgreSQL — первый шаг к двум серверам
+  load_env
+  [[ -z "${MFA_GATE_DATABASE_URL:-}" ]] || die "своя база уже подключена. Другой адрес — MFA_GATE_DATABASE_URL в .env, затем mfagatectl install"
+  local url tables backup
+  read -r -p "Адрес пустой базы PostgreSQL (postgresql://логин:пароль@db.example.org:5432/mfagate): " url || true
+  MFA_GATE_DATABASE_URL="$url"
+  db_password >/dev/null
+  postgres_image || die "не удалось загрузить образ PostgreSQL"
+  tables="$(pg psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'" < /dev/null)" || die "база не отвечает по этому адресу — ничего не изменено"
+  [[ "$tables" == 0 ]] || die "база не пустая (таблиц: $tables) — ничего не изменено. Нужна новая база"
+  MFA_GATE_DATABASE_URL=""
+  say "остановка сервисов и перенос данных"
+  dc stop "${SERVICES[@]}"
+  backup="$(cmd_backup external-db | tail -n1)" && [[ -f "$backup/db.dump" ]] || { dc up -d; die "копия не сделана — ничего не изменено"; }
+  dc stop postgres
+  set_env MFA_GATE_DATABASE_URL "'$url'"
+  if ! (cmd_restore "$backup"); then
+    set_env MFA_GATE_DATABASE_URL ""; load_env; dc up -d
+    die "перенос не удался — система снова на встроенной базе"
+  fi
+  load_env
+  dc --profile local-db rm -sf postgres >/dev/null
+  say "данные перенесены. Прежняя база осталась в $DATA/postgres, копия — $backup"
+  say "второй сервер: скопируйте на него .env и data/secrets/master.key и выполните mfagatectl node join <имя>"
+}
+
+cmd_node() {   # node join <имя> | leave | primary — второй сервер на общей базе
+  load_env
+  case "${1:-}" in
+    join)
+      local name="${2:?укажите короткое имя этого сервера: mfagatectl node join office2}"
+      [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || die "имя: до 20 строчных латинских букв, цифр и дефисов, получено: $name"
+      [[ -n "${MFA_GATE_DATABASE_URL:-}" ]] || die "в .env нет MFA_GATE_DATABASE_URL: на основном сервере выполните mfagatectl external-db и скопируйте его .env сюда"
+      [[ -s "$DATA/secrets/master.key" ]] || die "скопируйте мастер-ключ с основного сервера в $DATA/secrets/master.key"
+      if [[ -n "${MFA_GATE_VPN_HOST:-}${MFA_GATE_WEB_URL:-}" ]]; then
+        warn "VPN-шлюз, веб-шлюз и рабочие столы работают только на основном сервере — здесь они выключены"
+        set_env MFA_GATE_VPN_HOST ""; set_env MFA_GATE_WEB_URL ""; set_env MFA_GATE_DESKTOPS false
+      fi
+      set_env MFA_GATE_NODE "$name"
+      cmd_install
+      say "второй сервер «$name» работает. Добавьте его адрес на VPN-шлюзах запасным RADIUS-сервером с тем же секретом" ;;
+    leave)
+      [[ -n "${MFA_GATE_NODE:-}" ]] || die "это основной сервер. Команда выводит из работы второй"
+      dc stop radius worker
+      dc exec -T api python -m mfa_gate forget-node "$MFA_GATE_NODE" || warn "база недоступна: «Проверка системы» будет ждать этот сервер ещё 7 дней"
+      dc down --remove-orphans
+      say "сервер «$MFA_GATE_NODE» выведен из работы; общая база не тронута" ;;
+    primary)
+      [[ -n "${MFA_GATE_NODE:-}" ]] || die "это уже основной сервер"
+      dc stop radius worker
+      dc exec -T api python -m mfa_gate forget-node "$MFA_GATE_NODE" || die "база недоступна: mfagatectl diagnose"
+      set_env MFA_GATE_NODE ""; load_env
+      dc up -d
+      wait_healthy 180 || die "сервисы не стали healthy: mfagatectl logs"
+      say "теперь этот сервер основной. Прежний верните в работу только вторым: mfagatectl node join <имя>" ;;
+    *) die "использование: mfagatectl node join <имя> | leave | primary" ;;
+  esac
+}
+
+cmd_metrics() {   # metrics on [порт] [адрес] | off | status — метрики Prometheus на отдельном порту
+  load_env
+  case "${1:-status}" in
+    on)
+      local port="${2:-${MFA_GATE_METRICS_PORT:-9185}}" bind="${3:-${MFA_GATE_METRICS_BIND:-127.0.0.1}}"
+      [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( port >= 1 && port <= 65535 )) || die "порт от 1 до 65535, получено: $port"
+      [[ "$bind" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "нужен адрес IPv4 этого сервера, получено: $bind"
+      [[ "$port" == "${MFA_GATE_METRICS_PORT:-}" ]] || port_free "$bind" "$port" tcp || die "порт $port/tcp занят другой программой — укажите свободный: mfagatectl metrics on 9186"
+      set_env MFA_GATE_METRICS_PORT "$port"; set_env MFA_GATE_METRICS_BIND "$bind"
+      load_env
+      dc up -d || die "контейнеры не запустились: mfagatectl logs api"
+      wait_healthy 120 || die "сервисы не запустились: mfagatectl logs api"
+      say "метрики: http://$bind:$port/metrics. Примеры оповещений и панели — $HERE/monitoring"
+      [[ "$bind" == 127.* ]] || warn "пароля у этого порта нет: межсетевым экраном разрешите его только серверу мониторинга" ;;
+    off)
+      [[ -n "${MFA_GATE_METRICS_PORT:-}" ]] || { say "метрики не включены"; return 0; }
+      set_env MFA_GATE_METRICS_PORT ""; load_env
+      dc up -d
+      say "метрики выключены" ;;
+    status) if [[ -z "${MFA_GATE_METRICS_PORT:-}" ]]; then say "метрики не включены: sudo mfagatectl metrics on [порт] [адрес]"; else say "http://$MFA_GATE_METRICS_BIND:$MFA_GATE_METRICS_PORT/metrics"; fi ;;
+    *) die "использование: mfagatectl metrics on [порт] [адрес] | off | status" ;;
+  esac
 }
 
 cmd_auto_backup() {   # auto-backup on [ЧЧ:ММ] | off | status — ежедневная копия таймером systemd
@@ -242,6 +369,14 @@ cmd_update() {   # update [версия]; без версии — последн
   # иначе сведения для отката затёрлись бы: «прежней» стала бы эта же версия
   [[ "$target" != "$previous" ]] || { say "версия $target уже установлена — ничего не изменено (перезапуск и миграции: mfagatectl install)"; return 0; }
   say "обновление $previous → $target"
+  if [[ -n "${MFA_GATE_NODE:-}" ]]; then   # схему и копию базы ведёт основной сервер
+    set_env MFA_GATE_VERSION "$target"; load_env
+    if (ensure_image) && dc up -d --remove-orphans && wait_healthy 180; then say "обновлено до $target"; return 0; fi
+    dc logs --no-color --no-log-prefix --tail 5 migrate >&2 || true
+    set_env MFA_GATE_VERSION "$previous"; load_env; dc up -d || true
+    die "обновление отменено, на этом сервере версия $previous. Сначала обновляется основной сервер"
+  fi
+  [[ -z "${MFA_GATE_DATABASE_URL:-}" ]] || warn "если есть второй сервер: остановите его на время обновления (mfagatectl stop), затем обновите до той же версии"
   say "резервная копия перед обновлением"
   backup="$(cmd_backup "pre-$target" | tail -n1)"
   printf 'previous=%s\nbackup=%s\n' "$previous" "$backup" > "$BACKUPS/last-update"
@@ -262,6 +397,7 @@ cmd_update() {   # update [версия]; без версии — последн
 
 cmd_rollback() {   # возврат к версии и копии из последнего update
   load_env
+  primary_only "откат"
   [[ -f "$BACKUPS/last-update" ]] || die "нет сведений о последнем обновлении ($BACKUPS/last-update)"
   local previous backup
   previous="$(grep '^previous=' "$BACKUPS/last-update" | cut -d= -f2)"
@@ -269,6 +405,7 @@ cmd_rollback() {   # возврат к версии и копии из посл�
   # прежний образ не знает о внутреннем порте и открыл бы панель на порту телефонов, который может быть доступен из интернета
   [[ -z "${MFA_GATE_INTERNAL_PORT:-}" || "$(printf '%s\n' 0.8.2 "$previous" | sort -V | head -n1)" == 0.8.2 ]] \
     || die "в версии $previous нет внутреннего порта: панель открылась бы на порту $MFA_GATE_HTTP_PORT. Закройте его из интернета, выполните mfagatectl internal-port off и повторите откат"
+  [[ -z "${MFA_GATE_DATABASE_URL:-}" || "$(printf '%s\n' 0.9.0 "$previous" | sort -V | head -n1)" == 0.9.0 ]] || die "версия $previous не умеет работать со своей базой"
   say "откат на $previous с восстановлением $backup (миграции вперёд необратимы — база возвращается из копии)"
   if [[ -n "${MFA_GATE_VPN_HOST:-}" && "$(printf '%s\n' 0.5.0 "$previous" | sort -V | head -n1)" != 0.5.0 ]]; then
     warn "в версии $previous нет VPN-шлюза — он выключается"
@@ -284,7 +421,7 @@ cmd_rollback() {   # возврат к версии и копии из посл�
     cmd_ldap_proxy off
   fi
   (MFA_GATE_VERSION="$previous"; ensure_image) || die "образ $previous недоступен — ничего не изменено"
-  dc up -d --no-deps postgres
+  [[ -n "${MFA_GATE_DATABASE_URL:-}" ]] || dc up -d --no-deps postgres
   cmd_restore "$backup" "$previous"
 }
 
@@ -292,6 +429,7 @@ cmd_vpn() {   # vpn on <адрес> [порт] [udp|tcp] | off | status — вс
   load_env
   case "${1:-status}" in
     on)
+      primary_only "VPN-шлюз"
       local host="${2:?укажите внешний адрес, к которому будут подключаться сотрудники: mfagatectl vpn on vpn.example.org}"
       local port="${3:-${MFA_GATE_VPN_PORT:-1194}}" proto="${4:-${MFA_GATE_VPN_PROTO:-udp}}"
       [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "нужно имя сервера или адрес IPv4 без http:// и порта, получено: $host"
@@ -326,6 +464,7 @@ cmd_web() {   # web on <адрес кабинета> [порт] [acme|files|inte
   load_env
   case "${1:-status}" in
     on)
+      primary_only "веб-шлюз"
       local url="${2:-${MFA_GATE_WEB_URL:-}}" port="${3:-${MFA_GATE_WEB_PORT:-443}}" tls="${4:-${MFA_GATE_WEB_TLS:-acme}}" free=1
       [[ -n "$url" ]] || die "укажите внешнее имя кабинета: mfagatectl web on gate.example.org"
       url="${url#https://}"; url="${url%/}"
@@ -488,10 +627,11 @@ cmd_diagnose() {   # сводка в терминал + архив для под
       || echo "WARN нет резервных копий за последние 7 дней: sudo mfagatectl auto-backup on"
   } 2>&1 | tee "$tmp/summary.txt"
   for svc in "${SERVICES[@]}" migrate postgres; do dc logs --no-color --tail 300 "$svc" > "$tmp/$svc.log" 2>&1 || true; done
-  sed -E 's/^([A-Z_]*(PASSWORD|SECRET|KEY)[A-Z_]*)=.*/\1=***/' "$ENV_FILE" > "$tmp/env.masked"
+  sed -E 's/^([A-Z_]*(PASSWORD|SECRET|KEY|DATABASE_URL)[A-Z_]*)=.*/\1=***/' "$ENV_FILE" > "$tmp/env.masked"
   # защита от утечки: значения секретов не должны встречаться ни в одном файле архива
-  local secret
-  for secret in "$POSTGRES_PASSWORD" "$(cat "$DATA/secrets/master.key")"; do
+  local secret own=""
+  [[ -z "${MFA_GATE_DATABASE_URL:-}" ]] || own="$(db_password)"
+  for secret in "$own" "$POSTGRES_PASSWORD" "$(cat "$DATA/secrets/master.key")"; do
     if [[ -n "$secret" ]] && grep -rqF -- "$secret" "$tmp"; then rm -rf "$tmp"; die "в диагностике найден секрет — архив не создан"; fi
   done
   tar -C "$tmp" -czf "$out" . && rm -rf "$tmp" && chmod 600 "$out"
@@ -517,6 +657,7 @@ cmd_uninstall() {   # uninstall [--purge] — остановить и удали
     rm -f "$ENV_FILE"
     [[ "$(readlink -f /usr/local/bin/mfagatectl 2>/dev/null)" != "$HERE/mfagatectl" ]] || rm -f /usr/local/bin/mfagatectl
     docker image rm "$MFA_GATE_IMAGE:$MFA_GATE_VERSION" >/dev/null 2>&1 || true
+    [[ -z "${MFA_GATE_DATABASE_URL:-}" ]] || warn "своя база PostgreSQL не тронута — удалите её отдельно, если она больше не нужна"
     say "MFA Gate удалён вместе с данными. Docker и файлы программы остались: $(realpath "$HERE/..")"
   else
     cmd_auto_backup off
@@ -536,6 +677,9 @@ usage() {
   desktops on | off | status   Windows (RDP) и Linux (SSH) в браузере, через веб-шлюз
   ldap-proxy on [порт LDAPS] [порт LDAP] | off | status   второй фактор для программ, которые проверяют вход по LDAP
   internal-port on [порт] [адрес] | off | status   кабинет и панель на отдельном внутреннем порту, основной — только для телефонов
+  metrics on [порт] [адрес] | off | status   метрики Prometheus (без пароля; по умолчанию 127.0.0.1:9185)
+  external-db             перенести данные в свою PostgreSQL (нужна для двух серверов); адрес спросит
+  node join <имя> | leave | primary   второй сервер на общей базе: подключить этот, вывести, сделать основным
   restart [сервис]        перезапуск (api, radius, worker, vpn, web, ldap-proxy, postgres)
   status                  состояние контейнеров и версия
   logs [сервис]           журналы (последние 200 строк, -f для слежения: logs api -f)
@@ -570,6 +714,9 @@ main() {
     desktops) cmd_desktops "$@" ;;
     ldap-proxy) cmd_ldap_proxy "$@" ;;
     internal-port) cmd_internal_port "$@" ;;
+    metrics) cmd_metrics "$@" ;;
+    external-db) cmd_external_db ;;
+    node) cmd_node "$@" ;;
     check-update) cmd_check_update ;;
     backup) cmd_backup "${1:-manual}" ;;
     auto-backup) cmd_auto_backup "$@" ;;

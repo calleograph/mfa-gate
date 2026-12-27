@@ -22,7 +22,7 @@ from ..config import settings
 from ..db import sessionmaker
 from ..models import AdminSession, AuditEvent, AuthRequest, Device, Heartbeat, MessengerLink, NotifyDigest, NotifyOutbox, SecurityKey, Setting, TotpFactor, User
 from ..security.crypto import box
-from . import events, messenger
+from . import cluster, events, messenger
 from .audit import audit
 from .delivery import DeliveryError, Mail, Syslog, check_email, letter, smtp_open, smtp_send, syslog_line, syslog_send
 
@@ -558,6 +558,9 @@ def transitions(state: dict[str, int], bad: dict[str, str]) -> tuple[dict[str, i
 async def monitor() -> None:
     from . import health   # noqa: PLC0415 — health сам показывает состояние уведомлений
     async with sessionmaker()() as session:
+        # проверки зависят от настроек и сети узла: чередуясь, два узла сообщали бы то о сбое, то о восстановлении
+        if settings().node and await cluster.primary_alive(session):
+            return
         alerts = await load(session, Alerts)
         if not alerts.enabled or "service" not in alerts.events or not await session.scalar(select(func.pg_try_advisory_xact_lock(LOCK_MONITOR))):
             return
