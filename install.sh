@@ -212,7 +212,11 @@ step "Проверка работы"
 http_host="$MFA_GATE_HTTP_BIND"; [[ "$http_host" == 0.0.0.0 || "$http_host" == "[::]" ]] && http_host=127.0.0.1
 ready="$(curl -fsS --max-time 10 "http://$http_host:$MFA_GATE_HTTP_PORT/health/ready" 2>>"$LOG" || true)"
 [[ "$ready" == *'"ok"'* ]] && ok "API отвечает: $ready" || fail "API не отвечает на /health/ready" "sudo $CTL logs api"
-curl -fsS --max-time 10 "http://$http_host:$MFA_GATE_HTTP_PORT/admin/" 2>>"$LOG" | grep -q "MFA Gate" && ok "панель администратора открывается" \
+panel="$http_host:$MFA_GATE_HTTP_PORT"
+if [[ -n "${MFA_GATE_INTERNAL_PORT:-}" ]]; then
+  panel="${MFA_GATE_INTERNAL_BIND:-0.0.0.0}:$MFA_GATE_INTERNAL_PORT"; panel="${panel/#0.0.0.0:/127.0.0.1:}"
+fi
+curl -fsS --max-time 10 "http://$panel/admin/" 2>>"$LOG" | grep -q "MFA Gate" && ok "панель администратора открывается" \
   || fail "панель не открывается" "sudo $CTL logs api"
 ss -H -lun "sport = :$MFA_GATE_RADIUS_PORT" | grep -q . && ok "RADIUS слушает UDP $MFA_GATE_RADIUS_PORT" || fail "RADIUS не слушает порт $MFA_GATE_RADIUS_PORT" "sudo $CTL logs radius"
 ln -sf "$CTL" /usr/local/bin/mfagatectl && ok "команда управления: mfagatectl (status, logs, update, backup, diagnose …)"

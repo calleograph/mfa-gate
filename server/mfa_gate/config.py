@@ -8,6 +8,8 @@ from typing import Literal
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+INTERNAL_PORT = 8081   # внутренний порт в контейнере; на хосте — MFA_GATE_INTERNAL_PORT (deploy/compose.internal.yml)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MFA_GATE_", extra="ignore")
@@ -18,7 +20,7 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8080"   # внутренний адрес портала сотрудника и панели (/admin/)
     device_url: str = ""          # внешний адрес Device API для телефонов (в QR привязки); пусто — как public_url
     server_name: str = "MFA Gate"
-    version: str = "0.8.1"
+    version: str = "0.8.2"
 
     # сколько ждать ответа на push; шлюзу нужен RADIUS-таймаут больше этого значения (рекомендуется >= 60 с)
     push_timeout: int = 45
@@ -60,6 +62,7 @@ class Settings(BaseSettings):
     auth_request_retention_days: int = 180
 
     published_http: str = ""      # адрес:порт хоста для HTTP и RADIUS — только для экрана «Адреса»
+    published_internal: str = ""  # адрес:порт хоста внутреннего порта; задан — кабинет, панель и REST API только на нём (docs/adr/0022)
     published_radius: str = ""
 
     log_level: str = "INFO"

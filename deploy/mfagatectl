@@ -27,6 +27,7 @@ OVERRIDE_FILE="$HERE/compose.override.yml"
 export COMPOSE_PROGRESS="${COMPOSE_PROGRESS:-quiet}"   # без десятков строк о каждом контейнере; ошибки видны
 dc() {
   local files=(-f "$COMPOSE_FILE"); [[ -f "$OVERRIDE_FILE" ]] && files+=(-f "$OVERRIDE_FILE")
+  [[ -n "${MFA_GATE_INTERNAL_PORT:-}" ]] && files+=(-f "$HERE/compose.internal.yml")
   [[ -n "${MFA_GATE_VPN_HOST:-}" ]] && files+=(--profile vpn)
   docker compose --project-directory "$HERE" --env-file "$ENV_FILE" "${files[@]}" -p "$COMPOSE_PROJECT_NAME" "$@"
 }
@@ -125,7 +126,7 @@ cmd_install() {
   say "запуск (миграции выполняются сервисом migrate перед стартом api/radius/worker)"
   dc up -d || die "контейнеры не запустились: ./mfagatectl logs"
   wait_healthy 180 || die "сервисы не стали healthy за 3 мин: ./mfagatectl status; ./mfagatectl logs"
-  say "готово: панель http://$MFA_GATE_HTTP_BIND:$MFA_GATE_HTTP_PORT (снаружи — через reverse proxy на $MFA_GATE_PUBLIC_URL)"
+  say "готово: панель $MFA_GATE_PUBLIC_URL/admin/"
   say "первый администратор: ./mfagatectl admin <логин>"
 }
 
@@ -257,6 +258,9 @@ cmd_rollback() {   # возврат к версии и копии из посл�
   local previous backup
   previous="$(grep '^previous=' "$BACKUPS/last-update" | cut -d= -f2)"
   backup="$(grep '^backup=' "$BACKUPS/last-update" | cut -d= -f2)"
+  # прежний образ не знает о внутреннем порте и открыл бы панель на порту телефонов, который может быть доступен из интернета
+  [[ -z "${MFA_GATE_INTERNAL_PORT:-}" || "$(printf '%s\n' 0.8.2 "$previous" | sort -V | head -n1)" == 0.8.2 ]] \
+    || die "в версии $previous нет внутреннего порта: панель открылась бы на порту $MFA_GATE_HTTP_PORT. Закройте его из интернета, выполните mfagatectl internal-port off и повторите откат"
   say "откат на $previous с восстановлением $backup (миграции вперёд необратимы — база возвращается из копии)"
   if [[ -n "${MFA_GATE_VPN_HOST:-}" && "$(printf '%s\n' 0.5.0 "$previous" | sort -V | head -n1)" != 0.5.0 ]]; then
     warn "в версии $previous нет VPN-шлюза — он выключается"
@@ -298,6 +302,50 @@ cmd_vpn() {   # vpn on <адрес> [порт] [udp|tcp] | off | status — вс
       if [[ -z "${MFA_GATE_VPN_HOST:-}" ]]; then say "VPN-шлюз не включён: sudo mfagatectl vpn on <внешний адрес>"; return 0; fi
       say "$MFA_GATE_VPN_HOST:$MFA_GATE_VPN_PORT/$MFA_GATE_VPN_PROTO"; dc ps vpn --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}' ;;
     *) die "использование: mfagatectl vpn on <адрес> [порт] [udp|tcp] | off | status" ;;
+  esac
+}
+
+cmd_internal_port() {   # internal-port on [порт] [адрес] | off | status — кабинет и панель на отдельном порту, основной отвечает только телефонам
+  load_env
+  local public="$MFA_GATE_PUBLIC_URL" base
+  case "${1:-status}" in
+    on)
+      local port="${2:-${MFA_GATE_INTERNAL_PORT:-8443}}" bind="${3:-${MFA_GATE_INTERNAL_BIND:-0.0.0.0}}" from="${MFA_GATE_INTERNAL_PORT:-$MFA_GATE_HTTP_PORT}"
+      [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( port >= 1 && port <= 65535 )) || die "порт от 1 до 65535, получено: $port"
+      [[ "$bind" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "нужен адрес IPv4 этого сервера, получено: $bind"
+      [[ "$port" != "$MFA_GATE_HTTP_PORT" ]] || die "порт $port уже занят телефонами — укажите другой: mfagatectl internal-port on 8443"
+      [[ "$port" == "${MFA_GATE_INTERNAL_PORT:-}" ]] || port_free "$bind" "$port" tcp || die "порт $port/tcp занят другой программой — укажите свободный: mfagatectl internal-port on 8444"
+      # без прокси адрес кабинета меняется вместе с портом, а телефоны остаются на прежнем: привязывать их заново не нужно
+      if [[ "$public" == http://*":$from" ]]; then
+        base="${public%":$from"}"
+        [[ -n "${MFA_GATE_DEVICE_URL:-}" ]] || set_env MFA_GATE_DEVICE_URL "$base:$MFA_GATE_HTTP_PORT"
+        set_env MFA_GATE_PUBLIC_URL "$base:$port"
+      fi
+      set_env MFA_GATE_INTERNAL_PORT "$port"; set_env MFA_GATE_INTERNAL_BIND "$bind"
+      load_env
+      dc up -d || die "контейнеры не запустились: mfagatectl logs api"
+      wait_healthy 120 || die "сервисы не запустились: mfagatectl logs api"
+      say "кабинет и панель: порт $port, адрес $MFA_GATE_PUBLIC_URL — его в интернет не открывайте"
+      say "порт $MFA_GATE_HTTP_PORT отвечает только телефонам (/api/device/) — его можно публиковать через HTTPS-прокси"
+      [[ "$public" != https://* ]] || warn "на прокси для $public замените порт $from на $port, иначе кабинет и панель не откроются" ;;
+    off)
+      [[ -n "${MFA_GATE_INTERNAL_PORT:-}" ]] || { say "внутренний порт не включён"; return 0; }
+      local was="$MFA_GATE_INTERNAL_PORT"
+      if [[ "$public" == http://*":$was" ]]; then
+        base="${public%":$was"}:$MFA_GATE_HTTP_PORT"
+        set_env MFA_GATE_PUBLIC_URL "$base"
+        [[ "${MFA_GATE_DEVICE_URL:-}" != "$base" ]] || set_env MFA_GATE_DEVICE_URL ""
+      fi
+      set_env MFA_GATE_INTERNAL_PORT ""
+      load_env
+      dc up -d || die "контейнеры не запустились: mfagatectl logs api"
+      wait_healthy 120 || die "сервисы не запустились: mfagatectl logs api"
+      warn "порт $MFA_GATE_HTTP_PORT снова открывает кабинет и панель — проверьте, что он не доступен из интернета"
+      [[ "$public" != https://* ]] || warn "на прокси для $public замените порт $was на $MFA_GATE_HTTP_PORT" ;;
+    status)
+      if [[ -z "${MFA_GATE_INTERNAL_PORT:-}" ]]; then say "внутренний порт не включён: кабинет, панель и телефоны на порту $MFA_GATE_HTTP_PORT"
+      else say "кабинет и панель: ${MFA_GATE_INTERNAL_BIND:-0.0.0.0}:$MFA_GATE_INTERNAL_PORT ($public); телефоны: порт $MFA_GATE_HTTP_PORT"; fi ;;
+    *) die "использование: mfagatectl internal-port on [порт] [адрес] | off | status" ;;
   esac
 }
 
@@ -366,6 +414,7 @@ usage() {
   install                 первая установка или повторная (идемпотентно)
   start | stop            запуск / остановка всех сервисов
   vpn on <адрес> [порт] [udp|tcp] | off | status   встроенный VPN-шлюз
+  internal-port on [порт] [адрес] | off | status   кабинет и панель на отдельном внутреннем порту, основной — только для телефонов
   restart [сервис]        перезапуск (api, radius, worker, vpn, postgres)
   status                  состояние контейнеров и версия
   logs [сервис]           журналы (последние 200 строк, -f для слежения: logs api -f)
@@ -396,6 +445,7 @@ main() {
     update) cmd_update "$@" ;;
     rollback) cmd_rollback ;;
     vpn) cmd_vpn "$@" ;;
+    internal-port) cmd_internal_port "$@" ;;
     check-update) cmd_check_update ;;
     backup) cmd_backup "${1:-manual}" ;;
     auto-backup) cmd_auto_backup "$@" ;;

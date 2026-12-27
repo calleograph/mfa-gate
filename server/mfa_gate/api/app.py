@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from ..config import settings
+from ..config import INTERNAL_PORT, settings
 from ..db import sessionmaker
 from ..services import events
 from . import auth, device, manage, portal, sso
@@ -56,6 +56,14 @@ def create_app() -> FastAPI:
     async def device_host_only(request: Request, call_next):
         # внешний адрес телефонов отдаёт только Device API: ошибка в конфигурации прокси не откроет портал и панель из интернета
         if split_hosts and (request.headers.get("host") or "").split(":")[0].rstrip(".").lower() == device_host \
+                and not request.url.path.startswith(("/api/device/", "/health/")):
+            return JSONResponse({"code": "not_found", "message": "Не найдено"}, status_code=404)
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def internal_port_only(request: Request, call_next):
+        # порт берётся из самого соединения: заголовком Host или X-Forwarded-* его не подделать
+        if cfg.published_internal and (request.scope.get("server") or (None, None))[1] != INTERNAL_PORT \
                 and not request.url.path.startswith(("/api/device/", "/health/")):
             return JSONResponse({"code": "not_found", "message": "Не найдено"}, status_code=404)
         return await call_next(request)

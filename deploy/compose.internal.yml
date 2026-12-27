@@ -1,0 +1,8 @@
+# Подключается mfagatectl, когда включён внутренний порт (mfagatectl internal-port on). Внутри контейнера он всегда 8081:
+# сервер различает порты по соединению, а не по заголовкам запроса (docs/adr/0022).
+services:
+  api:
+    environment:
+      MFA_GATE_PUBLISHED_INTERNAL: ${MFA_GATE_INTERNAL_BIND:-0.0.0.0}:${MFA_GATE_INTERNAL_PORT:?}
+    ports:
+      - "${MFA_GATE_INTERNAL_BIND:-0.0.0.0}:${MFA_GATE_INTERNAL_PORT:?}:8081"
