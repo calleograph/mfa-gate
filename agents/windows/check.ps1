@@ -26,6 +26,13 @@ try {
   Check ($acl.Count -eq 2) "настройки видят только SYSTEM и администраторы: $acl"
   $object = [Activator]::CreateInstance([Type]::GetTypeFromCLSID([Guid]$clsid))
   Check ($null -ne $object) 'библиотека поставщика загружается'
+  $login = Get-ItemProperty 'HKLM:\SOFTWARE\MFA Gate\Login'
+  Check ($login.Console + $login.Smartcard + $login.UAC -eq 0) 'без ключей консоль, UAC и смарт-карты не затронуты'
+  & $Exe setup --console mfa --uac mfa --allow-smartcard
+  $login = Get-ItemProperty 'HKLM:\SOFTWARE\MFA Gate\Login'
+  Check ($LASTEXITCODE -eq 0 -and $login.Console -eq 1 -and $login.Smartcard -eq 1 -and $login.UAC -eq 1) 'ключи --console, --uac и --allow-smartcard записаны'
+  & $Exe test
+  Check ($LASTEXITCODE -eq 0) 'test видит включённый второй фактор'
   & "$env:ProgramFiles\MFA Gate\mfa-gate-login.exe" remove
   Check ($LASTEXITCODE -eq 0 -and -not (Test-Path $filter) -and -not (Test-Path "$auth\Credential Providers\$clsid")) 'remove вернул обычный вход'
 } finally { Stop-Job $server; Remove-Job $server -Force }

@@ -19,9 +19,9 @@ func configPath() string {
 	return "/etc/mfa-gate/login.conf"
 }
 
-// ask — один вход. Код возврата: 0 — пустить, 1 — отказать.
-func ask() int {
-	t := &caller{bufio.NewReader(os.Stdin), os.Stdout}
+// ask — один вход. local — пароль уже проверен системой, auto — вопросы задать нельзя. Код возврата: 0 — пустить, 1 — отказать.
+func ask(args []string) int {
+	t := &caller{bufio.NewReader(os.Stdin), os.Stdout, has(args, "auto")}
 	user, _ := t.line()
 	source, _ := t.line()
 	password, err := t.line()
@@ -30,7 +30,10 @@ func ask() int {
 	}
 	cfg, err := loadConfig(configPath())
 	if err == nil {
-		if cfg.Password == "local" && cfg.skipped(user) {
+		if has(args, "local") { // этой службе пароль проверяет сама система, что бы ни стояло в настройках
+			cfg.Password = "local"
+		}
+		if cfg.Password == "local" && cfg.exempt(user, source) {
 			t.say("OK", "skip")
 			return 0
 		}
@@ -61,7 +64,7 @@ func main() {
 	}
 	switch cmd {
 	case "ask":
-		os.Exit(ask())
+		os.Exit(ask(os.Args[2:]))
 	case "setup", "remove", "test":
 		if err := manage(cmd, os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "ошибка:", err)

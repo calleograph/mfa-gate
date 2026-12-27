@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
@@ -24,11 +26,13 @@ type answer struct {
 }
 
 var errNotFound = errors.New("запрос не найден")
+var errNoCode = errors.New("Здесь нельзя ввести код: подключите в личном кабинете телефон, Telegram или MAX")
 var errUnavailable = errors.New("сервер MFA Gate не отвечает")
 
 type client struct {
 	cfg  *Config
 	http *http.Client
+	urls []string // первым — тот, который ответил
 }
 
 func newClient(cfg *Config) (*client, error) {
@@ -38,18 +42,31 @@ func newClient(cfg *Config) (*client, error) {
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-	tr.Proxy = nil // переменные окружения входящего пользователя не должны уводить запрос
+	tr.Proxy = nil           // переменные окружения входящего пользователя не должны уводить запрос
+	if len(cfg.urls()) > 1 { // иначе до запасного адреса не дойти: sshd ждёт вход две минуты
+		tr.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+	}
 	return &client{cfg, &http.Client{Transport: tr, Timeout: 40 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, cfg.urls()}, nil
 }
 
-func (c *client) call(method, path string, body any) (*answer, error) {
+func (c *client) call(method, path string, body any) (a *answer, err error) {
+	for i, base := range c.urls {
+		if a, err = c.callOne(base, method, path, body); !errors.Is(err, errUnavailable) {
+			c.urls[0], c.urls[i] = c.urls[i], c.urls[0]
+			return a, err
+		}
+	}
+	return nil, err
+}
+
+func (c *client) callOne(base, method, path string, body any) (*answer, error) {
 	var in io.Reader
 	if body != nil {
 		raw, _ := json.Marshal(body)
 		in = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, c.cfg.URL+"/api/v1/"+path, in)
+	req, err := http.NewRequest(method, base+"/api/v1/"+path, in)
 	if err != nil {
 		return nil, err
 	}
@@ -82,8 +99,9 @@ func (c *client) call(method, path string, body any) (*answer, error) {
 // Разговор с модулем PAM или поставщиком входа Windows — строками UTF-8.
 // Вход: логин, адрес, пароль (пустая строка, если не нужен). Выход: «ASK способы\tтекст» (в ответ приходит строка), «INFO текст», «OK», «DENY текст».
 type caller struct {
-	in  *bufio.Reader
-	out io.Writer
+	in   *bufio.Reader
+	out  io.Writer
+	auto bool // экран входа не умеет спрашивать: способ выбираем сами
 }
 
 func (t *caller) line() (string, error) {
@@ -96,6 +114,14 @@ func (t *caller) say(verb, text string) {
 }
 
 func (t *caller) ask(methods []string, text string) (string, error) {
+	if t.auto {
+		for _, m := range methods {
+			if m != "totp" {
+				return m, nil
+			}
+		}
+		return "", errNoCode
+	}
 	t.say("ASK", strings.Join(methods, ",")+"\t"+text)
 	s, err := t.line()
 	return strings.TrimSpace(s), err
@@ -145,8 +171,8 @@ const attempts = 3 // сколько раз можно ошибиться в к�
 func login(c *client, t *caller, user, source, password string) error {
 	host, _ := os.Hostname()
 	body := map[string]any{"login": user, "client_name": host, "choose": true}
-	if source != "" {
-		body["source_ip"] = source
+	if a, err := netip.ParseAddr(strings.TrimPrefix(source, "?")); err == nil { // sshd с UseDNS и login называют имя узла, а не адрес
+		body["source_ip"] = a.Unmap().WithZone("").String()
 	}
 	if c.cfg.Password == "mfa-gate" {
 		if password == "" {
@@ -167,6 +193,9 @@ func login(c *client, t *caller, user, source, password string) error {
 					text = choiceText(methods)
 				}
 				typed, rerr := t.ask(methods, text)
+				if errors.Is(rerr, errNoCode) {
+					return rerr
+				}
 				if rerr != nil {
 					return errors.New("Вход прерван")
 				}

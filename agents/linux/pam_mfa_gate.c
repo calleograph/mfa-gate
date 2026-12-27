@@ -1,11 +1,14 @@
-/* pam_mfa_gate.so — второй фактор MFA Gate для SSH.
+/* pam_mfa_gate.so — второй фактор MFA Gate для входа в Linux.
  *
  * Модуль только ведёт разговор с человеком: спрашивает и показывает то, что скажет помощник mfa-gate-login (сеть, TLS, настройки — в нём).
- * Аргументы: after_key — спрашивать только после входа по ключу SSH (иначе PAM_IGNORE); password — самому спросить пароль для проверки в MFA Gate.
+ * Аргументы: after_key — спрашивать только после входа по ключу SSH (иначе PAM_IGNORE); password — самому спросить пароль для проверки в MFA Gate;
+ * caller — подтверждает тот, кто запустил команду (su), а не тот, чьи права он получает; auto — экран входа не умеет задавать вопросы;
+ * failed — отметка «пароль не подошёл»: следующий вызов откажет, никого не беспокоя (см. gateText в setup_linux.go).
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <security/pam_appl.h>
 #include <security/pam_ext.h>
 #include <security/pam_modules.h>
@@ -13,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <syslog.h>
@@ -24,14 +28,14 @@
 
 /* Помощник получает чистое окружение: переменные входящего пользователя не должны влиять на TLS и сеть. Причину отказа
  * в syslog пишет сам модуль. */
-static pid_t start(int *io)
+static pid_t start(int *io, const char *local, const char *autop)
 {
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv))
         return -1;
     pid_t pid = fork();
     if (pid == 0) {
-        char *argv[] = {HELPER, "ask", NULL}, *envp[] = {"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", NULL};
+        char *argv[] = {HELPER, "ask", (char *)(local ? local : autop), (char *)(local ? autop : NULL), NULL}, *envp[] = {"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", NULL};
         int null = open("/dev/null", O_WRONLY);
         dup2(sv[1], 0);
         dup2(sv[1], 1);
@@ -39,6 +43,10 @@ static pid_t start(int *io)
         for (int fd = 3; fd < 1024; fd++)
             close(fd);
         signal(SIGPIPE, SIG_DFL);
+        /* su и sudo запускает обычный пользователь: нехватка файлов не должна сойти за недоступный MFA Gate, а сигналы — дойти до помощника */
+        const struct rlimit files = {1024, 1024};
+        if (geteuid() == 0 && (setrlimit(RLIMIT_NOFILE, &files) || setresuid(0, 0, 0)))
+            _exit(127);
         execve(HELPER, argv, envp);
         _exit(127);
     }
@@ -77,10 +85,20 @@ static int put_line(int io, const char *s)
 PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv)
 {
     const char *user = NULL, *rhost = NULL, *password = NULL;
-    int after_key = 0, ask_password = 0, io = -1, rc = PAM_AUTH_ERR, status;
+    const void *failed = NULL;
+    int after_key = 0, ask_password = 0, caller = 0, ask_auto = 0, io = -1, rc = PAM_AUTH_ERR, status;
     (void)flags;
     for (int i = 0; i < argc; i++)
-        after_key |= !strcmp(argv[i], "after_key"), ask_password |= !strcmp(argv[i], "password");
+        after_key |= !strcmp(argv[i], "after_key"), ask_password |= !strcmp(argv[i], "password"),
+            caller |= !strcmp(argv[i], "caller"), ask_auto |= !strcmp(argv[i], "auto");
+    if (argc && !strcmp(argv[0], "failed")) {
+        pam_set_data(pamh, "mfa_gate_failed", pamh, NULL);
+        return PAM_AUTH_ERR;
+    }
+    if (pam_get_data(pamh, "mfa_gate_failed", &failed) == PAM_SUCCESS && failed) {
+        pam_set_data(pamh, "mfa_gate_failed", NULL, NULL); /* sudo и login повторяют вход с тем же описателем */
+        return PAM_AUTH_ERR;
+    }
     if (after_key) {
         const char *how = pam_getenv(pamh, "SSH_AUTH_INFO_0");
         if (!how || strncmp(how, "publickey ", 10))
@@ -88,13 +106,18 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
     }
     if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS || !user || !*user)
         return PAM_USER_UNKNOWN;
+    if (caller) { /* по uid, а не по PAM_RUSER: его заполняет не всякая su */
+        struct passwd *me = getpwuid(getuid());
+        if (!me || !(user = strdupa(me->pw_name)))
+            return PAM_USER_UNKNOWN;
+    }
     pam_get_item(pamh, PAM_RHOST, (const void **)&rhost);
     if (ask_password && pam_get_authtok(pamh, PAM_AUTHTOK, &password, NULL) != PAM_SUCCESS)
         return PAM_AUTH_ERR;
 
     struct sigaction dfl = {.sa_handler = SIG_DFL}, old;
     sigaction(SIGCHLD, &dfl, &old); /* иначе код возврата помощника может забрать sshd */
-    pid_t pid = start(&io);
+    pid_t pid = start(&io, ask_password ? NULL : "local", ask_auto ? "auto" : NULL);
     FILE *in = pid > 0 ? fdopen(io, "r") : NULL;
     char *line = NULL;
     size_t cap = 0;
