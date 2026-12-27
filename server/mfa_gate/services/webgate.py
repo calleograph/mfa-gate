@@ -35,6 +35,8 @@ HOST_RE = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 PATH_RE = re.compile(r"/[\w\-./~%]*\*?", re.ASCII)
 # адреса, которые разные серверы читают по-разному: по ним нельзя решать, что страница открыта без входа
 AMBIGUOUS = r"(?i)^[^?]*(\\|%5c|%2f|%2e|%25|%00|\.\.|//|;)"
+# выход из разрешённого раздела: IIS читает обратную черту как прямую, Tomcat отбрасывает «;…» после двух точек
+ESCAPES = r"(?i)^[^?]*(\\|%5c|%00|(\.|%2e){2}(;|%3b))"
 
 
 def enabled() -> bool:
@@ -136,7 +138,7 @@ def _site_route(app: SsoApp) -> dict:
                        "handle": [clean, _upstream(app)], "terminal": True})
     routes.append({"handle": [strip, _auth(site)]})
     if g.get("paths"):
-        routes.append({"match": [{"not": [{"path": g["paths"]}]}], "terminal": True,
+        routes.append({"match": [{"not": [{"path": g["paths"]}]}, {"vars_regexp": {"{http.request.orig_uri}": {"pattern": ESCAPES}}}], "terminal": True,
                        "handle": [{"handler": "static_response", "status_code": 404, "body": "Not found"}]})
     routes.append({"handle": [{**clean, "request": {k: v for k, v in clean["request"].items() if k == "replace"}}, _upstream(app)]})
     return {"match": [{"host": [app.client_id]}], "handle": [{"handler": "subroute", "routes": routes}], "terminal": True}
@@ -156,6 +158,9 @@ def caddy_config(apps: list[SsoApp]) -> dict:
     if http_only:   # адрес сотрудника знает прокси перед шлюзом: берём последний адрес, который добавил не доверенный узел
         server |= {"automatic_https": {"disable": True}, "trusted_proxies": {"source": "static", "ranges": [
             "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7"]}, "trusted_proxies_strict": 1}
+        # без этого заголовка все пришли бы с адреса прокси, то есть «из сети компании», и смогли бы сами настроить второй фактор
+        server["routes"].insert(0, {"match": [{"header": {"X-Forwarded-For": None}}], "terminal": True, "handle": [
+            {"handler": "static_response", "status_code": 502, "body": "The proxy in front must send X-Forwarded-For"}]})
     out = {"admin": {"disabled": True, "config": {"persist": False, "load": {"module": "http", "url": f"http://api:{WEB_CONTROL_PORT}/gate/config"},
                                                   "load_delay": PULL_SECONDS * 1_000_000_000}},
            "logging": {"logs": {"default": {"level": "WARN", "exclude": ["http.log.access"]}, "access": {"include": ["http.log.access"], "encoder": {"format": "json"}}}},

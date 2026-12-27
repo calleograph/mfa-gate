@@ -9,11 +9,14 @@ import base64
 import hashlib
 import json
 import os
+import re
 import socket
 import ssl
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -40,6 +43,15 @@ def test_upstream_rejected(bad):
 def test_upstream_normalized():
     assert webgate.check_upstream(" https://mail.example.org:8443/ ") == "https://mail.example.org:8443"
     assert webgate.check_upstream("http://[2001:db8::1]:80") == "http://[2001:db8::1]:80"
+
+
+def test_config_behind_proxy_and_restricted_paths(monkeypatch):
+    monkeypatch.setattr(webgate, "settings", lambda: SimpleNamespace(web_url="https://gate.example.org", web_tls="off", desktops=False))
+    app = SimpleNamespace(client_id="mail.example.org", resource_id=uuid.uuid4(), gateway={"upstream": "https://192.0.2.10", "paths": ["/owa/*"]})
+    routes = webgate.caddy_config([app])["apps"]["http"]["servers"]["web"]["routes"]
+    assert routes[0]["match"] == [{"header": {"X-Forwarded-For": None}}]   # прокси без адреса клиента не пропускается
+    assert all(re.match(webgate.ESCAPES, u) for u in ("/owa/..;/ecp", "/owa/%2e%2e;x/ecp", "/owa/..\\ecp", "/owa/..%5Cecp"))
+    assert not any(re.match(webgate.ESCAPES, u) for u in ("/owa/a;b", "/owa/file..txt", "/owa/?next=..;/x"))
 
 
 # ------------------------------------------------------------------------------------------------------------- стенд
