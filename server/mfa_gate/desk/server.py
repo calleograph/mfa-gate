@@ -18,11 +18,10 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from ..config import settings
 from ..db import sessionmaker
-from ..models import AdminSession, Heartbeat, OneTimeToken, Policy, SsoApp, User
+from ..models import AdminSession, Heartbeat, OneTimeToken, SsoApp, User
 from ..security.crypto import box, new_token, sha256_hex
 from ..services import authflow, desk, webgate
 from ..services.audit import audit
-from ..services.policy import evaluate
 
 log = logging.getLogger("mfa_gate.desk")
 RECHECK_SECONDS = 15   # через столько закрывается сеанс, доступ к которому отозвали
@@ -31,12 +30,11 @@ FORBIDDEN, UPSTREAM = "771", "519"
 _open: set[str] = set()
 
 
-async def _allowed(session, app: SsoApp | None, user: User | None) -> bool:
+async def _allowed(session, app: SsoApp | None, user: User | None, ip: str) -> bool:
     if app is None or not app.resource.enabled or app.protocol not in desk.PROTOCOLS or user is None or user.status != "active":
         return False
-    groups = await authflow._groups(session, user)
-    policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
-    return webgate.visible(app, groups) and evaluate(policies, app.resource_id, groups).action != "deny"
+    groups, decide = await authflow.rules(session, user, ip)
+    return webgate.visible(app, groups) and decide(app.resource_id).action != "deny"
 
 
 async def _take_ticket(ticket: str, cookie: str, ip: str) -> tuple[SsoApp, User, dict, str] | None:
@@ -52,7 +50,7 @@ async def _take_ticket(ticket: str, cookie: str, ip: str) -> tuple[SsoApp, User,
         user = await session.get(User, row.user_id) if row else None
         app = await session.scalar(select(SsoApp).where(SsoApp.resource_id == uuid.UUID(data["app"]))) if data else None
         if data is None or parent is None or parent.id != data["parent"] or not parent.mfa_passed or parent.expires_at <= datetime.now(UTC) \
-                or not await _allowed(session, app, user):
+                or not await _allowed(session, app, user, ip):
             await session.commit()
             return None
         sid = sha256_hex(new_token())
@@ -63,13 +61,13 @@ async def _take_ticket(ticket: str, cookie: str, ip: str) -> tuple[SsoApp, User,
         return app, user, json.loads(box().decrypt(data["login_enc"], aad=b"desk:ticket")), sid
 
 
-async def _still(sid: str, app_id: uuid.UUID) -> bool:
+async def _still(sid: str, app_id: uuid.UUID, ip: str) -> bool:
     async with sessionmaker()() as session:
         row = await session.get(AdminSession, sid)
         if row is None or row.expires_at <= datetime.now(UTC):
             return False
         app = await session.scalar(select(SsoApp).where(SsoApp.resource_id == app_id))
-        return await _allowed(session, app, await session.get(User, row.user_id))
+        return await _allowed(session, app, await session.get(User, row.user_id), ip)
 
 
 async def _connect(app: SsoApp, given: dict) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -138,7 +136,7 @@ async def tunnel(ws: WebSocket) -> None:
         async def watch() -> None:
             while True:
                 await asyncio.sleep(RECHECK_SECONDS)
-                if not await _still(sid, app.resource_id):
+                if not await _still(sid, app.resource_id, ip):
                     return
 
         tasks = {asyncio.create_task(f()): f.__name__ for f in (down, up, watch)}

@@ -29,10 +29,13 @@ export const REASONS = {
   messenger_failed: 'Бот не смог написать сотруднику',
   push_limited: 'Слишком много push подряд',
   resource_disabled: 'Ресурс отключён',
+  remembered: 'Не спрашивали: недавно подтверждён',
+  admin_skip: 'Пропустил администратор',
 };
 export const SOURCE = { local: 'Отдельный', ldap: 'Доменный' };
 export const ROLES = { superadmin: 'Главный администратор', admin: 'Администратор', operator: 'Оператор', auditor: 'Аудитор' };
 export const RESOURCE_KIND = { vpn: 'VPN', server: 'Сервер', app: 'Приложение', other: 'Другое' };
+export const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 export const POLICY_ACTION = {
   mfa: ['ok', 'Второй фактор'],
   allow: ['warning', 'Пропустить без MFA'],
@@ -53,6 +56,7 @@ export const AUDIT_EVENT = {
   'auth.accept': 'Вход разрешён',
   'auth.reject': 'Вход отклонён',
   'auth.push_sent': 'Отправлен push',
+  'auth.admin_skip': 'Администратор пропустил вход',
   'auth.identity_conflict': 'Конфликт учётной записи каталога',
   'device.bad_signature': 'Неверная подпись устройства',
   'device.unbound': 'Устройство отвязано с телефона',
@@ -60,6 +64,8 @@ export const AUDIT_EVENT = {
   'user.created': 'Создан пользователь',
   'user.updated': 'Изменён пользователь',
   'user.deleted': 'Удалён пользователь',
+  'user.exported': 'Выгружен список пользователей',
+  'user.imported': 'Загружены пользователи из файла',
   'user.unlocked': 'Снята блокировка',
   'device.enrollment_issued': 'Выдана ссылка привязки',
   'device.enrolled': 'Привязан телефон',
@@ -83,7 +89,7 @@ export const AUDIT_EVENT = {
   'site.opened': 'Открыт внутренний сайт', 'site.closed': 'Закрыт сеанс веб-шлюза', 'desk.opened': 'Открыт удалённый компьютер', 'desk.closed': 'Закрыт удалённый компьютер',
   'radius_client.created': 'Добавлен RADIUS-клиент', 'radius_client.updated': 'Изменён RADIUS-клиент', 'radius_client.deleted': 'Удалён RADIUS-клиент',
   'api_client.created': 'Создан API-клиент', 'api_client.updated': 'Изменён API-клиент', 'api_client.rotated': 'Сменён секрет API-клиента', 'api_client.deleted': 'Удалён API-клиент',
-  'policy.created': 'Добавлено правило входа', 'policy.updated': 'Изменено правило входа', 'policy.deleted': 'Удалено правило входа',
+  'policy.created': 'Добавлено правило входа', 'policy.updated': 'Изменено правило входа', 'policy.deleted': 'Удалено правило входа', 'organization.updated': 'Изменён часовой пояс',
   'vpn.updated': 'Изменены настройки VPN', 'vpn.connected': 'Подключение к VPN', 'vpn.disconnected': 'Отключение от VPN',
   'ldap.created': 'Добавлен каталог', 'ldap.updated': 'Изменён каталог', 'ldap.deleted': 'Удалён каталог', 'ldap.diagnosed': 'Диагностика каталога',
 };
@@ -91,5 +97,6 @@ export const AUDIT_GROUPS = [
   ['', 'Все события'], ['admin.', 'Администраторы'], ['auth.', 'Входы пользователей'], ['radius.', 'RADIUS'], ['user.', 'Пользователи'], ['device.', 'Устройства'], ['totp.', 'TOTP'], ['key.', 'Ключи безопасности'], ['messenger.', 'Мессенджеры'],
   ['group.', 'Группы'], ['resource.', 'Ресурсы'], ['radius_client.', 'RADIUS-клиенты'], ['api_client.', 'API-клиенты'],
   ['policy.', 'Правила входа'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'], ['site.', 'Внутренние сайты'], ['desk.', 'Удалённые компьютеры'],
+  ['policy.', 'Правила входа'], ['organization.', 'Часовой пояс'], ['ldap.', 'Каталоги'], ['vpn.', 'VPN'],
 ];
 export const RESOURCE_PROTOCOL = { oidc: 'OpenID Connect', saml: 'SAML 2.0', web: 'через веб-шлюз', rdp: 'в браузере', ssh: 'в браузере' };

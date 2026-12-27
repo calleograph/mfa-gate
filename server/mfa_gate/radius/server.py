@@ -183,6 +183,20 @@ class RadiusProtocol(asyncio.DatagramProtocol):
                 lines = await authflow.radius_attributes(session, request_id)
             return reply(rp.ACCESS_ACCEPT, extra=rp.encode_reply_attributes(lines))
 
+        async def finish(outcome: authflow.Outcome) -> bytes:
+            if outcome.status == "accept":
+                return await accept(outcome.request_id)
+            if outcome.status == "reject":
+                return reply(rp.ACCESS_REJECT, outcome.message)
+            if outcome.status in ("challenge", "choice"):
+                return reply(rp.ACCESS_CHALLENGE, authflow.choice_text(outcome.methods) if outcome.methods else outcome.message,
+                             [(rp.STATE, outcome.request_id.bytes), (rp.SESSION_TIMEOUT, cfg.otp_challenge_timeout.to_bytes(4, "big"))])
+            # pending: ждём решения на телефоне
+            req = await authflow.wait_push(smaker, outcome.request_id)
+            if req is not None and req.status == "approved":
+                return await accept(req.id)
+            return reply(rp.ACCESS_REJECT, authflow.REASONS.get(req.reason or "", "Вход отклонён") if req else "Вход отклонён")
+
         smaker = sessionmaker()
         login = (pkt.text(rp.USER_NAME) or "").strip()
         raw_password = pkt.get(rp.USER_PASSWORD)
@@ -206,9 +220,12 @@ class RadiusProtocol(asyncio.DatagramProtocol):
                 req = await session.get(authflow.AuthRequest, request_id)
                 if req is None or req.login != login.lower() or req.resource_id != client.resource.id:
                     return reply(rp.ACCESS_REJECT, "Неизвестная транзакция")
-                outcome = await authflow.answer_challenge(session, request_id, password)
+                if req.status == "pending" and req.method in authflow.WAITING:   # шлюз повторил ответ новым пакетом: запрос уже отправлен, ждём его
+                    outcome = authflow.Outcome("pending", None, request_id)
+                else:
+                    outcome = await authflow.answer_challenge(session, request_id, password)
                 await session.commit()
-            return await accept(request_id) if outcome.status == "accept" else reply(rp.ACCESS_REJECT, outcome.message)
+            return await finish(outcome)
 
         # в режиме шлюза поле пароля — пусто (нужен push или Access-Challenge) либо OTP; остальное не пароль для нас и игнорируется
         otp = password.strip() if gateway and OTP_RE.fullmatch(password.strip()) else None
@@ -216,23 +233,11 @@ class RadiusProtocol(asyncio.DatagramProtocol):
             password, otp = authflow.split_password(password)
         async with smaker() as session:
             outcome = await authflow.begin(session, login=login, password=None if gateway else password, otp=otp, resource=client.resource,
-                                           channel="radius", client_name=client.row.name, source_ip=source_ip, nas_ip=nas_ip)
+                                           channel="radius", client_name=client.row.name, source_ip=source_ip, nas_ip=nas_ip,
+                                           choose=client.row.ask_method)
             await session.execute(update(RadiusClient).where(RadiusClient.id == client.row.id).values(last_seen_at=datetime.now(UTC)))
             await session.commit()
-
-        if outcome.status == "accept":
-            return await accept(outcome.request_id)
-        if outcome.status == "reject":
-            return reply(rp.ACCESS_REJECT, outcome.message)
-        if outcome.status == "challenge":
-            return reply(rp.ACCESS_CHALLENGE, outcome.message,
-                         [(rp.STATE, outcome.request_id.bytes), (rp.SESSION_TIMEOUT, cfg.otp_challenge_timeout.to_bytes(4, "big"))])
-
-        # pending: ждём решения на телефоне
-        req = await authflow.wait_push(smaker, outcome.request_id)
-        if req is not None and req.status == "approved":
-            return await accept(req.id)
-        return reply(rp.ACCESS_REJECT, authflow.REASONS.get(req.reason or "", "Вход отклонён") if req else "Вход отклонён")
+        return await finish(outcome)
 
 
 async def heartbeat(proto: RadiusProtocol, alive_file: str = "/tmp/radius.alive") -> None:  # noqa: S108 — tmpfs контейнера, файл пульса для healthcheck

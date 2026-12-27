@@ -168,7 +168,8 @@ async def ping(device: Device = Depends(device_auth)):
 @router.delete("/self")
 async def unbind(request: Request, device: Device = Depends(device_auth), session: AsyncSession = Depends(get_session)):
     device.status, device.push_token_enc = "revoked", None
-    owner = await session.get(User, device.user_id)
+    if owner := await session.get(User, device.user_id):
+        authflow.forget(owner)
     audit(session, "device.unbound", actor=owner.login if owner else "?", target=str(device.id), ip=client_ip(request))
     await session.commit()
     return {"status": "revoked"}

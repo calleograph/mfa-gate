@@ -367,6 +367,7 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
   background: var(--surface); color: var(--text); font-size: var(--f16);
   transition: border-color var(--t) var(--ease), box-shadow var(--t) var(--ease), background-color var(--t) var(--ease);
 }
+.input[type="file"] { padding-block: 10px; }
 .input::placeholder, .textarea::placeholder { color: var(--faint); opacity: 1; }
 .input:hover, .select:hover, .textarea:hover { border-color: var(--muted); }
 /* поля: мягкое свечение вместо резкой рамки (design.css) */
@@ -508,6 +509,7 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
 @media (max-width: 767px) { .pager { padding-left: var(--s4); } }
 .toolbar { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--s3); padding: var(--s4) var(--s5); border-bottom: 1px solid var(--line); align-items: end; }
 .toolbar .tb-6 { grid-column: span 6; } .toolbar .tb-4 { grid-column: span 4; } .toolbar .tb-3 { grid-column: span 3; } .toolbar .tb-2 { grid-column: span 2; } .toolbar .tb-12 { grid-column: span 12; }
+.toolbar .field, .toolbar .input { min-width: 0; }
 .toolbar .field > label { font-size: var(--f12); color: var(--muted); font-weight: 500; }
 @media (max-width: 1023px) { .toolbar .tb-6, .toolbar .tb-4 { grid-column: span 6; } .toolbar .tb-3, .toolbar .tb-2 { grid-column: span 6; } }
 @media (max-width: 767px) { .toolbar { padding: var(--s4); } .toolbar > * { grid-column: span 12 !important; } }

@@ -93,6 +93,7 @@ async def _create_admin(login: str, password: str, display_name: str, temporary:
     from .db import sessionmaker   # noqa: PLC0415
     from .models import AdminSession, User   # noqa: PLC0415
     from .security.crypto import hash_password   # noqa: PLC0415
+    from .services import authflow   # noqa: PLC0415
     from .services.audit import audit   # noqa: PLC0415
     async with sessionmaker()() as session:
         user = await session.scalar(select(User).where(User.login == login))
@@ -104,6 +105,7 @@ async def _create_admin(login: str, password: str, display_name: str, temporary:
             raise SystemExit("пользователь из каталога: назначьте роль в панели, пароль меняется в каталоге")
         user.password_hash, user.admin_role, user.status = hash_password(password), "superadmin", "active"
         user.must_change_password, user.failed_attempts, user.locked_until = temporary, 0, None
+        authflow.forget(user)
         if user.id:   # восстановление доступа: сеансы, открытые со старым паролем, закрываются
             await session.execute(delete(AdminSession).where(AdminSession.user_id == user.id))
         audit(session, "admin.created_cli", target=login, severity="warning", kind=kind)
