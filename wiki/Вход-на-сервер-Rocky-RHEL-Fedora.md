@@ -133,6 +133,7 @@ sudo mfa-gate-login remove
 
 ## Ограничения
 
+- Вход по SSH с билетом Kerberos (GSSAPI) второй фактор не спрашивает.
 - Вход по ключу SSH без второго фактора, пока не задано `--keys mfa`.
 - После обновления пакетов, меняющих `/etc/pam.d`, выполните `sudo mfa-gate-login test`.
 
