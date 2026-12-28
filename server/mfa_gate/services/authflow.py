@@ -484,7 +484,7 @@ async def _open_request(session: AsyncSession, user: User, req: AuthRequest, met
 async def begin(session: AsyncSession, *, login: str, password: str | None, resource: Resource | None, channel: str,
                 client_name: str = "", source_ip: str | None = None, nas_ip: str | None = None, otp: str | None = None,
                 api_client_id: uuid.UUID | None = None, choose: bool = False, number: bool = False, setup: bool = False,
-                prompt: bool = True, directory: LdapDirectory | None = None) -> Outcome:
+                prompt: bool = True, directory: LdapDirectory | None = None, device: str | None = None) -> Outcome:
     """Новая попытка входа. password=None — первый фактор уже проверен шлюзом (режим «только второй фактор» REST API).
     choose — клиент умеет спросить: если доступно несколько способов, выбирает сотрудник (answer_challenge), а не сервер.
     number — клиент покажет сотруднику число для сверки. setup — вместо отказа «нет способа» клиент покажет, где его настроить.
@@ -492,7 +492,7 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
     # id задаётся сразу: ответ (в том числе отказ) ссылается на транзакцию до записи в БД
     req = AuthRequest(id=uuid.uuid4(), login=login.strip().lower(), channel=channel, client_name=client_name, source_ip=source_ip, nas_ip=nas_ip,
                       resource_id=resource.id if resource else None, resource_name=resource.name if resource else "", status="pending",
-                      api_client_id=api_client_id)
+                      api_client_id=api_client_id, device=device)
 
     def reject(reason: str) -> Outcome:
         session.add(req)
@@ -616,11 +616,11 @@ async def _both(session: AsyncSession, user: User, req: AuthRequest, decision: D
 
 
 async def refuse(session: AsyncSession, reason: str, *, login: str, resource: Resource, channel: str, client_name: str,
-                 source_ip: str | None, nas_ip: str | None) -> Outcome:
+                 source_ip: str | None, nas_ip: str | None, device: str | None = None) -> Outcome:
     """Отказ до второго фактора, который решил не MFA Gate: попадает в историю входов вместе с остальными."""
     user = await find_user(session, login)
     req = AuthRequest(id=uuid.uuid4(), user_id=user.id if user else None, login=login.strip().lower()[:255], channel=channel, client_name=client_name,
-                      source_ip=source_ip, nas_ip=nas_ip, resource_id=resource.id, resource_name=resource.name, status="pending")
+                      source_ip=source_ip, nas_ip=nas_ip, device=device, resource_id=resource.id, resource_name=resource.name, status="pending")
     session.add(req)
     _finish(session, req, "rejected", reason)
     return Outcome("reject", reason, req.id, public_message(reason))

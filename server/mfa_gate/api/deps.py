@@ -18,7 +18,7 @@ from ..config import WEB_CONTROL_PORT, WEB_PORT, settings
 from ..db import get_session
 from ..models import AdminRole, AdminSession, ApiClient, Device, Group, User, UserGroup
 from ..security.crypto import same_hash, sha256_hex
-from ..services.policy import in_networks
+from ..services.policy import browser_and_system, in_networks
 from ..services import limits
 
 SESSION_COOKIE = "mfa_gate_session"
@@ -123,6 +123,11 @@ def client_ip(request: Request) -> str:
         except ValueError:   # мусор вместо адреса — берём адрес соединения
             pass
     return peer
+
+
+def device_of(request: Request) -> str | None:
+    """Браузер и ОС из User-Agent для запроса входа в веб-интерфейсе."""
+    return browser_and_system(request.headers.get("user-agent"))
 
 
 def network_ip(request: Request) -> str:

@@ -226,8 +226,10 @@ def request_text(req: AuthRequest, hide_login: bool = False) -> str:
     lines = [f"🔐 Вход: {where}", *([] if hide_login else [f"Учётная запись: {req.login}"])]
     if req.client_name and req.client_name != where:
         lines.append(f"Откуда запрошен: {req.client_name}")
-    if req.source_ip:
+    if req.source_ip and req.source_ip != req.device:   # у RADIUS адрес и есть Calling-Station-Id: строка «Устройство» одна
         lines.append(f"Адрес: {req.source_ip}")
+    if req.device:
+        lines.append(f"Устройство: {req.device}")
     return "\n".join([*lines, "", "Это вы? Если нет — нажмите «Отклонить» и смените пароль."])
 
 

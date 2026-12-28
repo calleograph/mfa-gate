@@ -30,7 +30,7 @@ from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
                    session_push_result, session_sms_answer)
-from .deps import (PORTAL_COOKIE, check_login_rate, check_reset_rate, client_ip, cookie_secure, network_ip, portal_session, reset_code,
+from .deps import (PORTAL_COOKIE, check_login_rate, check_reset_rate, client_ip, cookie_secure, device_of, network_ip, portal_session, reset_code,
                    reset_push)
 from .manage import issue_enrollment, vpn_profile_response
 
@@ -303,7 +303,7 @@ async def mfa_push(request: Request, method: Literal["push", "telegram", "max"] 
     row, user = await _session(request, session, kinds=("portal", "expired"))
     await check_login_rate(session, client_ip(request), user.login)
     await check_lock(session, user)
-    return await session_push(session, row, user, client_ip(request), "portal", TITLE, method)
+    return await session_push(session, row, user, client_ip(request), device_of(request), "portal", TITLE, method)
 
 
 @router.get("/mfa/push/{request_id}")
@@ -326,7 +326,7 @@ async def mfa_sms(request: Request, session: AsyncSession = Depends(get_session)
     # подтверждённому сеансу SMS может понадобиться для сайта, чьё правило её разрешает; решает потом само правило сайта
     if not row.mfa_passed and "sms" not in await _login_ways(session, user, request):
         raise HTTPException(403, {"code": "method_not_allowed", "message": "Код по SMS для вас недоступен"})
-    return await session_push(session, row, user, client_ip(request), "portal", TITLE, "sms")
+    return await session_push(session, row, user, client_ip(request), device_of(request), "portal", TITLE, "sms")
 
 
 @router.post("/mfa/sms/{request_id}")
@@ -415,7 +415,7 @@ async def reset_by_push(body: ResetIn, request: Request, session: AsyncSession =
     await check_reset_rate(session, reset_push, ip, _short(body.login))
     user = await _reset_user(session, body.login, request)
     req = AuthRequest(id=uuid.uuid4(), login=body.login.strip().lower(), channel="portal", client_name=RESET_TITLE, resource_name=RESET_TITLE,
-                      source_ip=ip, status="pending", number=10 + secrets.randbelow(90))
+                      source_ip=ip, device=device_of(request), status="pending", number=10 + secrets.randbelow(90))
     # пароль заказывают сменить без пароля: число нужно при любой настройке организации, телефону без сверки запрос не отправляется
     if (user is not None and "push" in await authflow.user_methods(session, user, PANEL_METHODS) and not await authflow.push_flooded(session, user)
             and await session.scalar(select(Device.id).where(Device.user_id == user.id, Device.status == "active", Device.number_match).limit(1))):
@@ -601,7 +601,8 @@ async def _admit(session: AsyncSession, row: AdminSession, user: User, app: SsoA
     ip = client_ip(request)
     groups, decide = await authflow.rules(session, user, network_ip(request))
     decision = decide(app.resource_id)
-    req = AuthRequest(login=user.login, user_id=user.id, channel="sso", client_name=app.resource.name, source_ip=ip, resource_id=app.resource_id,
+    req = AuthRequest(login=user.login, user_id=user.id, channel="sso", client_name=app.resource.name, source_ip=ip, device=device_of(request),
+                      resource_id=app.resource_id,
                       resource_name=app.resource.name, method=row.method, policy_id=decision.policy.id if decision.policy else None,
                       decided_at=datetime.now(UTC))
     if decision.action == "deny" or not webgate.visible(app, groups):

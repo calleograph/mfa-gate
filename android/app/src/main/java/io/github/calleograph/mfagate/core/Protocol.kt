@@ -67,6 +67,8 @@ data class AuthRequest(
     val login: String = "",
     val resource: String? = null,
     @SerialName("source_ip") val sourceIp: String? = null,
+    /** Браузер и ОС (веб-вход) или Calling-Station-Id (RADIUS). Старое приложение поле пропускает. */
+    val device: String? = null,
     val location: String? = null,
     val client: String? = null,
     @SerialName("created_at") val createdAt: String? = null,

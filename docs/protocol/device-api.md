@@ -75,6 +75,7 @@ GET /api/device/v1/requests?status=pending&wait=25
       "login": "ivanov",
       "resource": "VPN офис",
       "source_ip": "203.0.113.10",
+      "device": "Chrome · Windows",
       "location": null,
       "client": "OpenVPN",
       "created_at": "2026-11-18T21:00:00Z",
@@ -86,6 +87,8 @@ GET /api/device/v1/requests?status=pending&wait=25
   ]
 }
 ```
+
+`device` — браузер и ОС из User-Agent для веб-входа или Calling-Station-Id для RADIUS; пусто, если неизвестно. Значение чужое: клиент показывает его как текст. `login` приходит пустой строкой, если организация включила «Не писать логин в Telegram, MAX и приложении»: эта настройка действует и здесь. Старые приложения поле `device` пропускают, пустой `login` для них лишь не показывает имя.
 
 `number_required: true` — экран входа показывает двузначное число. Приложение просит ввести его и передаёт вместе с подтверждением. Само число сервер телефону не сообщает: его нет ни в этом ответе, ни в push-уведомлении.
 

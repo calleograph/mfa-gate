@@ -18,7 +18,7 @@ from ..security import totp
 from ..security.crypto import box, hash_password, new_token, sha256_hex, verify_password
 from ..services import authflow, sms, webauthn
 from ..services.audit import audit
-from .deps import SESSION_COOKIE, Principal, admin_session, check_login_rate, client_ip, cookie_secure, in_networks, need, network_ip, role_of
+from .deps import SESSION_COOKIE, Principal, admin_session, check_login_rate, client_ip, cookie_secure, device_of, in_networks, need, network_ip, role_of
 
 router = APIRouter(prefix="/api/v1", tags=["auth"])
 
@@ -155,7 +155,7 @@ async def check_lock(session: AsyncSession, user: User) -> None:
         raise HTTPException(401, {"code": "locked", "message": "Слишком много ошибок, вход временно заблокирован"})
 
 
-async def session_push(session: AsyncSession, row: AdminSession, user: User, ip: str, channel: str, title: str, method: str = "push") -> dict:
+async def session_push(session: AsyncSession, row: AdminSession, user: User, ip: str, device: str | None, channel: str, title: str, method: str = "push") -> dict:
     """Запрос на телефон или в мессенджер для входа в панель или портал: один открытый на сессию, повторное нажатие возвращает его же."""
     open_req = await session.scalar(select(AuthRequest).where(
         AuthRequest.session_ref == row.id, AuthRequest.status == "pending", AuthRequest.expires_at > datetime.now(UTC)).limit(1))
@@ -169,7 +169,7 @@ async def session_push(session: AsyncSession, row: AdminSession, user: User, ip:
                                   .get(method, "Мессенджер не подключён")})
     if method != "sms" and await authflow.push_flooded(session, user):   # у SMS свои пределы, и об исчерпании ответ не говорит
         raise HTTPException(429, {"code": "push_limited", "message": authflow.REASONS["push_limited"]})
-    req = AuthRequest(login=user.login, channel=channel, client_name=title, source_ip=ip, resource_name=title, status="pending",
+    req = AuthRequest(login=user.login, channel=channel, client_name=title, source_ip=ip, device=device, resource_name=title, status="pending",
                       session_ref=row.id)
     await authflow.ask(session, user, req, method, number=True)
     await session.commit()
@@ -256,7 +256,7 @@ async def mfa_push(request: Request, session: AsyncSession = Depends(get_session
     await check_login_rate(session, client_ip(request), user.login)
     _require_password_changed(user)
     await check_lock(session, user)
-    return await session_push(session, row, user, client_ip(request), "admin", "Панель управления MFA Gate")
+    return await session_push(session, row, user, client_ip(request), device_of(request), "admin", "Панель управления MFA Gate")
 
 
 @router.get("/auth/mfa/push/{request_id}")
@@ -278,7 +278,7 @@ async def mfa_sms(request: Request, session: AsyncSession = Depends(get_session)
     await check_lock(session, user)
     if not await sms.for_panel(session):
         raise HTTPException(403, {"code": "method_not_allowed", "message": "Вход в панель по SMS не разрешён"})
-    return await session_push(session, row, user, client_ip(request), "admin", "Панель управления MFA Gate", "sms")
+    return await session_push(session, row, user, client_ip(request), device_of(request), "admin", "Панель управления MFA Gate", "sms")
 
 
 @router.post("/auth/mfa/sms/{request_id}")
