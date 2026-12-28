@@ -22,7 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session, sessionmaker
-from ..models import AdminSession, AuthRequest, Device, Group, LdapDirectory, MessengerLink, OneTimeToken, SecurityKey, SsoApp, TotpFactor, User
+from ..models import (ActiveSyncDevice, AdminSession, AuthRequest, Device, Group, LdapDirectory, MessengerLink, OneTimeToken, Resource, SecurityKey, SsoApp,
+                      TotpFactor, User)
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
 from ..services import authflow, branding, desk, ldap, messenger, sso, vpn, webauthn, webgate
@@ -892,6 +893,40 @@ async def device_revoke(device_id: uuid.UUID, request: Request, session: AsyncSe
     audit(session, "device.revoked", actor=user.login, target=str(device.id), ip=client_ip(request), severity="warning", via="portal")
     await session.commit()
     return await _state(session, row, user, request)
+
+
+@router.get("/activesync")
+async def activesync_list(request: Request, session: AsyncSession = Depends(get_session)):
+    _, user = await _session(request, session, stages=("ready",))
+    rows = (await session.execute(select(ActiveSyncDevice, Resource.name).join(Resource, Resource.id == ActiveSyncDevice.resource_id)
+                                  .where(ActiveSyncDevice.user_id == user.id).order_by(ActiveSyncDevice.created_at.desc()))).all()
+    return {"items": [webgate.activesync_out(row, name) for row, name in rows]}
+
+
+@router.post("/activesync/{device_id}/approve")
+async def activesync_approve(device_id: uuid.UUID, request: Request, session: AsyncSession = Depends(get_session)):
+    row, user = await _session(request, session, stages=("ready",))
+    await _need_strong(session, row, user)
+    device = await webgate.owned_activesync(session, user, device_id)
+    if device is None:
+        raise HTTPException(404, {"code": "not_found", "message": "Устройство не найдено"})
+    device.approved_at = datetime.now(UTC)
+    audit(session, "activesync.approved", actor=user.login, target=str(device.id), ip=client_ip(request), via="portal")
+    await session.commit()
+    return webgate.activesync_out(device, (await session.get(Resource, device.resource_id)).name)
+
+
+@router.delete("/activesync/{device_id}")
+async def activesync_remove(device_id: uuid.UUID, request: Request, session: AsyncSession = Depends(get_session)):
+    """Отказ от ожидающего устройства или отзыв одобренного: запись удаляется, следующий запрос снова даст «ожидает»."""
+    row, user = await _session(request, session, stages=("ready",))
+    device = await webgate.owned_activesync(session, user, device_id)
+    if device is None:
+        raise HTTPException(404, {"code": "not_found", "message": "Устройство не найдено"})
+    await session.delete(device)
+    audit(session, "activesync.removed", actor=user.login, target=str(device_id), ip=client_ip(request), severity="warning", via="portal")
+    await session.commit()
+    return {"ok": True}
 
 
 @router.post("/backup-codes")

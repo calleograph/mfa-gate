@@ -52,6 +52,7 @@ OPEN_TO_SCOPED = {   # каждый из них проверен на чужом
     "POST users/{user_id}/reenroll", "DELETE users/{user_id}/backup-codes", "POST users/{user_id}/enrollment", "POST users/{user_id}/totp",
     "DELETE users/{user_id}/keys/{key_id}", "POST users/{user_id}/totp/token", "POST users/{user_id}/totp/{factor_id}/confirm",
     "DELETE users/{user_id}/totp/{factor_id}", "DELETE users/{user_id}/messengers/{link_id}", "GET users/{user_id}/access",
+    "GET users/{user_id}/activesync", "POST users/{user_id}/activesync/{device_id}/approve", "DELETE users/{user_id}/activesync/{device_id}",
     "GET users/export.csv", "GET devices", "POST devices/{device_id}/revoke", "GET groups", "GET resources", "GET organization", "GET policies",
     "GET auth-requests", "GET auth-requests/export.csv", "POST auth-requests/{request_id}/skip", "GET auth-requests/problems",
     "GET audit", "GET audit/export.csv", "GET notifications/invites", "POST notifications/invites",

@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session, sessionmaker
-from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, MessengerLink, OneTimeToken, Policy,
+from ..models import (ActiveSyncDevice, AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, MessengerLink, OneTimeToken, Policy,
                       RadiusClient, Resource, SecurityKey, Setting, SsoApp, TotpFactor, User)
 from ..radius.packet import REPLY_ATTRIBUTES, parse_reply_attribute
 from ..security import totp
@@ -617,6 +617,35 @@ async def revoke_device(device_id: uuid.UUID, p: Principal = Depends(need("devic
     return device_out(device)
 
 
+@router.get("/users/{user_id}/activesync", tags=["devices"])
+async def list_activesync(user_id: uuid.UUID, p: Principal = Depends(need("devices:read", scoped=True)), session: AsyncSession = Depends(get_session)):
+    user = await _own(session, p, user_id)
+    rows = (await session.execute(select(ActiveSyncDevice, Resource.name).join(Resource, Resource.id == ActiveSyncDevice.resource_id)
+                                  .where(ActiveSyncDevice.user_id == user.id).order_by(ActiveSyncDevice.created_at.desc()))).all()
+    return {"items": [webgate.activesync_out(row, name) for row, name in rows]}
+
+
+@router.post("/users/{user_id}/activesync/{device_id}/approve", tags=["devices"])
+async def approve_activesync(user_id: uuid.UUID, device_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)),
+                             session: AsyncSession = Depends(get_session)):
+    user = await _admin_target(session, p, user_id)
+    device = _404(await webgate.owned_activesync(session, user, device_id))
+    device.approved_at = datetime.now(UTC)
+    audit(session, "activesync.approved", actor=p.name, target=str(device.id), ip=p.ip, via="panel")
+    await session.commit()
+    return webgate.activesync_out(device, (await session.get(Resource, device.resource_id)).name)
+
+
+@router.delete("/users/{user_id}/activesync/{device_id}", tags=["devices"], status_code=204)
+async def remove_activesync(user_id: uuid.UUID, device_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)),
+                            session: AsyncSession = Depends(get_session)):
+    user = await _admin_target(session, p, user_id)
+    device = _404(await webgate.owned_activesync(session, user, device_id))
+    await session.delete(device)
+    audit(session, "activesync.removed", actor=p.name, target=str(device_id), ip=p.ip, severity="warning", via="panel")
+    await session.commit()
+
+
 # -------------------------------------------------------------------------------------------------------- группы
 def reply_lines(lines: list[str]) -> list[str]:
     return ["=".join(parse_reply_attribute(line)) for line in lines if line.strip()]
@@ -718,6 +747,7 @@ class GatewaySettings(BaseModel):
     send_user: bool = Field(False, description="Передавать сайту логин, имя, почту и группы (X-Remote-User, X-Remote-Name, X-Remote-Email, X-Remote-Groups)")
     paths: list[str] = Field([], max_length=50, description="Доступны только эти разделы: /owa/*; пусто — весь сайт")
     open_paths: list[str] = Field([], max_length=50, description="Разделы без входа и второго фактора: /webhook/*")
+    activesync: bool = Field(False, description="Почта ActiveSync (/Microsoft-Server-ActiveSync): без входа в браузере, пускать только одобренные устройства")
     session_hours: int = Field(8, ge=1, le=168, description="Через сколько часов войти заново")
 
     _upstream = field_validator("upstream")(webgate.check_upstream)

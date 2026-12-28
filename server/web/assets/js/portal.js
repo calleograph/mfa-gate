@@ -656,6 +656,28 @@ function render(content) {
     foot: button('Добавить ещё', { kind: 'ghost', size: 'sm', iconName: 'plus', onClick: add }),
   });
 
+  // почта ActiveSync: телефон или Outlook приходят без входа в браузере, поэтому письма идут только на одобренные устройства
+  const mail = h('div', { hidden: true });
+  const loadMail = async () => {
+    const { items } = await get('/portal/activesync');
+    clear(mail).hidden = !items.length;
+    if (!items.length) return;
+    const act = async (fn, done) => { try { await fn(); toast(done); loadMail(); } catch (err) { toastError(err); } };
+    mail.append(panel({
+      title: 'Почта на телефоне и в Outlook',
+      body: h('ul', { class: 'sessions' }, items.map((d) => h('li', null,
+        h('div', { class: 'factor' }, h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon('smartphone')),
+          h('div', { class: 'cell-main' }, h('span', { class: 't1', text: d.resource }), h('span', { class: 't2 mono', text: d.device_id }),
+            h('span', { class: 't2', text: d.approved ? 'Одобрено' : 'Ждёт подтверждения' }))),
+        h('span', null,
+          d.approved ? null : button('Одобрить', { kind: 'primary', size: 'sm', ariaLabel: `Одобрить устройство для ${d.resource}`, onClick: () => act(() => post(`/portal/activesync/${d.id}/approve`), 'Устройство одобрено') }),
+          button(d.approved ? 'Отозвать' : 'Отказать', { kind: 'ghost', size: 'sm', onClick: () => confirmDialog({
+            title: d.approved ? 'Отозвать устройство?' : 'Отказать устройству?', danger: true, confirmLabel: d.approved ? 'Отозвать' : 'Отказать',
+            text: 'Почта на этом устройстве перестанет открываться, пока вы его снова не одобрите.', action: () => act(() => del(`/portal/activesync/${d.id}`), 'Устройство удалено') }) }))))),
+    }));
+  };
+  loadMail().catch(() => {});
+
   const sites = h('div', { hidden: true });   // появится, если сотруднику есть что открыть
   get('/portal/apps').then(({ items }) => {
     if (!items.length) return;
@@ -702,7 +724,7 @@ function render(content) {
 
   fill(content, h('div', { class: 'simple' },
     h('h1', { text: `Здравствуйте, ${greeting(me)}` }),
-    status, sites, me.vpn ? panel({ title: 'Работа из дома (VPN)', body: vpnBody }) : null, factorsPanel,
+    status, sites, me.vpn ? panel({ title: 'Работа из дома (VPN)', body: vpnBody }) : null, factorsPanel, mail,
     panel({ title: 'Дополнительно', cls: 'more', body: h('div', { class: 'panel-body' },
       more('Потерял или сменил телефон', null, h('ol', { class: 'steps' },
         h('li', { text: 'Нажмите «Добавить ещё» и подключите новый телефон.' }), h('li', { text: 'Отключите старый в списке выше.' }), h('li', { text: 'Если войти сюда нечем, позвоните администратору: он разрешит настроить всё заново.' }))),
