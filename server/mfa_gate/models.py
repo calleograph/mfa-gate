@@ -103,6 +103,19 @@ class Device(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class ActiveSyncDevice(Base):
+    """Почтовое устройство (Exchange ActiveSync) у сайта с режимом «ActiveSync»: пара сотрудник + DeviceId. Пока не одобрено — «ожидает» (services/webgate.py)."""
+    __tablename__ = "activesync_devices"
+    __table_args__ = (UniqueConstraint("resource_id", "user_id", "device_id"),)
+    id: Mapped[uuid.UUID] = _id()
+    resource_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    device_id: Mapped[str] = mapped_column(String(64))
+    source_ip: Mapped[str | None] = mapped_column(String(64))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+
+
 class TotpFactor(Base):
     __tablename__ = "totp_factors"
     id: Mapped[uuid.UUID] = _id()

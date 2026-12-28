@@ -123,6 +123,7 @@ const webFields = () => [
 const webMore = () => [
   { name: 'paths', type: 'tags', label: 'Доступны только разделы', mono: true, validate: pathCheck, placeholder: '/owa/*', hint: 'Пусто — весь сайт.' },
   { name: 'open_paths', type: 'tags', label: 'Разделы без входа', mono: true, validate: pathCheck, placeholder: '/webhook/*', hint: 'Их откроет кто угодно из интернета. Нужны только для запросов от других программ.' },
+  { name: 'activesync', type: 'switch', label: 'Почта ActiveSync (телефоны и Outlook)', default: false, hint: 'Путь /Microsoft-Server-ActiveSync открывается без входа в браузере, но пускает только устройства, которые сотрудник одобрил в личном кабинете. Пароль проверяет сам Exchange.' },
   { name: 'send_user', type: 'switch', label: 'Передавать сайту, кто вошёл', default: false, hint: 'Заголовки X-Remote-User, X-Remote-Name, X-Remote-Email, X-Remote-Groups. Сайт должен принимать их только от этого сервера.' },
   { name: 'inner_host', type: 'switch', label: 'Обращаться к сайту по внутреннему имени', default: false, hint: 'Включите, если сайт не отвечает на внешнее имя.' },
   { name: 'verify_tls', type: 'switch', label: 'Проверять сертификат внутреннего сайта', default: true },
@@ -181,7 +182,7 @@ const pick = (v, names) => Object.fromEntries(names.filter((n) => v[n] !== undef
 export const ssoBody = (v, protocol) => {
   const base = { name: v.name, kind: ['rdp', 'ssh'].includes(protocol) ? 'server' : 'app', description: v.description || '', enabled: v.enabled };
   const sso = { protocol, groups: v.groups, category: v.category };
-  if (protocol === 'web') return { ...base, sso: { ...sso, client_id: v.client_id, launch_url: v.launch_url, gateway: pick(v, ['upstream', 'session_hours', 'paths', 'open_paths', 'send_user', 'inner_host', 'verify_tls', 'ca_cert']) } };
+  if (protocol === 'web') return { ...base, sso: { ...sso, client_id: v.client_id, launch_url: v.launch_url, gateway: pick(v, ['upstream', 'session_hours', 'paths', 'open_paths', 'activesync', 'send_user', 'inner_host', 'verify_tls', 'ca_cert']) } };
   if (protocol === 'rdp' || protocol === 'ssh') {
     return { ...base, sso: { ...sso, desk: { ...pick(v, ['host', 'login_mode', 'username', 'paste_in', 'copy_out', 'sound', 'domain', 'layout', 'fingerprint', 'host_key', 'session_hours']), port: v.port || 0, secret: v.secret || null } } };
   }

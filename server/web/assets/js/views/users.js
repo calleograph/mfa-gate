@@ -238,6 +238,35 @@ function pendingWatch(ctx, u) {
 
 // ------------------------------------------------------------------ что разрешено
 const WHY = { resource_disabled: 'Ресурс отключён', site_groups: 'Сайт не открыт группам сотрудника', no_factor: 'Нет подходящего способа подтверждения', no_factor_allowed: 'Подходящего способа нет, правило пускает по паролю' };
+// Почта ActiveSync: пока устройство не одобрено, письма на него не идут; одобрить может сотрудник в кабинете или администратор
+function activesyncPanel(ctx, u) {
+  const { can } = ctx;
+  const box = h('div');
+  const load = async () => {
+    let r;
+    try { r = await get(`/users/${u.id}/activesync`, undefined, ctx.signal); } catch (err) {
+      if (err.name !== 'AbortError') fill(box, notice('error', err.message));
+      return;
+    }
+    if (!r.items.length) return clear(box);
+    const act = async (fn, done) => { try { await fn(); toast(done); load(); } catch (err) { toastError(err); } };
+    fill(box, panel({
+      title: 'Почта ActiveSync', count: r.items.filter((d) => d.approved).length,
+      body: h('ul', { class: 'list-rows' }, r.items.map((d) => h('li', null,
+        h('div', { class: 'cell-main' }, h('span', { class: 't1', text: d.resource }), h('span', { class: 't2 mono', text: d.device_id }),
+          h('span', { class: 't2' }, d.approved ? statusBadge('ok', 'Одобрено', 'plain') : statusBadge('pending', 'Ожидает', 'plain'), ' ', `с адреса ${d.source_ip || 'неизвестен'}`)),
+        can('devices:write') ? h('span', null,
+          d.approved ? null : button('Одобрить', { size: 'sm', onClick: () => act(() => post(`/users/${u.id}/activesync/${d.id}/approve`), 'Устройство одобрено') }),
+          button(d.approved ? 'Отозвать' : 'Отказать', { kind: 'danger-ghost', size: 'sm', onClick: async () => {
+            if (await confirmDialog({ title: d.approved ? 'Отозвать устройство?' : 'Отказать устройству?', danger: true, confirmLabel: d.approved ? 'Отозвать' : 'Отказать',
+              text: 'Почта на этом устройстве перестанет открываться, пока его снова не одобрят.', action: () => del(`/users/${u.id}/activesync/${d.id}`) })) { toast('Устройство удалено'); load(); }
+          } })) : h('span')))),
+    }));
+  };
+  load();
+  return box;
+}
+
 function accessPanel(ctx, u) {
   const ip = h('input', { class: 'input mono', id: 'acc-ip', type: 'text', placeholder: 'неизвестен', autocomplete: 'off', spellcheck: 'false', value: u.requests.find((r) => r.source_ip)?.source_ip || '' });
   const device = h('input', { class: 'input mono', id: 'acc-device', type: 'text', placeholder: 'неизвестно', autocomplete: 'off', spellcheck: 'false', title: 'Calling-Station-Id: MAC или имя устройства из RADIUS' });
@@ -543,7 +572,7 @@ export async function userCard(ctx) {
   clear(main).append(head, h('div', { class: 'grid' },
     warn.length ? h('div', { class: 'c-12 stack' }, warn) : null,
     can('requests:read') && can('requests:write') ? pendingWatch(ctx, u) : null,
-    h('div', { class: 'c-8 stack' }, h('div', { class: 'grid stretch' }, h('div', { class: 'c-6 stack' }, devices), h('div', { class: 'c-6 stack' }, totps)), messengers, keys, can('policies:read') ? accessPanel(ctx, u) : null, requests),
+    h('div', { class: 'c-8 stack' }, h('div', { class: 'grid stretch' }, h('div', { class: 'c-6 stack' }, devices), h('div', { class: 'c-6 stack' }, totps)), messengers, keys, activesyncPanel(ctx, u), can('policies:read') ? accessPanel(ctx, u) : null, requests),
     h('div', { class: 'c-4 stack' }, profile)));
 }
 
