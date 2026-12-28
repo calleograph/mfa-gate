@@ -47,7 +47,7 @@
 
 ## Шаг 4. Скачайте программу
 
-Нажмите кнопку с именем файла. Файл `mfa-gate-login-0.9.0-windows.exe` перенесите на нужный компьютер.
+Нажмите кнопку с именем файла. Файл `mfa-gate-login-0.10.0-windows.exe` перенесите на нужный компьютер.
 
 Программа не подписана коммерческим сертификатом. Если Windows предупреждает о неизвестном издателе, нажмите «Подробнее», затем «Выполнить в любом случае».
 
@@ -64,7 +64,7 @@ cd $env:USERPROFILE\Downloads
 Вставьте команду из окна и добавьте запасную запись:
 
 ```powershell
-.\mfa-gate-login-0.9.0-windows.exe setup --url https://mfa.example.org --key КЛЮЧ --skip-users admin-reserve
+.\mfa-gate-login-0.10.0-windows.exe setup --url https://mfa.example.org --key КЛЮЧ --skip-users admin-reserve
 ```
 
 Имя в `--skip-users`: для местной записи — только имя, для доменной — `CORP\имя`.

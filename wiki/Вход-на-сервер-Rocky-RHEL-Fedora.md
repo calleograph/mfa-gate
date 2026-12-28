@@ -55,7 +55,7 @@ id i.petrov
 ## Шаг 5. Установите пакет
 
 ```bash
-curl -fLO "https://github.com/calleograph/mfa-gate/releases/download/v0.9.0/mfa-gate-login-0.9.0-linux-$(uname -m).rpm" && sudo $(command -v dnf || command -v apt-get) install "./mfa-gate-login-0.9.0-linux-$(uname -m).rpm"
+curl -fLO "https://github.com/calleograph/mfa-gate/releases/download/v0.10.0/mfa-gate-login-0.10.0-linux-$(uname -m).rpm" && sudo $(command -v dnf || command -v apt-get) install "./mfa-gate-login-0.10.0-linux-$(uname -m).rpm"
 ```
 
 **Что увидите:** «Второй фактор ещё не включён. Настройте: sudo mfa-gate-login setup». Вход пока прежний.
