@@ -1,14 +1,28 @@
 // Портал сотрудника: вход доменной учётной записью, первичная настройка второго фактора, свои способы входа, история и сеансы.
-import { api, get, post, del, setCsrf, onSessionLost, ApiError } from './api.js';
+import { api, get, post, del, setCsrf, setErrorLocale, onSessionLost, ApiError } from './api.js';
 import { h, icon, appInfo, brandBox, contactBox, button, busy, notice, qrImage, secretBox, clear, fill, toast, toastError, confirmDialog, modal, form, formDialog, panel, table,
-  cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait, smsCode } from './ui.js';
+  cellMain, timeEl, fmtDate, statusBadge, empty, errorState, loadingRegion, themeSwitch, actionMenu, copyText, plural, num, pushWait, smsCode, segmented } from './ui.js';
 import { REQUEST_STATUS, CHANNEL, METHOD, MESSENGER, MESSENGER_ICON } from './labels.js';
 import { openDesk, deskSize } from './desk.js';
 import { createKey, useKey, keysSupported } from './keys.js';
+import { initLang, setLang, getLang, startLocalize, translate, ERR_EN } from './i18n.js';
 
 // кабинет открыт на самом телефоне: навести камеру на свой же экран нельзя — вместо QR-кодов кнопки
 const onAndroid = /Android/.test(navigator.userAgent);
 const onPhone = onAndroid || /iPhone|iPad/.test(navigator.userAgent);
+
+// английский интерфейс: язык выбран до первой отрисовки, тексты переводятся по мере появления на экране
+initLang();
+setErrorLocale((code) => (getLang() === 'en' && Object.hasOwn(ERR_EN, code) ? ERR_EN[code] : undefined));
+startLocalize();
+
+// переключатель RU/EN: на экране входа и в кабинете; в кабинете экран перерисовываем, чтобы даты и время стали на языке
+const langSwitch = () => {
+  const seg = segmented([{ value: 'ru', label: 'RU', ariaLabel: 'Русский' }, { value: 'en', label: 'EN', ariaLabel: 'English' }], getLang(),
+    (v) => { setLang(v); if (me?.stage === 'ready' && !siteRequest() && !deskRequest()) cabinet(); }, 'Язык интерфейса');
+  seg.classList.add('lang-seg');
+  return seg;
+};
 
 // старые закладки панели (/#/users) — теперь панель живёт по адресу /admin/
 if (/^#\/(users|groups|devices|resources|radius|ldap-proxy|api-clients|ldap|policies|history|problems|audit|diagnostics|publication)\b/.test(location.hash)) {
@@ -62,7 +76,7 @@ function authScreen(message, state) {
       brandBox(),
       h('div', { class: 'folds', role: 'img', 'aria-label': 'Вход в два шага' }, foldA, foldB),
       stage, contactBox())),
-    h('footer', { class: 'auth-foot' }, themeSwitch())));
+    h('footer', { class: 'auth-foot' }, langSwitch(), themeSwitch())));
   const setStep = (n) => {
     foldA.className = 'fold ' + (n === 1 ? 'is-current' : 'is-done');
     foldB.className = 'fold ' + (n === 2 ? 'is-current' : n > 2 ? 'is-done' : '');
@@ -592,7 +606,7 @@ function cabinet() {
     h('a', { class: 'skip', href: '#main', text: 'К содержимому' }),
     h('header', { class: 'portal-top' }, h('div', { class: 'portal-bar' },
       brandBox('div', 'Личный кабинет'),
-      h('div', { class: 'portal-tools' }, themeSwitch(), menu))),
+      h('div', { class: 'portal-tools' }, langSwitch(), themeSwitch(), menu))),
     content));
   render(content);
 }
@@ -702,7 +716,7 @@ function render(content) {
 // Название спрашиваем заранее: окно браузера откроется сразу после нажатия
 function addKey(done) {
   formDialog({ title: 'Ключ безопасности', subtitle: 'Дальше браузер попросит вставить ключ или подтвердить отпечатком, лицом или ПИН-кодом', submitLabel: 'Подключить',
-    fields: [{ name: 'name', label: 'Название', required: true, default: onPhone ? 'Этот телефон' : 'Рабочий компьютер', hint: 'Чтобы отличать один ключ от другого.' }],
+    fields: [{ name: 'name', label: 'Название', required: true, default: translate(onPhone ? 'Этот телефон' : 'Рабочий компьютер'), hint: 'Чтобы отличать один ключ от другого.' }],
     async onSubmit(v, f) {
       let st;
       try { st = await post('/portal/keys', { ...await createKey(await post('/portal/keys/begin')), name: v.name }); } catch (err) { f.setErrors([{ field: 'name', message: err.message }]); return false; }
@@ -759,7 +773,7 @@ async function newBackupCodes(refresh, hadCodes) {
   try { ({ codes } = await post('/portal/backup-codes')); } catch (err) { toastError(err); return; }
   const text = codes.join('\n');
   const download = () => {
-    const a = h('a', { href: URL.createObjectURL(new Blob([`Запасные коды MFA Gate (${me.login})\n\n${text}\n`], { type: 'text/plain' })), download: 'mfa-gate-backup-codes.txt' });
+    const a = h('a', { href: URL.createObjectURL(new Blob([`${translate(`Запасные коды MFA Gate (${me.login})`)}\n\n${text}\n`], { type: 'text/plain' })), download: 'mfa-gate-backup-codes.txt' });
     document.body.append(a); a.click(); a.remove();
   };
   modal({ title: 'Запасные коды', subtitle: 'Каждый код срабатывает один раз', dismissible: true,
