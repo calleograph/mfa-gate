@@ -7,6 +7,7 @@
 
 ## Архитектура
 - Один образ `mfa-gate` (Python 3.13, FastAPI, SQLAlchemy async, Alembic), роли: `migrate` → `api` (личный кабинет `/`, панель `/admin/`, REST API v1, Device API `/api/device/v1/`) + `radius` (UDP 1812) + `worker` (push, истечение запросов, очистка, пульс) + `vpn` (необязательный VPN-шлюз OpenVPN, профиль compose `vpn`). PostgreSQL 16. Redis не используется: события — `LISTEN/NOTIFY`, очередь push — таблица с `SKIP LOCKED`.
+- Защита от ботов (выключена по умолчанию, «Правила входа → Защита входа»): после неудач с адреса или по логину вход и сброс требуют задачу SHA-256 в браузере (`services/proof.py`, подписанная, одноразовая, 2 минуты).
 - Сценарий входа (`server/mfa_gate/services/authflow.py`): блокировка → первый фактор (локальный argon2id или каталоги по приоритету с автосозданием) → политика (первое совпадение, иначе MFA) → push (удержание RADIUS-запроса до решения) или TOTP через Access-Challenge.
 - Push: решение подписывается ключом ECDSA P-256 из Android Keystore (биометрия), push — только сигнал. Провайдеры FCM / HMS / UnifiedPush / long-poll.
 - Сессии: одна таблица `admin_sessions` с видом `admin|portal`, у каждого вида свой cookie (`mfa_gate_session`, `mfa_gate_portal`).

@@ -25,7 +25,7 @@ from ..db import get_session, sessionmaker
 from ..models import AdminSession, AuthRequest, Device, Group, LdapDirectory, MessengerLink, OneTimeToken, SecurityKey, SsoApp, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, branding, desk, ldap, messenger, sso, vpn, webauthn, webgate
+from ..services import authflow, branding, desk, ldap, messenger, proof, sso, vpn, webauthn, webgate
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
@@ -215,6 +215,7 @@ def _open(request: Request, response: Response, session: AsyncSession, user: Use
 async def login(body: LoginIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
     ip = client_ip(request)
     await check_login_rate(session, ip, body.login)
+    await proof.guard(session, request, ip, body.login)
     user, reason = await authflow.primary(session, body.login, body.password)
     kind = "portal"
     if reason == "password_expired" and user is not None and await _password_directory(session, user, "password_change"):
@@ -224,6 +225,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
     if not reason and user is not None and user.must_change_password:
         reason = "password_change_required"
     if reason or user is None:
+        await proof.failed(session, ip, body.login)
         audit(session, "portal.login", actor=body.login.strip().lower(), ip=ip, result="fail", severity="warning", reason=reason)
         await session.commit()
         message = {"policy_deny": "Вход сюда не разрешён, обратитесь к администратору",
@@ -398,11 +400,13 @@ async def reset_by_code(body: ResetCodeIn, request: Request, response: Response,
     """«Не помню пароль»: логин и код из приложения вместо пароля."""
     started, ip = time.monotonic(), client_ip(request)
     await check_reset_rate(session, reset_code, ip, _short(body.login))
+    await proof.guard(session, request, ip, body.login)
     user = await _reset_user(session, body.login, request)
     if user is not None and await authflow.verify_totp(session, user, body.code):
         return await _reset_confirmed(request, response, session, user, "totp")
     if user is not None:
         await authflow._record_failure(session, user)
+    await proof.failed(session, ip, body.login)
     audit(session, "portal.password_failed", actor=body.login.strip().lower(), ip=ip, result="fail", severity="warning", reason="reset_not_confirmed")
     await _even(session, started)
     raise HTTPException(401, {"code": "invalid_otp", "message": RESET_FAILED})
@@ -413,6 +417,7 @@ async def reset_by_push(body: ResetIn, request: Request, session: AsyncSession =
     """Запрос на телефон. Ответ одинаков для любого логина: если подтвердить некому, запрос просто «истечёт»."""
     started, ip = time.monotonic(), client_ip(request)
     await check_reset_rate(session, reset_push, ip, _short(body.login))
+    await proof.guard(session, request, ip, body.login)
     user = await _reset_user(session, body.login, request)
     req = AuthRequest(id=uuid.uuid4(), login=body.login.strip().lower(), channel="portal", client_name=RESET_TITLE, resource_name=RESET_TITLE,
                       source_ip=ip, device=device_of(request), status="pending", number=10 + secrets.randbelow(90))

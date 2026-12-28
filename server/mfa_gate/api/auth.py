@@ -16,7 +16,7 @@ from ..db import get_session, sessionmaker
 from ..models import AdminSession, AuthRequest, Device, MessengerLink, OneTimeToken, Resource, SecurityKey, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, hash_password, new_token, sha256_hex, verify_password
-from ..services import authflow, sms, webauthn
+from ..services import authflow, proof, sms, webauthn
 from ..services.audit import audit
 from .deps import SESSION_COOKIE, Principal, admin_session, check_login_rate, client_ip, cookie_secure, device_of, in_networks, need, network_ip, role_of
 
@@ -58,12 +58,14 @@ async def _pending_session(request: Request, session: AsyncSession) -> tuple[Adm
 async def login(body: LoginIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
     ip = client_ip(request)
     await check_login_rate(session, ip, body.login)
+    await proof.guard(session, request, ip, body.login)
     if not in_networks(network_ip(request), settings().admin_networks):   # до проверки пароля: извне его здесь не подобрать
         audit(session, "admin.login", actor=body.login.strip().lower(), ip=ip, result="fail", severity="warning", reason="network")
         await session.commit()
         raise HTTPException(403, {"code": "network", "message": "Панель управления недоступна из вашей сети"})
     user, reason = await authflow.primary(session, body.login, body.password)
     if reason or user is None or not user.admin_role:
+        await proof.failed(session, ip, body.login)
         audit(session, "admin.login", actor=body.login.strip().lower(), ip=ip, result="fail", severity="warning",
               reason=reason or "not_admin")
         await session.commit()

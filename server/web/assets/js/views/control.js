@@ -49,13 +49,26 @@ async function numberDialog(ctx) {
   });
 }
 
+async function powDialog(ctx) {
+  let o;
+  try { o = await get('/organization'); } catch (err) { toastError(err); return; }
+  formDialog({
+    title: 'Защита входа от ботов', subtitle: 'Вход, сброс пароля и вход в кабинет без участия человека.',
+    fields: [
+      { name: 'login_pow', type: 'switch', label: 'Просить задачу в браузере после неудач', hint: 'После 5 неверных входов под одним логином или 20 с одного адреса за 15 минут браузер сотрудника решает короткую задачу (несколько секунд). Бот без задачи не входит. Работает только по HTTPS: на HTTP браузер задачу не решит, и вход будет закрыт. Существующие блокировки не меняются.' },
+    ],
+    values: { login_pow: o.login_pow },
+    async onSubmit(v) { await put('/organization', v); toast('Защита входа сохранена'); ctx.reload(); },
+  });
+}
+
 export function policiesPage(ctx) {
   return crudPage(ctx, {
     area: 'policies', endpoint: '/policies', title: 'Правила входа',
     desc: 'Кому, куда и как можно входить. Правила проверяются по порядку номеров, действует первое подходящее. Если ни одно не подошло, нужно подтверждение входа.',
     createLabel: 'Добавить правило', createTitle: 'Новое правило', createdText: 'Правило добавлено', formSize: 'lg',
     name: (p) => p.name,
-    headActions: (c) => (c.can('policies:write') ? [button('Сверка числа', { iconName: 'smartphone', onClick: () => numberDialog(c) }), button('Часовой пояс', { iconName: 'clock', onClick: () => timezoneDialog(c) })] : []),
+    headActions: (c) => (c.can('policies:write') ? [button('Сверка числа', { iconName: 'smartphone', onClick: () => numberDialog(c) }), button('Защита входа', { iconName: 'shield', onClick: () => powDialog(c) }), button('Часовой пояс', { iconName: 'clock', onClick: () => timezoneDialog(c) })] : []),
     extras: async (c) => {
       const [res, org] = await Promise.all([c.can('resources:read') ? get('/resources') : { items: [] }, get('/organization')]);
       return { resources: res.items, zone: org.timezone };

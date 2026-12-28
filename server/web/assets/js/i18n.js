@@ -4,6 +4,7 @@
 // Словарь проверяет server/tests/js/i18n_check.mjs (запускается из pytest).
 
 export const DICT = {
+  'Проверка входа работает только по HTTPS. Откройте страницу по защищённому адресу.': 'The sign-in check works only over HTTPS. Open the page at its secure address.',
   'MFA Gate — личный кабинет': 'MFA Gate — personal account',
   'Подтверждение входа для вашей учётной записи уже настраивали. Если телефон потерян или сброшен, напишите администратору: он разрешит настроить заново.': 'Sign-in confirmation has already been set up for your account. If the phone is lost or reset, write to the administrator: they will allow setting it up again.',
   'Первый раз настроить вход можно только в офисе. Подключитесь к сети компании и войдите снова.': 'The first setup is possible only in the office. Connect to the company network and sign in again.',
@@ -380,6 +381,8 @@ export const ERR_EN = {
   mfa_required: 'A second factor is required.',
   enroll_not_allowed: 'Setup without a second factor is not available.',
   bad_credentials: 'Wrong login or password.',
+  pow_required: 'Confirm that you are not a robot: the page solves a short task in the browser. Try again.',
+  pow_unsupported: 'The sign-in check works only over HTTPS. Open the page at its secure address.',
   no_factor: 'A second sign-in method is needed. Contact the administrator.',
   invalid_otp: 'The code is wrong or has already been used.',
   method_not_allowed: 'This method is not allowed for you.',
