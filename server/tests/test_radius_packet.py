@@ -92,3 +92,20 @@ def test_group_attributes_for_gateway():
     for bad in ("Filter-Id", "Filter-Id=", "Session-Timeout=1", "Class=" + "я" * 101, "Class=a\nb"):
         with pytest.raises(ValueError):
             rp.parse_reply_attribute(bad)
+
+
+def test_employee_attribute_wins_for_single_values_and_adds_to_multi():
+    # authflow кладёт атрибуты сотрудника первыми: одиночный (пул) берётся его, многозначный (Filter-Id) складывается с групповым
+    out = rp.encode_reply_attributes(["Framed-Pool=own", "Filter-Id=own", "Framed-Pool=group", "Filter-Id=group"])
+    assert out == [(88, b"own"), (11, b"own"), (11, b"group")]
+
+
+def test_reply_lines_validation_is_shared_by_group_and_employee():
+    from pydantic import ValidationError
+
+    from mfa_gate.api.manage import GroupIn, UserRadiusIn
+    assert UserRadiusIn(radius_attributes=["filter-id = staff"]).radius_attributes == ["Filter-Id=staff"]
+    for model in (UserRadiusIn, GroupIn):
+        kwargs = {"name": "g"} if model is GroupIn else {}
+        with pytest.raises(ValidationError):
+            model(**kwargs, radius_attributes=["User-Name=root"])

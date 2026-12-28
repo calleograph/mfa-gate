@@ -972,6 +972,58 @@
     }
    }
   },
+  "/api/v1/users/{user_id}/radius-attributes": {
+   "put": {
+    "tags": [
+     "users"
+    ],
+    "summary": "Set User Radius",
+    "description": "Атрибуты шлюза у сотрудника — права как у групп: без ограничения по группам (оператор и роль по группам не могут).",
+    "operationId": "set_user_radius_api_v1_users__user_id__radius_attributes_put",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/UserRadiusIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/users/{user_id}/unlock": {
    "post": {
     "tags": [
@@ -7810,6 +7862,14 @@
       "description": "Нет ни одного способа подтверждения — вместо отказа показать через Access-Challenge адрес личного кабинета",
       "default": false
      },
+     "reject_delay": {
+      "type": "integer",
+      "maximum": 10.0,
+      "minimum": 0.0,
+      "title": "Reject Delay",
+      "description": "Пауза перед Access-Reject, секунды. Шлюз должен ждать дольше неё; другие пакеты при этом не задерживаются",
+      "default": 0
+     },
      "enabled": {
       "type": "boolean",
       "title": "Enabled",
@@ -8748,6 +8808,22 @@
     },
     "type": "object",
     "title": "UserPatch"
+   },
+   "UserRadiusIn": {
+    "properties": {
+     "radius_attributes": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 16,
+      "title": "Radius Attributes",
+      "description": "«Имя=значение» сверх групповых; одиночный атрибут важнее группового",
+      "default": []
+     }
+    },
+    "type": "object",
+    "title": "UserRadiusIn"
    },
    "ValidationError": {
     "properties": {

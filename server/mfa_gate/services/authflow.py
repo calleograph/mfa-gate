@@ -295,14 +295,15 @@ async def _remembered(session: AsyncSession, user: User, req: AuthRequest, decis
 
 
 async def radius_attributes(session: AsyncSession, request_id: uuid.UUID) -> list[str]:
-    """Атрибуты групп пользователя для ответа шлюзу, группы — по имени: порядок в ответе постоянный."""
+    """Атрибуты сотрудника, затем групп (группы — по имени: порядок в ответе постоянный). Одиночный атрибут (пул, профиль) берётся первый,
+    поэтому у сотрудника он важнее группового; многозначные (Filter-Id, Class…) добавляются к групповым."""
     req = await session.get(AuthRequest, request_id)
     user = await session.get(User, req.user_id) if req and req.user_id else None
     if user is None:
         return []
     names = await _groups(session, user)
     groups = (await session.scalars(select(Group).where(Group.radius_attributes != []).order_by(Group.name))).all()
-    return [line for g in groups if norm_name(g.name) in names for line in g.radius_attributes]
+    return [*user.radius_attributes, *(line for g in groups if norm_name(g.name) in names for line in g.radius_attributes)]
 
 
 async def verify_totp(session: AsyncSession, user: User, code: str) -> bool:

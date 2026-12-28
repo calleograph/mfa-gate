@@ -932,6 +932,47 @@ def test_group_attributes_reach_gateway(ctx):
     assert wrong.code == rp.ACCESS_REJECT and wrong.get(11) is None, "отказ не раскрывает группы"
 
 
+def test_employee_attributes_win_for_single_values(ctx):
+    group = ctx.ok(ctx.api.post("/api/v1/groups", json={"name": f"ea-{RUN}", "radius_attributes": ["Framed-Pool=pool-group", "Filter-Id=group"]}), 201)
+    user = ctx.user("erin", group_ids=[group["id"]])
+    own = ctx.ok(ctx.api.put(f"/api/v1/users/{user['id']}/radius-attributes", json={"radius_attributes": ["framed-pool=pool-own", "Filter-Id=own"]}))
+    assert own["radius_attributes"] == ["Framed-Pool=pool-own", "Filter-Id=own"]
+    assert ctx.api.put(f"/api/v1/users/{user['id']}/radius-attributes", json={"radius_attributes": ["User-Name=root"]}).status_code == 422
+    # ключ без права «Группы: Изменение» (как у оператора) не меняет атрибуты сотрудника
+    narrow = ctx.ok(ctx.api.post("/api/v1/api-clients", json={"name": f"ea-narrow-{RUN}", "scopes": ["users:write"]}), 201)
+    refused = httpx.put(f"{URL}/api/v1/users/{user['id']}/radius-attributes", json={"radius_attributes": []}, auth=(narrow["key_id"], narrow["secret"]))
+    assert refused.status_code == 403
+    phone = ctx.enroll("erin")
+    t, box = in_thread(radius, f"erin-{RUN}", "Correct-Horse-Battery-1", ctx.radius_secret, timeout=PUSH_TIMEOUT + 10)
+    ctx.ok(ctx.decide(phone, ctx.pending(phone)[0], "approve"))
+    t.join()
+    pkt, _ = box["result"]
+    assert pkt.code == rp.ACCESS_ACCEPT
+    assert pkt.get(88) == b"pool-own", "одиночный атрибут сотрудника важнее группового"
+    assert [v for typ, v in pkt.attributes if typ == 11] == [b"own", b"group"], "многозначные складываются"
+    ctx.ok(ctx.api.put(f"/api/v1/users/{user['id']}/radius-attributes", json={"radius_attributes": []}))
+    ctx.ok(ctx.api.delete(f"/api/v1/api-clients/{narrow['id']}"), 204)
+
+
+def test_reject_delay_on_stand(ctx):
+    """Пауза перед отказом: клиент с 2 с отвечает не раньше; пакеты других клиентов этим не задерживаются (см. unit-тесты)."""
+    rc = ctx.radius_client
+    ctx.ok(ctx.api.put(f"/api/v1/radius-clients/{rc['id']}", json={"name": rc["name"], "address": rc["address"], "reject_delay": 2}))
+    try:
+        deadline = time.monotonic() + 40   # RADIUS перечитывает клиентов раз в 10-15 с
+        while True:
+            t0 = time.monotonic()
+            pkt, _ = radius(f"ghost-{RUN}", "x", ctx.radius_secret, timeout=10)
+            if pkt is not None and time.monotonic() - t0 >= 2:
+                break
+            if time.monotonic() > deadline:
+                pytest.fail("пауза перед отказом не появилась за 40 с")
+            time.sleep(1)
+        assert pkt.code == rp.ACCESS_REJECT
+    finally:
+        ctx.ok(ctx.api.put(f"/api/v1/radius-clients/{rc['id']}", json={"name": rc["name"], "address": rc["address"], "reject_delay": 0}))
+
+
 def test_password_reset_closes_sessions(ctx):
     user = ctx.user("sam")
     p = Portal()

@@ -132,6 +132,7 @@ class UserPatch(BaseModel):
 def user_out(u: User, roles: dict[str, str], *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
     return {"id": str(u.id), "login": u.login, "display_name": u.display_name, "email": u.email, "phone": u.phone, "extra": u.extra or {}, "source": u.source,
             "status": u.status, "disabled_by_sync": u.disabled_by_sync, "admin_role": u.admin_role, "admin_role_label": roles.get(u.admin_role or ""),
+            "radius_attributes": u.radius_attributes or [],
             "groups": [{"id": str(g.id), "name": g.name} for g in u.groups], "directory_groups": u.directory_groups or [],
             "locked_until": _dt(u.locked_until) if u.locked_until and u.locked_until > datetime.now(UTC) else None,
             "last_login_at": _dt(u.last_login_at), "created_at": _dt(u.created_at), "devices": devices, "totp": totp_count,
@@ -375,6 +376,17 @@ async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depend
     return user_out(user, roles)
 
 
+@router.put("/users/{user_id}/radius-attributes", tags=["users"])
+async def set_user_radius(user_id: uuid.UUID, body: UserRadiusIn, p: Principal = Depends(need("groups:write")),
+                          session: AsyncSession = Depends(get_session)):
+    """Атрибуты шлюза у сотрудника — права как у групп: без ограничения по группам (оператор и роль по группам не могут)."""
+    user = _404(await session.get(User, user_id))
+    user.radius_attributes = body.radius_attributes
+    audit(session, "user.radius_attributes", actor=p.name, target=user.login, ip=p.ip, count=len(body.radius_attributes))
+    await session.commit()
+    return user_out(user, await role_labels(session))
+
+
 @router.post("/users/{user_id}/unlock", tags=["users"])
 async def unlock_user(user_id: uuid.UUID, p: Principal = Depends(need("users:write", scoped=True)), session: AsyncSession = Depends(get_session)):
     user = await _admin_target(session, p, user_id)
@@ -601,17 +613,22 @@ async def revoke_device(device_id: uuid.UUID, p: Principal = Depends(need("devic
 
 
 # -------------------------------------------------------------------------------------------------------- группы
+def reply_lines(lines: list[str]) -> list[str]:
+    return ["=".join(parse_reply_attribute(line)) for line in lines if line.strip()]
+
+
+class UserRadiusIn(BaseModel):
+    radius_attributes: list[str] = Field([], max_length=16, description="«Имя=значение» сверх групповых; одиночный атрибут важнее группового")
+    _radius_attributes = field_validator("radius_attributes")(reply_lines)
+
+
 class GroupIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str = Field("", max_length=2000)
     directory_group: str | None = Field(None, max_length=1024)
     radius_attributes: list[str] = Field([], max_length=16)
     session_minutes: int | None = Field(None, ge=5, le=1440, description="Сколько минут бездействия живёт сеанс кабинета; из групп сотрудника действует меньшее")
-
-    @field_validator("radius_attributes")
-    @classmethod
-    def _radius_attributes(cls, lines: list[str]) -> list[str]:
-        return ["=".join(parse_reply_attribute(line)) for line in lines if line.strip()]
+    _radius_attributes = field_validator("radius_attributes")(reply_lines)
 
 
 def group_out(g: Group, members: int = 0) -> dict:
@@ -1024,6 +1041,7 @@ class RadiusClientIn(BaseModel):
     upstream: UpstreamIn | None = None
     ask_method: bool = Field(False, description="Предлагать выбор способа через Access-Challenge, если у сотрудника их несколько, и показывать число для сверки")
     offer_setup: bool = Field(False, description="Нет ни одного способа подтверждения — вместо отказа показать через Access-Challenge адрес личного кабинета")
+    reject_delay: int = Field(0, ge=0, le=10, description="Пауза перед Access-Reject, секунды. Шлюз должен ждать дольше неё; другие пакеты при этом не задерживаются")
     enabled: bool = True
 
     @field_validator("address")
@@ -1035,7 +1053,8 @@ class RadiusClientIn(BaseModel):
 def radius_out(c: RadiusClient) -> dict:
     return {"id": str(c.id), "resource_id": str(c.resource_id), "name": c.name, "address": c.address, "nas_identifier": c.nas_identifier,
             "first_factor": c.first_factor, "upstream": {k: v for k, v in c.upstream.items() if k != "secret_enc"} if c.upstream else None,
-            "ask_method": c.ask_method, "offer_setup": c.offer_setup, "enabled": c.enabled, "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
+            "ask_method": c.ask_method, "offer_setup": c.offer_setup, "reject_delay": c.reject_delay, "enabled": c.enabled,
+            "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
 
 
 @router.get("/radius-clients", tags=["radius"])
@@ -1078,7 +1097,7 @@ async def _save_radius(session: AsyncSession, client: RadiusClient, body: Radius
                                                           RadiusClient.nas_identifier.is_not_distinct_from(body.nas_identifier))):
         raise HTTPException(409, {"code": "address_in_use", "message": f"Адрес {body.address} уже назначен другому RADIUS-клиенту. "
                                   "Несколько клиентов за одним адресом различаются по NAS-Identifier: задайте каждому свой"})
-    for k in ("resource_id", "name", "address", "nas_identifier", "first_factor", "ask_method", "offer_setup", "enabled"):
+    for k in ("resource_id", "name", "address", "nas_identifier", "first_factor", "ask_method", "offer_setup", "reject_delay", "enabled"):
         setattr(client, k, getattr(body, k))
     if body.secret or not client.secret_enc:
         secret = body.secret or new_token(24)

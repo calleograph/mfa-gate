@@ -1,5 +1,5 @@
 // Пользователи: список с поиском и фильтром источника, карточка с устройствами, TOTP и последними входами.
-import { get, post, patch, del } from '../api.js';
+import { get, post, put, patch, del } from '../api.js';
 import {
   h, icon, pageHead, panel, button, iconButton, busy, statusBadge, chip, table, cellMain, timeEl, empty, errorState, loadingRegion,
   pager, segmented, actionMenu, toast, toastError, formDialog, confirmDialog, modal, notice, qrImage, secretBox, fmtDate, num, plural, clear, fill, copyText } from '../ui.js';
@@ -530,6 +530,7 @@ export async function userCard(ctx) {
       h('dt', { text: 'Источник' }), h('dd', { text: SOURCE[u.source] || u.source }),
       h('dt', { text: 'Роль' }), h('dd', { text: u.admin_role_label || 'Нет доступа к панели' }),
       h('dt', { text: 'Группы' }), h('dd', null, u.groups.length ? h('div', { class: 'chips' }, u.groups.map((g) => chip(g.name))) : '—'),
+      h('dt', { text: 'Атрибуты VPN-шлюзу' }), h('dd', null, u.radius_attributes?.length ? h('div', { class: 'chips' }, u.radius_attributes.map((a) => chip(a))) : '—'),
       u.source === 'ldap' ? [h('dt', { text: 'Группы каталога' }), h('dd', null, u.directory_groups.length ? h('div', { class: 'chips' }, u.directory_groups.filter((g) => !g.includes('=')).slice(0, 12).map((g) => chip(g))) : '—')] : null,
       h('dt', { text: 'Запасные коды' }), h('dd', { text: u.backup_codes_left ? `осталось ${num(u.backup_codes_left)}` : 'не созданы' }),
       h('dt', { text: 'Последний вход' }), h('dd', { text: fmtDate(u.last_login_at) }),
@@ -559,6 +560,8 @@ async function editUser(ctx, u) {
   let roles;
   try { roles = await roleOptions(can); } catch (err) { toastError(err); return; }
   const local = u.source === 'local';
+  // атрибуты шлюза — те же права, что у групп: оператор и роль по группам их не меняют
+  const attrNames = can('groups:write') && !ctx.me.group_scope ? await get('/groups').then((r) => r.radius_attributes, () => []) : null;
   const fields = [
     { name: 'display_name', label: 'Имя', half: true },
     { name: 'email', label: 'Почта', type: 'email', half: true },
@@ -569,10 +572,12 @@ async function editUser(ctx, u) {
     local ? { name: 'password', label: 'Новый пароль', type: 'password', autocomplete: 'new-password', trim: false, hint: 'Оставьте пустым, чтобы не менять. Не короче 12 символов.' } : null,
     !local ? { type: 'node', node: notice('info', 'Пароль доменного пользователя меняется в каталоге. Имя, почта и телефон обновятся из каталога при следующем входе.') } : null,
     { name: 'extra', type: 'textarea', rows: 3, label: 'Свои поля', placeholder: 'Табельный номер: 00421', hint: 'По одному на строку: «Название: значение». Не больше 20.' },
+    attrNames ? { name: 'radius_attributes', type: 'tags', mono: true, label: 'Передавать VPN-шлюзу', placeholder: 'Filter-Id=vpn-staff', suggest: attrNames.map((n) => `${n}=`),
+      hint: 'Добавятся к атрибутам групп. Если имя одиночное (пул адресов, профиль), у сотрудника оно важнее групповых. Имя=значение, Enter после каждого.' } : null,
   ].filter(Boolean);
   formDialog({
     title: 'Изменить пользователя', subtitle: u.login, size: 'lg', fields,
-    values: { ...u, group_ids: u.groups.map((g) => g.id), admin_role: u.admin_role || '', extra: Object.entries(u.extra || {}).map(([k, v]) => `${k}: ${v}`).join('\n') },
+    values: { ...u, group_ids: u.groups.map((g) => g.id), admin_role: u.admin_role || '', radius_attributes: u.radius_attributes || [], extra: Object.entries(u.extra || {}).map(([k, v]) => `${k}: ${v}`).join('\n') },
     async onSubmit(v) {
       const extra = Object.fromEntries((v.extra || '').split('\n').filter((line) => line.trim()).map((line) => {
         const [name, ...rest] = line.split(':');
@@ -583,6 +588,9 @@ async function editUser(ctx, u) {
       if (canRoles(can) && (v.admin_role || '') !== (u.admin_role || '')) body.admin_role = v.admin_role;
       if (v.password) body.password = v.password;
       await patch(`/users/${u.id}`, body);
+      if (attrNames && JSON.stringify(v.radius_attributes) !== JSON.stringify(u.radius_attributes || [])) {
+        await put(`/users/${u.id}/radius-attributes`, { radius_attributes: v.radius_attributes || [] });
+      }
       toast('Изменения сохранены');
       ctx.reload();
     },

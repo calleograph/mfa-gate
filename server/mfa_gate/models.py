@@ -29,6 +29,8 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(255))
     phone: Mapped[str | None] = mapped_column(String(64))                      # для SMS; несколько номеров — через «;»
     extra: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))   # свои поля организации
+    # «Имя=значение» (packet.REPLY_ATTRIBUTES) сверх групповых; при совпадении одиночного атрибута сотрудника важнее группы
+    radius_attributes: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     source: Mapped[str] = mapped_column(String(16), default="local")          # local | ldap
     directory_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("ldap_directories.id", ondelete="SET NULL"))
     external_id: Mapped[str | None] = mapped_column(String(255), index=True)  # objectGUID / entryUUID
@@ -202,6 +204,8 @@ class RadiusClient(Base):
     ask_method: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # нет ни одного способа подтверждения — вместо отказа показать через Access-Challenge адрес кабинета
     offer_setup: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # пауза перед Access-Reject, секунды 0–10: отказ уходит позже, остальные пакеты при этом не ждут
+    reject_delay: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
