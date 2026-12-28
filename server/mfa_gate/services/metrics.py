@@ -23,7 +23,7 @@ from .notify import NO_FACTOR
 WINDOW = timedelta(minutes=5)
 OUTCOME = {"approved": "accepted", "consumed": "accepted", "allowed": "accepted", "denied": "denied", "expired": "expired", "rejected": "rejected"}
 SERVICES = ("radius", "worker", "vpn", "web", "desk")
-INTEGRATIONS = {"bot-telegram": "telegram", "bot-max": "max", "mail": "mail", "syslog": "syslog", "sms": "sms"}
+INTEGRATIONS = {"bot-telegram": "telegram", "bot-max": "max", "bot-express": "express", "mail": "mail", "syslog": "syslog", "sms": "sms"}
 
 
 class Text:
@@ -79,7 +79,7 @@ async def render(session: AsyncSession) -> str:
     text.add("integration_error", "1 — последняя отправка не удалась", [
         ({"name": title}, int(bool(beats[name].info.get("error")))) for name, title in INTEGRATIONS.items() if name in beats])
 
-    queues = {q: (0, 0.0) for q in ("push", "email", "telegram", "max")}
+    queues = {q: (0, 0.0) for q in ("push", "email", "telegram", "max", "express")}
     push = (await session.execute(select(func.count(), func.min(PushOutbox.created_at)).where(PushOutbox.status == "queued"))).one()
     notices = await session.execute(select(NotifyOutbox.channel, func.count(), func.min(NotifyOutbox.created_at)).where(NotifyOutbox.status == "queued")
                                     .group_by(NotifyOutbox.channel))

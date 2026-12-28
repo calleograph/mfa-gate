@@ -131,14 +131,15 @@ class SecurityKey(Base):
 
 
 class MessengerLink(Base):
-    """Учётная запись Telegram или MAX, которой сотрудник подтверждает вход. Одна запись мессенджера — один сотрудник."""
+    """Учётная запись Telegram, MAX или eXpress, которой сотрудник подтверждает вход. Одна запись мессенджера — один сотрудник."""
     __tablename__ = "messenger_links"
     __table_args__ = (UniqueConstraint("kind", "external_id"),)
     id: Mapped[uuid.UUID] = _id()
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String(16))                              # telegram | max
+    kind: Mapped[str] = mapped_column(String(16))                              # telegram | max | express
     external_id: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(128), default="")
+    chat_id: Mapped[str | None] = mapped_column(String(64))                    # eXpress: личная переписка с ботом, куда шлются запросы
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
 

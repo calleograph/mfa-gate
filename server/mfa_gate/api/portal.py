@@ -299,7 +299,7 @@ async def mfa(body: CodeIn, request: Request, session: AsyncSession = Depends(ge
 
 
 @router.post("/mfa/push")
-async def mfa_push(request: Request, method: Literal["push", "telegram", "max"] = "push", session: AsyncSession = Depends(get_session)):
+async def mfa_push(request: Request, method: Literal["push", "telegram", "max", "express"] = "push", session: AsyncSession = Depends(get_session)):
     row, user = await _session(request, session, kinds=("portal", "expired"))
     await check_login_rate(session, client_ip(request), user.login)
     await check_lock(session, user)
@@ -845,7 +845,7 @@ async def totp_delete(factor_id: uuid.UUID, request: Request, session: AsyncSess
 
 
 @router.post("/messengers/{kind}/link")
-async def messenger_link(kind: Literal["telegram", "max"], request: Request, session: AsyncSession = Depends(get_session)):
+async def messenger_link(kind: Literal["telegram", "max", "express"], request: Request, session: AsyncSession = Depends(get_session)):
     """Ссылка на бота организации: открыв её в мессенджере и нажав «Старт», сотрудник подключает его как второй фактор."""
     row, user = await _session(request, session, stages=("ready", "enroll"))
     if row.method == "sms":
@@ -854,7 +854,7 @@ async def messenger_link(kind: Literal["telegram", "max"], request: Request, ses
     url = await messenger.issue_link(session, user, (await messenger.bots(session))[kind], user.login)
     audit(session, "messenger.link_issued", actor=user.login, target=kind, ip=client_ip(request))
     await session.commit()
-    return {"url": url, "qr_svg": totp.qr_svg(url), "title": messenger.TITLES[kind], "minutes": messenger.LINK_MINUTES}
+    return {"url": url, "qr_svg": totp.qr_svg(url), "title": messenger.TITLES[kind], "kind": kind, "minutes": messenger.LINK_MINUTES}
 
 
 @router.delete("/messengers/{link_id}")

@@ -130,6 +130,7 @@
 - [Telegram и MAX](Telegram-и-MAX.md)
 - [Бот в Telegram](Бот-Telegram.md)
 - [Бот в MAX](Бот-MAX.md)
+- [Бот в eXpress](Бот-eXpress.md)
 
 </details>
 

@@ -61,6 +61,7 @@ const ASK = {
   push: { label: 'Запрос на телефон', icon: 'smartphone', text: 'Возьмите телефон, откройте уведомление MFA Gate и нажмите «Подтвердить».' },
   telegram: { label: MESSENGER.telegram, icon: MESSENGER_ICON.telegram, text: 'Откройте сообщение бота в Telegram и нажмите «Подтвердить».' },
   max: { label: MESSENGER.max, icon: MESSENGER_ICON.max, text: 'Откройте сообщение бота в MAX и нажмите «Подтвердить».' },
+  express: { label: MESSENGER.express, icon: MESSENGER_ICON.express, text: 'Откройте сообщение бота в eXpress и нажмите «Подтвердить».' },
   sms: { label: 'Код по SMS', icon: 'message-circle' },
 };
 const head = (title, lead) => [h('h1', { text: title }), lead ? h('p', { class: 'lead', text: lead }) : null];
@@ -522,6 +523,13 @@ function totpForm(data, confirm, onErr = () => false) {
 }
 
 function messengerSteps(data) {
+  // у eXpress ссылки на бота нет: сотрудник сам пишет боту команду, поэтому без QR-кода
+  if (data.kind === 'express') {
+    return h('div', { class: 'stack-s' },
+      h('ol', null, h('li', null, 'Откройте чат с ботом в eXpress и отправьте ему команду: ', h('code', { text: data.url })),
+        h('li', { text: 'Бот ответит, что подключён.' })),
+      h('p', { class: 'faint', text: `Команда действует ${data.minutes} минут и только для вас: не пересылайте её.` }));
+  }
   return h('div', { class: 'qr-wrap' }, onPhone ? null : qrImage(data.qr_svg, `QR-код: бот в ${data.title}`),
     h('div', { class: 'qr-side' }, h('ol', null,
       h('li', null, onPhone ? 'Откройте чат с ботом: ' : 'Наведите камеру телефона на код. Или ', h('a', { href: data.url, target: '_blank', rel: 'noopener noreferrer', text: onPhone ? `открыть ${data.title}` : `откройте ${data.title} на этом компьютере` }), '.'),

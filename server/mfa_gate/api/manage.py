@@ -1239,7 +1239,7 @@ class PolicyIn(BaseModel):
     groups: list[str] = []
     exclude_groups: list[str] = []
     action: Literal["mfa", "allow", "deny"] = "mfa"
-    methods: list[Literal["push", "telegram", "max", "totp", "sms", "webauthn"]] = ["push", "telegram", "max", "totp", "webauthn"]
+    methods: list[Literal["push", "telegram", "max", "express", "totp", "sms", "webauthn"]] = ["push", "telegram", "max", "totp", "webauthn"]
     on_unavailable: Literal["deny", "allow"] = "deny"
     networks: list[str] = Field([], max_length=100, description="Сети сотрудника, CIDR; пусто — любые")
     devices: list[str] = Field([], max_length=100, description="Calling-Station-Id из RADIUS: MAC или имя; пусто — любые. Значение присылает клиент, его можно подделать")
@@ -1724,7 +1724,9 @@ async def vpn_profile(_: Principal = Depends(need("resources:read")), session: A
 
 # --------------------------------------------------------------------------------------------- Telegram и MAX
 class MessengerIn(BaseModel):
-    token: str = Field(min_length=10, max_length=256, pattern=r"^[A-Za-z0-9_:.-]+$", description="Токен бота")
+    token: str = Field(min_length=10, max_length=256, pattern=r"^[A-Za-z0-9_:.-]+$", description="Токен бота; для eXpress — секретный ключ бота")
+    host: str = Field("", max_length=253, pattern=r"^[A-Za-z0-9.-]*$", description="eXpress: адрес сервера CTS, например cts.example.org")
+    bot_id: str = Field("", max_length=36, description="eXpress: идентификатор бота (UUID)")
 
 
 @router.get("/messengers", tags=["messengers"])
@@ -1742,11 +1744,21 @@ async def list_messengers(_: Principal = Depends(need("resources:read")), sessio
 
 
 @router.put("/messengers/{kind}", tags=["messengers"])
-async def set_messenger(kind: Literal["telegram", "max"], body: MessengerIn, p: Principal = Depends(need("resources:write")),
+async def set_messenger(kind: Literal["telegram", "max", "express"], body: MessengerIn, p: Principal = Depends(need("resources:write")),
                         session: AsyncSession = Depends(get_session)):
-    """Подключает бота: токен проверяется обращением к мессенджеру."""
+    """Подключает бота: токен проверяется обращением к мессенджеру. eXpress присылает события на адрес сервера — только по HTTPS."""
+    if kind == "express":
+        if not settings().device_url.startswith("https://"):
+            raise HTTPException(422, {"code": "bot_unavailable", "message": "Для eXpress нужен внешний адрес сервера по HTTPS — раздел «Настройки → Адреса»."})
+        try:
+            uuid.UUID(body.bot_id)
+        except ValueError:
+            raise HTTPException(422, {"code": "bot_unavailable", "message": "Идентификатор бота — UUID",
+                                      "fields": [{"field": "bot_id", "message": "Нужен UUID"}]}) from None
+        if not body.host:
+            raise HTTPException(422, {"code": "bot_unavailable", "message": "Укажите адрес сервера CTS", "fields": [{"field": "host", "message": "Нужен адрес сервера"}]})
     try:
-        bot = await messenger.identify(kind, body.token)
+        bot = await messenger.identify(kind, body.token, body.host, body.bot_id)
     except messenger.MessengerError as exc:
         message = "Мессенджер не принял токен. Скопируйте его ещё раз" if exc.final else f"{exc}. Проверьте доступ сервера к мессенджеру"
         raise HTTPException(422, {"code": "bot_unavailable", "message": message, "fields": [{"field": "token", "message": message}]}) from None
@@ -1758,7 +1770,7 @@ async def set_messenger(kind: Literal["telegram", "max"], body: MessengerIn, p: 
 
 
 @router.delete("/messengers/{kind}", tags=["messengers"], status_code=204)
-async def delete_messenger(kind: Literal["telegram", "max"], p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
+async def delete_messenger(kind: Literal["telegram", "max", "express"], p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
     """Выключает способ. Привязки сотрудников остаются: после повторного подключения того же бота они снова действуют."""
     await messenger.save(session, None, kind)
     audit(session, "messenger.disabled", actor=p.name, target=kind, ip=p.ip, severity="warning")
