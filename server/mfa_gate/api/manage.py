@@ -1312,6 +1312,7 @@ class OrganizationIn(BaseModel):
     timezone: str | None = Field(None, max_length=64)
     number_match: bool | None = Field(None, description="Телефон спрашивает двузначное число с экрана входа")
     hide_login: bool | None = Field(None, description="Не писать логин сотрудника в запросах Telegram и MAX")
+    login_pow: bool | None = Field(None, description="После неудач входа требовать короткую задачу в браузере (от ботов)")
 
     @field_validator("timezone")
     @classmethod
@@ -1328,6 +1329,7 @@ async def get_organization(_: Principal = Depends(need("policies:read", scoped=T
     zone = await organization_timezone(session)
     return {"timezone": zone.key, "now": datetime.now(zone).isoformat(), "number_match": await authflow.number_match(session),
             "hide_login": await authflow.organization_flag(session, "hide_login"),
+            "login_pow": await authflow.organization_flag(session, "login_pow"),
             "old_phones": await session.scalar(select(func.count()).select_from(Device).where(Device.status == "active", ~Device.number_match)),
             "timezones": sorted({zone.key, "UTC"} | {z for z in available_timezones() if "/" in z and not z.startswith("Etc/")})}
 

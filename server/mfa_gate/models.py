@@ -418,6 +418,13 @@ class RateLimit(Base):
     hits: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class PowSpent(Base):
+    """Погашенные задачи проверки браузера: каждая принимается один раз до истечения срока."""
+    __tablename__ = "pow_spent"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class Heartbeat(Base):
     __tablename__ = "heartbeats"
     service: Mapped[str] = mapped_column(String(32), primary_key=True)          # radius | ldap-proxy | worker | bot-* | mail | syslog
@@ -427,4 +434,5 @@ class Heartbeat(Base):
 
 __all__ = ["Base", "User", "Group", "AdminRole", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "LdapProxyClient",
            "ApiClient",
-           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat"]
+           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit",
+           "PowSpent", "Heartbeat"]
