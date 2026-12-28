@@ -452,6 +452,21 @@ class PowSpent(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+class SamlRequest(Base):
+    """Запрос входа в кабинет через внешний SAML-поставщик: погасится при ответе (один раз), срок — несколько минут."""
+    __tablename__ = "saml_requests"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)              # SHA-256 ID запроса
+    browser: Mapped[str] = mapped_column(String(64))                           # SHA-256 cookie браузера, который начал вход
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class SamlAssertion(Base):
+    """Принятые утверждения внешнего поставщика: повтор того же ответа отклоняется. Живёт до конца срока утверждения."""
+    __tablename__ = "saml_assertions"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)              # SHA-256 издателя и ID утверждения
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class Heartbeat(Base):
     __tablename__ = "heartbeats"
     service: Mapped[str] = mapped_column(String(32), primary_key=True)          # radius | ldap-proxy | worker | bot-* | mail | syslog
@@ -462,4 +477,4 @@ class Heartbeat(Base):
 __all__ = ["Base", "User", "Group", "AdminRole", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "LdapProxyClient",
            "ApiClient",
            "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit",
-           "PowSpent", "Heartbeat", "EntraEam"]
+           "PowSpent", "SamlRequest", "SamlAssertion", "Heartbeat", "EntraEam"]

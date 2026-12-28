@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     vpn_port: int = 1194
     vpn_proto: Literal["udp", "tcp"] = "udp"
 
+    # вход в кабинет через внешний SAML 2.0 поставщик (services/saml_login.py): пустые поля — выключен; пароль проверяет поставщик, второй фактор нет
+    portal_saml_idp_entity_id: str = ""
+    portal_saml_idp_sso_url: str = ""
+    portal_saml_idp_cert: str = ""        # сертификат подписи поставщика, base64 без заголовков (как в его метаданных)
+    portal_saml_login_attribute: str = ""   # атрибут с логином сотрудника; пусто — NameID
+
     # веб-шлюз к внутренним сайтам (docs/adr/0023); пустой адрес — выключен
     key_domain: str = ""          # общий домен ключей безопасности для внутреннего и внешнего адресов: example.org; пусто — у каждого адреса свои
     web_url: str = ""             # внешний адрес кабинета, куда сайты отправляют сотрудника входить: https://gate.example.org

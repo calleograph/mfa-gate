@@ -7,15 +7,19 @@ MFA_GATE_PORTAL_ENROLL_GROUPS (docs/adr/0017). Добавлять и удаля�
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import re
 import secrets
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +30,7 @@ from ..models import (ActiveSyncDevice, AdminSession, AuthRequest, Device, Group
                       TotpFactor, User)
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, branding, desk, entra, ldap, messenger, proof, sso, vpn, webauthn, webgate
+from ..services import authflow, branding, desk, entra, ldap, messenger, proof, saml_login, sso, vpn, webauthn, webgate
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
@@ -187,7 +191,8 @@ async def app_download(session: AsyncSession = Depends(get_session)):
     links = _app_links(settings().version)
     # без FCM сборка для Google не покажет запрос при закрытом приложении; foss держит соединение сама и работает на любом телефоне
     reset = await session.scalar(select(LdapDirectory.id).where(LdapDirectory.enabled, LdapDirectory.password_reset).limit(1))
-    return {**links, "password_reset": reset is not None, "first_factor": settings().portal_mfa_first, "brand": await branding.public(session)} \
+    return {**links, "password_reset": reset is not None, "first_factor": settings().portal_mfa_first, "saml_login": saml_login.enabled(),
+            "brand": await branding.public(session)} \
         | ({} if settings().push_fcm_credentials_file else {"android": links["android"][1:]})
 
 
@@ -263,6 +268,83 @@ async def logout(request: Request, response: Response, session: AsyncSession = D
         await session.commit()
     response.delete_cookie(PORTAL_COOKIE, path="/")
     return {"ok": True}
+
+
+# ------------------------------------------------------------------------------------------------------- вход через внешний SAML
+SAML_COOKIE, SAML_PATH = "mfa_gate_saml", "/api/v1/portal/saml"   # cookie браузера, который начал вход: ответ принимается только в нём
+SAML_BODY_LIMIT = 200_000
+
+
+def _saml_redirect(url: str) -> RedirectResponse:
+    response = RedirectResponse(url, status_code=303, headers={"Cache-Control": "no-store"})
+    response.delete_cookie(SAML_COOKIE, path=SAML_PATH, secure=True, samesite="none")
+    return response
+
+
+async def _saml_refusal(session: AsyncSession, user: User | None, request: Request) -> str | None:
+    """Через внешнего поставщика входит только существующий сотрудник: без создания записей, без администраторов панели."""
+    if user is None:
+        return "unknown_user"
+    if user.admin_role:
+        return "admin"
+    if reason := await authflow.lock_user(session, user):   # заблокирован или отключён
+        return reason
+    if user.must_change_password:
+        return "password_change_required"
+    directory = await session.get(LdapDirectory, user.directory_id) if user.directory_id else None
+    if user.source == "ldap" and (directory is None or not directory.enabled):
+        return "directory_disabled"
+    return "policy_deny" if await _portal_denied(session, user, request) else None
+
+
+@router.get("/saml/login")
+async def saml_login_start(request: Request, session: AsyncSession = Depends(get_session)):
+    """Вход через внешнего поставщика: браузер уходит к нему. Ответ принимается только в этом браузере (cookie), один раз."""
+    if not saml_login.enabled():
+        raise HTTPException(404, {"code": "not_found", "message": "Не найдено"})
+    if not cookie_secure(request):   # cookie для возврата от поставщика (SameSite=None) браузер принимает только по HTTPS
+        raise HTTPException(409, {"code": "https_required", "message": "Вход через организацию работает только по HTTPS"})
+    request_id, browser = "_" + secrets.token_hex(20), new_token()
+    await saml_login.remember(session, request_id, sha256_hex(browser), datetime.now(UTC))
+    await session.commit()
+    response = RedirectResponse(saml_login.authn_request(request_id), status_code=303, headers={"Cache-Control": "no-store"})
+    response.set_cookie(SAML_COOKIE, browser, max_age=saml_login.REQUEST_MINUTES * 60, httponly=True, secure=True, samesite="none", path=SAML_PATH)
+    return response
+
+
+@router.post("/saml/acs")
+async def saml_acs(request: Request, session: AsyncSession = Depends(get_session)):
+    """Ответ внешнего поставщика (HTTP-POST). Пароль проверил он; дальше — обычный второй фактор. Любой отказ — на главную с пометкой, без подробностей."""
+    if not saml_login.enabled():
+        raise HTTPException(404, {"code": "not_found", "message": "Не найдено"})
+    ip, now, actor = client_ip(request), datetime.now(UTC), "saml"
+    try:
+        body = await request.body()
+        if len(body) > SAML_BODY_LIMIT:
+            raise sso.SsoError("too_large")
+        value = parse_qs(body.decode("ascii"), keep_blank_values=True).get("SAMLResponse", [""])[0]
+        login = saml_login.check(base64.b64decode(re.sub(r"\s", "", value), validate=True), now)
+        actor = login.login
+        browser = request.cookies.get(SAML_COOKIE, "")
+        if not browser or not await saml_login.take_request(session, login.in_response_to, sha256_hex(browser), now):
+            raise sso.SsoError("no_request")
+        if not await saml_login.take_assertion(session, login, now):
+            raise sso.SsoError("replay")
+        await session.commit()   # ответ погашен, что бы ни решили дальше: повтор не пройдёт
+        await check_login_rate(session, ip, login.login)
+        user = await session.scalar(select(User).where(User.login == login.login))
+        if reason := await _saml_refusal(session, user, request):
+            raise sso.SsoError(reason)
+    except (sso.SsoError, ValueError) as exc:   # ValueError — неверный base64 или не ASCII
+        await session.rollback()
+        audit(session, "portal.saml_failed", actor=actor, ip=ip, result="fail", severity="warning", reason=str(exc))
+        await session.commit()
+        return _saml_redirect("/?saml=failed")
+    response = _saml_redirect("/")
+    _open(request, response, session, user, "portal", ip)
+    audit(session, "portal.saml_login", actor=user.login, ip=ip, method="saml")
+    await session.commit()
+    return response
 
 
 class SsoOutIn(BaseModel):
