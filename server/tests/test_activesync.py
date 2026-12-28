@@ -5,10 +5,12 @@
 from __future__ import annotations
 
 import base64
+import json
+import re
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import pytest
 
@@ -37,22 +39,35 @@ def test_basic_login_without_password():
     assert webgate.basic_login("") is None
 
 
+def device_of(uri):
+    request = webgate.activesync_request(uri)
+    return request[0] if request else None
+
+
 def test_device_from_plain_query_and_base64():
     dev = "A1B2C3D4E5F60718293A4B5C6D7E8F90"
-    assert webgate.activesync_device(f"/Microsoft-Server-ActiveSync?Cmd=Sync&User=ivan&DeviceId={dev}&DeviceType=iPhone") == dev
+    assert device_of(f"/Microsoft-Server-ActiveSync?Cmd=Sync&User=ivan&DeviceId={dev}&DeviceType=iPhone") == dev
     raw = as_base64(dev)
-    assert webgate.activesync_device(f"/Microsoft-Server-ActiveSync?{quote(raw, safe='')}") == dev
-    assert webgate.activesync_device(f"/Microsoft-Server-ActiveSync?{raw}") == dev
+    assert device_of(f"/Microsoft-Server-ActiveSync?{quote(raw, safe='')}") == dev
+    assert device_of(f"/Microsoft-Server-ActiveSync?{raw}") == dev
 
 
 def test_device_missing_or_forged_is_none():
-    assert webgate.activesync_device("/Microsoft-Server-ActiveSync") is None                      # OPTIONS без строки запроса
-    assert webgate.activesync_device("/Microsoft-Server-ActiveSync?Cmd=Sync&User=ivan") is None
-    assert webgate.activesync_device("/Microsoft-Server-ActiveSync?DeviceId=a&DeviceId=b") is None   # два значения — отказ
-    assert webgate.activesync_device("/Microsoft-Server-ActiveSync?DeviceId=" + "x" * 65) is None
-    assert webgate.activesync_device("/Microsoft-Server-ActiveSync?DeviceId=a%20b") is None
-    assert webgate.activesync_device("/Microsoft-Server-ActiveSync?" + base64.b64encode(b"\x0e\x09\x00\x00\x09ab").decode()) is None   # длина больше данных
-    assert webgate.activesync_device("/Microsoft-Server-ActiveSync?%%%") is None
+    assert device_of("/Microsoft-Server-ActiveSync") is None                      # без строки запроса
+    assert device_of("/Microsoft-Server-ActiveSync?Cmd=Sync&User=ivan") is None
+    assert device_of("/Microsoft-Server-ActiveSync?DeviceId=a&DeviceId=b") is None   # два значения — отказ
+    assert device_of("/Microsoft-Server-ActiveSync?DeviceId=a&deviceid=b") is None   # регистр не спасает
+    assert device_of("/Microsoft-Server-ActiveSync?DeviceId=" + "x" * 65) is None
+    assert device_of("/Microsoft-Server-ActiveSync?DeviceId=a%20b") is None
+    assert device_of("/Microsoft-Server-ActiveSync?" + base64.b64encode(b"\x0e\x09\x00\x00\x09ab").decode()) is None   # длина больше данных
+    assert device_of("/Microsoft-Server-ActiveSync?%%%") is None
+
+
+def test_user_parameter_is_read_and_duplicates_refused():
+    assert webgate.activesync_request("/x?Cmd=Sync&User=ivan&DeviceId=d1") == ("d1", "ivan")
+    assert webgate.activesync_request("/x?Cmd=Sync&User=ivan&User=bob&DeviceId=d1") is None
+    assert webgate.activesync_request("/x?Cmd=Sync&USER=ivan&DeviceId=d1&user=bob") is None
+    assert webgate.activesync_request("/x?Cmd=Sync&DeviceId=d1&deviceId=d2") is None
 
 
 class FakeSession:
@@ -103,8 +118,8 @@ DEV = "DEV0000000000000000000000000001"
 URI = f"/Microsoft-Server-ActiveSync?Cmd=Sync&User=ivan&DeviceId={DEV}"
 
 
-async def check(session, app, uri=URI, method="POST", auth=None):
-    return await webgate.check_activesync(session, str(app.resource_id), uri, method, basic("ivan") if auth is None else auth, "198.51.100.7")
+async def check(session, app, uri=URI, auth=None):
+    return await webgate.check_activesync(session, str(app.resource_id), uri, basic("ivan") if auth is None else auth, "198.51.100.7")
 
 
 async def test_approved_device_passes(world):
@@ -169,8 +184,20 @@ async def test_no_basic_challenges_and_options_rules(world):
     app = site()
     status, headers, _ = await check(FakeSession(app), app, auth="")
     assert status == 401 and ("www-authenticate", 'Basic realm="MFA Gate"') in headers
-    assert (await check(FakeSession(app), app, uri="/Microsoft-Server-ActiveSync", method="OPTIONS"))[0] == 200
-    assert (await check(FakeSession(app), app, uri="/Microsoft-Server-ActiveSync", method="POST"))[0] == 403
+    assert (await check(FakeSession(app), app, uri="/Microsoft-Server-ActiveSync"))[0] == 403   # POST без DeviceId
+
+async def test_user_parameter_must_match_basic_login(world):
+    app = site()
+    world.counts.update(user=1, ip=1)
+    s = FakeSession(app, ActiveSyncDevice(device_id=DEV, approved_at=datetime.now(UTC)))
+    status, _, _ = await check(s, app, uri=URI + "&User=bob")   # Exchange открыл бы чужой ящик по делегированию
+    assert status == 403 and s.added == []
+
+async def test_duplicate_device_parameter_refused(world):
+    app = site()
+    s = FakeSession(app, ActiveSyncDevice(device_id=DEV, approved_at=datetime.now(UTC)))
+    status, _, _ = await check(s, app, uri=URI + "&DeviceId=OTHER")
+    assert status == 403 and s.added == []
 
 
 async def test_password_is_never_stored(world):
@@ -199,7 +226,7 @@ def test_caddy_route_only_when_enabled(monkeypatch):
     def site_routes(host):
         return next(r for r in routes if r.get("match") and r["match"][0].get("host") == [host])["handle"][0]["routes"]
     sub_on, sub_off = site_routes("mail.example.org"), site_routes("wiki.example.org")
-    as_route = next(r for r in sub_on if r.get("match") and r["match"][0].get("path") == [webgate.AS_PATH])
+    as_route = next(r for r in sub_on if r.get("match") and r["match"][0].get("path") == [webgate.AS_PATH] and not any("method" in m for m in r["match"]))
     assert as_route["match"][0]["path"] == [webgate.AS_PATH] and as_route["terminal"]
     ask = as_route["handle"][1]
     assert ask["rewrite"]["uri"] == "/gate/check-activesync"
@@ -208,3 +235,40 @@ def test_caddy_route_only_when_enabled(monkeypatch):
     assert webgate.AS_PATH not in str(sub_off)
     # неоднозначные адреса в ActiveSync не пускаем мимо общей проверки
     assert {"vars_regexp": {"{http.request.orig_uri}": {"pattern": webgate.AMBIGUOUS}}} in as_route["match"][0]["not"]
+
+
+def test_options_answered_by_gateway_only(monkeypatch):
+    """OPTIONS не уходит на Exchange: ни с паролем, ни без него (иначе Basic-пароль подбирается из интернета)."""
+    monkeypatch.setattr(webgate, "settings", lambda: SimpleNamespace(web_url="https://gate.example.org", web_tls="off", desktops=False))
+    app = SimpleNamespace(client_id="mail.example.org", resource_id=uuid.uuid4(), groups=[], gateway={"upstream": "https://192.0.2.10", "activesync": True})
+    routes = webgate.caddy_config([app])["apps"]["http"]["servers"]["web"]["routes"]
+    sub = next(r for r in routes if r.get("match") and r["match"][0].get("host") == ["mail.example.org"])["handle"][0]["routes"]
+    options = next(r for r in sub if {"method": ["OPTIONS"]} in r["match"])
+    assert options["handle"][0]["handler"] == "static_response" and options["terminal"]
+    assert "MS-ASProtocolVersions" in options["handle"][0]["headers"] and "MS-ASProtocolCommands" in options["handle"][0]["headers"]
+    assert sub.index(options) < sub.index(next(r for r in sub if r.get("match") and r["match"][0].get("path") == [webgate.AS_PATH] and not any("method" in m for m in r["match"])))
+    # все методы, кроме OPTIONS, на Exchange попадают только через проверку пары
+    auth = next(r for r in sub if r.get("match") and r["match"][0].get("path") == [webgate.AS_PATH] and not any("method" in m for m in r["match"]))
+    assert auth["handle"][1]["rewrite"]["uri"] == "/gate/check-activesync"
+
+
+@pytest.mark.parametrize("path", ["/Microsoft-Server-ActiveSync/", "/Microsoft-Server-ActiveSync/..;/x", "/Microsoft-Server-ActiveSync%2fx",
+                                  "/Microsoft-Server-ActiveSync%2e%2e/x", "//Microsoft-Server-ActiveSync", "/Microsoft-Server-ActiveSync;x"])
+def test_path_variants_do_not_reach_the_activesync_route(path):
+    """Варианты пути: точное совпадение не срабатывает, а если Caddy декодирует его в нужный путь — исключение по сырому адресу."""
+    routed = unquote(path.partition("?")[0]) == webgate.AS_PATH
+    assert not routed or re.search(webgate.AMBIGUOUS, path), path
+
+
+def test_encoded_activesync_path_still_goes_through_device_gate():
+    """%53 вместо «S» Caddy декодирует в тот же путь: маршрут один и тот же, поэтому проверка пары там же."""
+    assert unquote("/Microsoft-Server-Active%53ync") == webgate.AS_PATH
+    assert not re.search(webgate.AMBIGUOUS, "/Microsoft-Server-Active%53ync")
+
+
+def test_autodiscover_has_no_activesync_route(monkeypatch):
+    """Autodiscover не входит в режим ActiveSync: его путь не совпадает с маршрутом Exchange и остаётся за входом в кабинет."""
+    monkeypatch.setattr(webgate, "settings", lambda: SimpleNamespace(web_url="https://gate.example.org", web_tls="off", desktops=False))
+    app = SimpleNamespace(client_id="mail.example.org", resource_id=uuid.uuid4(), groups=[], gateway={"upstream": "https://192.0.2.10", "activesync": True})
+    sub = next(r for r in webgate.caddy_config([app])["apps"]["http"]["servers"]["web"]["routes"] if r.get("match") and r["match"][0].get("host") == ["mail.example.org"])["handle"][0]["routes"]
+    assert all(r.get("match") is None or "/autodiscover" not in json.dumps(r["match"]).lower() for r in sub)

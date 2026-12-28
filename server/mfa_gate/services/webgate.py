@@ -12,7 +12,7 @@ import ssl
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlsplit
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +42,11 @@ AS_PATH = "/Microsoft-Server-ActiveSync"
 AS_NEW_PER_USER = 5           # новых устройств одному сотруднику в час: дальше запросы отклоняются без записи
 AS_NEW_PER_IP = 20            # и новых устройств с одного адреса в час
 AS_DENIED = "Устройство ждёт подтверждения в личном кабинете MFA Gate"
+# ответ на OPTIONS даёт сам шлюз: без пароля Exchange не обращается никогда, версии протокола не секрет (MS-ASHTTP)
+AS_VERSIONS = "14.1,14.0,12.1,12.0,2.5"
+AS_COMMANDS = ("Sync,SendMail,SmartForward,SmartReply,GetAttachment,GetHierarchy,CreateCollection,DeleteCollection,MoveCollection,FolderSync,"
+               "FolderCreate,FolderDelete,FolderUpdate,MoveItems,GetItemEstimate,MeetingResponse,Search,Settings,Ping,ItemOperations,Provision,"
+               "ResolveRecipients,ValidateCert")
 DEVICE_RE = re.compile(r"[\w.\-]{1,64}", re.ASCII)
 
 
@@ -146,8 +151,11 @@ def _site_route(app: SsoApp) -> dict:
         routes.append({"match": [{"path": g["open_paths"], "not": [{"vars_regexp": {"{http.request.orig_uri}": {"pattern": AMBIGUOUS}}}]}],
                        "handle": [clean, _upstream(app)], "terminal": True})
     if g.get("activesync"):
-        routes.append({"match": [{"path": [AS_PATH], "not": [{"vars_regexp": {"{http.request.orig_uri}": {"pattern": AMBIGUOUS}}}]}],
-                       "handle": [clean, _auth(site, activesync=True), _upstream(app)], "terminal": True})
+        plain = [{"path": [AS_PATH], "not": [{"vars_regexp": {"{http.request.orig_uri}": {"pattern": AMBIGUOUS}}}]}]
+        # OPTIONS отвечает шлюз: Authorization на Exchange не уходит ни для одного неодобренного запроса
+        routes.append({"match": [*plain, {"method": ["OPTIONS"]}], "terminal": True, "handle": [{"handler": "static_response", "status_code": 200, "body": "",
+                       "headers": {"MS-ASProtocolVersions": [AS_VERSIONS], "MS-ASProtocolCommands": [AS_COMMANDS], "Allow": ["OPTIONS,POST"]}}]})
+        routes.append({"match": plain, "handle": [clean, _auth(site, activesync=True), _upstream(app)], "terminal": True})
     routes.append({"handle": [strip, _auth(site)]})
     if g.get("paths"):
         routes.append({"match": [{"not": [{"path": g["paths"]}]}, {"vars_regexp": {"{http.request.orig_uri}": {"pattern": ESCAPES}}}], "terminal": True,
@@ -311,15 +319,21 @@ def basic_login(authorization: str) -> str | None:
     return login.strip() or None if sep else None
 
 
-def activesync_device(uri: str) -> str | None:
-    """DeviceId из адреса запроса: параметром DeviceId или внутри base64-строки (MS-ASHTTP: байт 4 — длина, дальше сам идентификатор)."""
+def activesync_request(uri: str) -> tuple[str | None, str | None] | None:
+    """(DeviceId, User) из адреса — так, как их прочитает Exchange. None — адрес неоднозначен: отказ.
+    Параметры: имена без учёта регистра; два DeviceId или два User — отказ. Base64 (MS-ASHTTP): DeviceId — байт 4 — длина, дальше сам
+    идентификатор; User в этой форме не разбирается и берётся из Basic."""
     query = unquote(uri.partition("?")[2])   # не unquote_plus: «+» в base64 — не пробел
     if not query:
-        return None
-    params = parse_qs(query, keep_blank_values=True)
-    if "DeviceId" in params:
-        values = params["DeviceId"]
-        return values[0] if len(values) == 1 and DEVICE_RE.fullmatch(values[0]) else None
+        return None, None
+    pairs = parse_qsl(query, keep_blank_values=True)
+    names = {k.lower() for k, _ in pairs}
+    if "&" in query or names & {"cmd", "deviceid", "user"}:
+        devices = [v for k, v in pairs if k.lower() == "deviceid"]
+        users = [v for k, v in pairs if k.lower() == "user"]
+        if len(devices) > 1 or len(users) > 1 or (devices and not DEVICE_RE.fullmatch(devices[0])):
+            return None
+        return (devices[0] if devices else None), (users[0] if users else None)
     if not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", query, re.ASCII):
         return None
     try:
@@ -329,7 +343,7 @@ def activesync_device(uri: str) -> str | None:
     if len(blob) < 5 or len(blob) < 5 + blob[4]:
         return None
     device = blob[5:5 + blob[4]].decode("ascii", "replace")
-    return device if DEVICE_RE.fullmatch(device) else None
+    return (device if DEVICE_RE.fullmatch(device) else None), None
 
 
 async def _new_device_allowed(session: AsyncSession, user: User, ip: str) -> bool:
@@ -339,7 +353,7 @@ async def _new_device_allowed(session: AsyncSession, user: User, ip: str) -> boo
     return by_user <= AS_NEW_PER_USER and by_ip <= AS_NEW_PER_IP
 
 
-async def check_activesync(session: AsyncSession, site: str, uri: str, method: str, authorization: str, ip: str) -> Reply:
+async def check_activesync(session: AsyncSession, site: str, uri: str, authorization: str, ip: str) -> Reply:
     """Пускать ли запрос ActiveSync: одобрена ли пара (сотрудник из Basic, DeviceId). Неизвестное устройство — «ожидает», без пароля."""
     try:
         app = await session.scalar(select(SsoApp).where(SsoApp.resource_id == uuid.UUID(site), SsoApp.protocol == "web"))
@@ -350,12 +364,13 @@ async def check_activesync(session: AsyncSession, site: str, uri: str, method: s
     login = basic_login(authorization)
     if login is None:
         return 401, [("www-authenticate", 'Basic realm="MFA Gate"')], ""
-    device = activesync_device(uri)
-    if device is None:
-        # OPTIONS без DeviceId только перечисляет версии протокола, почты в ответе нет; пароль всё равно проверит Exchange
-        return (200, [], "") if method == "OPTIONS" else (403, [], AS_DENIED)
+    request = activesync_request(uri)
+    device, as_user = request if request else (None, None)
+    if device is None:   # POST без DeviceId и любой неразборчивый адрес: без записи и без Exchange
+        return 403, [], AS_DENIED
     user = await authflow.find_user(session, login)
-    if user is None or user.status != "active":
+    if user is None or user.status != "active" or (as_user is not None and as_user.lower() != login.lower()):
+        # User в адресе должен совпадать с логином из Basic: иначе Exchange откроет чужой ящик по делегированию
         return 403, [], AS_DENIED
     groups, decide = await authflow.rules(session, user, ip)
     decision = decide(app.resource_id)

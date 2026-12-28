@@ -42,8 +42,8 @@ async def check(request: Request, session: AsyncSession = Depends(get_session)):
 @router.get("/check-activesync")
 async def check_activesync(request: Request, session: AsyncSession = Depends(get_session)):
     h = request.headers
-    status, headers, body = await webgate.check_activesync(session, h.get("x-gate-site", ""), h.get("x-gate-uri", "/"), h.get("x-gate-method", "GET"),
-                                                           h.get("x-gate-auth", ""), client_ip(request))
+    status, headers, body = await webgate.check_activesync(session, h.get("x-gate-site", ""), h.get("x-gate-uri", "/"), h.get("x-gate-auth", ""),
+                                                           client_ip(request))
     response = Response(body, status, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
     for name, value in headers:
         response.headers.append(name, value)
