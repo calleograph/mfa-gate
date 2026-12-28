@@ -25,7 +25,7 @@ from ..db import get_session, sessionmaker
 from ..models import AdminSession, AuthRequest, Device, Group, LdapDirectory, MessengerLink, OneTimeToken, SecurityKey, SsoApp, TotpFactor, User
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, branding, desk, ldap, messenger, sso, vpn, webauthn, webgate
+from ..services import authflow, branding, desk, entra, ldap, messenger, sso, vpn, webauthn, webgate
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
@@ -576,7 +576,10 @@ async def _sso_app(session: AsyncSession, resource_id: str | uuid.UUID | None) -
 async def sso_info(request: str = Query(max_length=30_000), session: AsyncSession = Depends(get_session)):
     """Название сайта для экрана входа. Без входа: запрос зашифрован сервером, перебрать сайты нельзя."""
     try:
-        app = await _sso_app(session, sso.unseal(request)["app"])
+        data = sso.unseal(request)
+        if data.get("eam"):   # Microsoft Entra ID: сайта в каталоге нет, название одно
+            return {"name": entra.NAME}
+        app = await _sso_app(session, data["app"])
     except sso.SsoError as exc:
         raise _sso_fail(str(exc)) from None
     return {"name": app.resource.name}
@@ -631,6 +634,11 @@ async def sso_enter(body: SsoIn, request: Request, session: AsyncSession = Depen
     ip = client_ip(request)
     try:
         data = sso.unseal(body.request) if body.request else {"app": body.app_id}
+        if data.get("eam"):   # второй фактор подтверждён в кабинете: отдаём id_token форматом form_post
+            out = await entra.enter(session, row, user, data)
+            audit(session, "sso.login", actor=user.login, target=entra.NAME, ip=ip, method=row.method)
+            await session.commit()
+            return out | {"name": entra.NAME}
         app = await _sso_app(session, data["app"])
         if app.protocol != "saml" and not body.request:
             raise sso.SsoError("bad_request")

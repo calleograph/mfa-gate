@@ -410,6 +410,18 @@ class Setting(Base):
     value: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
+class EntraEam(Base):
+    """Microsoft Entra ID как внешний метод второго фактора. Одна строка (id = 1); нет строки или enabled = false — выключено."""
+    __tablename__ = "entra_eam"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    tenant_id: Mapped[str] = mapped_column(String(64), default="", server_default="")          # арендатор, из которого приходят пользователи
+    client_id: Mapped[str] = mapped_column(String(64), default="", server_default="")          # приложение, которое Entra выдаёт как client_id
+    match_claim: Mapped[str] = mapped_column(String(32), default="preferred_username", server_default="preferred_username")   # claim подсказки
+    match_field: Mapped[str] = mapped_column(String(8), default="email", server_default="email")   # login | email сотрудника
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class RateLimit(Base):
     """Счётчик попыток в окне времени — общий для всех экземпляров api (в памяти процесса лимит умножался бы)."""
     __tablename__ = "rate_limits"
@@ -427,4 +439,5 @@ class Heartbeat(Base):
 
 __all__ = ["Base", "User", "Group", "AdminRole", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "LdapProxyClient",
            "ApiClient",
-           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat"]
+           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat",
+           "EntraEam"]

@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..db import get_session, sessionmaker
 from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, MessengerLink, OneTimeToken, Policy,
-                      RadiusClient, Resource, SecurityKey, Setting, SsoApp, TotpFactor, User)
+                      RadiusClient, Resource, SecurityKey, Setting, SsoApp, TotpFactor, User, EntraEam)
 from ..radius.packet import REPLY_ATTRIBUTES, parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
@@ -1343,6 +1343,41 @@ async def put_organization(body: OrganizationIn, p: Principal = Depends(need("po
     audit(session, "organization.updated", actor=p.name, ip=p.ip, severity="warning", **changes)
     await session.commit()
     return changes
+
+
+class EntraIn(BaseModel):
+    """Вход через Microsoft Entra ID как второй фактор. Выключено, пока не включено явно."""
+    enabled: bool = False
+    tenant_id: str = Field("", max_length=36, pattern=r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$",
+                           description="Арендатор Entra (GUID)")
+    client_id: str = Field("", max_length=36, pattern=r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$",
+                           description="Application (client) ID приложения MFA Gate в Entra (GUID)")
+    match_claim: Literal["preferred_username", "upn"] = Field("preferred_username", description="Какой claim подсказки сравнивать")
+    match_field: Literal["login", "email"] = Field("email", description="Какое поле сотрудника должно совпасть точно")
+
+
+def entra_out(cfg: EntraEam | None) -> dict:
+    if cfg is None:
+        return EntraIn().model_dump() | {"configured": False}
+    return {"enabled": cfg.enabled, "tenant_id": cfg.tenant_id, "client_id": cfg.client_id, "match_claim": cfg.match_claim,
+            "match_field": cfg.match_field, "configured": bool(cfg.tenant_id and cfg.client_id)}
+
+
+@router.get("/entra-eam", tags=["sso"])
+async def get_entra_eam(_: Principal = Depends(need("resources:read")), session: AsyncSession = Depends(get_session)):
+    return entra_out(await session.get(EntraEam, 1))
+
+
+@router.put("/entra-eam", tags=["sso"])
+async def put_entra_eam(body: EntraIn, p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
+    row = await session.get(EntraEam, 1) or EntraEam(id=1)
+    values = body.model_dump() | {"tenant_id": body.tenant_id.lower(), "client_id": body.client_id.lower()}
+    for key, value in values.items():
+        setattr(row, key, value)
+    session.add(row)
+    audit(session, "sso.entra_eam", actor=p.name, ip=p.ip, severity="warning", **values)
+    await session.commit()
+    return entra_out(row)
 
 
 @router.get("/policies", tags=["policies"])

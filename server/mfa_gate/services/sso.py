@@ -60,7 +60,7 @@ class Signer:
     def jwk(self) -> dict:
         n = self.key.public_key().public_numbers()
         num = lambda v: b64url(v.to_bytes((v.bit_length() + 7) // 8, "big"))   # noqa: E731
-        return {"kty": "RSA", "use": "sig", "alg": "RS256", "kid": self.kid, "n": num(n.n), "e": num(n.e)}
+        return {"kty": "RSA", "use": "sig", "alg": "RS256", "kid": self.kid, "n": num(n.n), "e": num(n.e), "x5c": [base64.b64encode(self.cert_der).decode()]}
 
     def jwt(self, claims: dict, typ: str = "JWT") -> str:
         part = lambda v: b64url(json.dumps(v, ensure_ascii=False, separators=(",", ":")).encode())   # noqa: E731
