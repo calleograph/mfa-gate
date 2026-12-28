@@ -288,6 +288,7 @@ export async function ldapPage(ctx) {
           fact('Вложенные группы', d.nested_groups ? 'учитываются' : 'только прямые'),
           fact('Тайм-аут', `${d.timeout} с`),
           fact('Пароль в личном кабинете', [d.password_change ? 'можно сменить' : null, d.password_reset ? 'можно сбросить забытый' : null].filter(Boolean).join(', ') || 'не меняется'),
+          fact('Вход по Windows', d.kerberos ? `Kerberos, область ${d.kerberos_realm || '—'}${d.has_kerberos_keytab ? '' : ', keytab не загружен'}` : 'выключен'),
           fact('Синхронизация', !d.sync_hours ? 'выключена' : h('span', null, `раз в ${d.sync_hours} ч`, d.sync_result ? [', последняя ', timeEl(d.sync_result.at),
             d.sync_result.present === undefined ? '' : `: сотрудников ${num(d.sync_result.present)}, новых ${num(d.sync_result.created)}, отключено ${num(d.sync_result.disabled)}, включено ${num(d.sync_result.enabled)}`] : ', скоро начнётся')))),
     });
@@ -378,8 +379,18 @@ function syncDialog(d, reload) {
   });
 }
 
+const fileBase64 = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result.split(',')[1] || '');
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(file);
+});
+
 function ldapForm(ctx, d, reload, diagnose) {
   const isNew = !d;
+  const keytab = h('input', { type: 'file', class: 'input', id: 'ldap-keytab', accept: '.keytab,application/octet-stream' });
+  const keytabField = h('div', { class: 'field' }, h('label', { for: 'ldap-keytab', text: 'Keytab службы HTTP' }), keytab,
+    h('p', { class: 'hint', text: d?.has_kerberos_keytab ? 'Keytab сохранён. Выберите файл, чтобы заменить его.' : 'Файл .keytab для службы HTTP/<имя сервиса>. Хранится зашифрованным и никогда не показывается.' }));
   const fields = [
     { name: 'hosts', type: 'tags', label: 'Контроллер домена', required: true, mono: true, placeholder: 'dc1.corp.example.org', hint: 'Полное имя сервера, не IP-адрес. Если контроллеров несколько, добавьте все: при сбое первого спросим следующий.' },
     { name: 'bind_dn', label: 'Учётная запись домена', half: true, placeholder: 'svc-mfa@corp.example.org', hint: 'Обычный пользователь без особых прав: от его имени MFA Gate ищет сотрудников и группы.' },
@@ -411,6 +422,9 @@ function ldapForm(ctx, d, reload, diagnose) {
     { name: 'nested_groups', type: 'switch', label: 'Учитывать вложенные группы', default: true },
     { name: 'password_change', type: 'switch', label: 'Смена пароля в личном кабинете', hint: 'Сотрудник после подтверждения входа меняет свой доменный пароль, в том числе истёкший. Нужно шифрование.' },
     { name: 'password_reset', type: 'switch', label: 'Сброс забытого пароля', hint: 'На странице входа появится «Не помню пароль»: сотрудник подтверждает себя телефоном или кодом и задаёт новый пароль. Учётной записи домена нужны права «Сброс пароля» и запись lockoutTime. Для администраторов сброс всегда закрыт.' },
+    { name: 'kerberos', type: 'switch', label: 'Вход в кабинет по учётной записи Windows', hint: 'Сотрудник на доменном компьютере входит без пароля; второй фактор спрашивается как обычно. Нужен keytab ниже. Настройка службы — в вики, раздел «Вход по Kerberos».' },
+    { name: 'kerberos_realm', label: 'Область Kerberos (realm)', mono: true, half: true, placeholder: 'CORP.EXAMPLE.ORG', hint: 'Обычно имя домена прописными буквами. Билеты из других областей отклоняются.' },
+    { type: 'node', node: keytabField },
     { name: 'enabled', type: 'switch', label: 'Каталог включён', default: true },
   ];
   formDialog({
@@ -441,6 +455,7 @@ function ldapForm(ctx, d, reload, diagnose) {
     async onSubmit(v) {
       const body = { ...v, ca_cert: v.ca_cert || null };
       if (!v.bind_password) delete body.bind_password;
+      body.kerberos_keytab = keytab.files[0] ? await fileBase64(keytab.files[0]) : null;
       const res = isNew ? await post('/ldap', body) : await put(`/ldap/${d.id}`, body);
       if (isNew) setTimeout(() => diagnose(res)); else toast('Изменения сохранены');   // проверяем сразу: форма закроется, и откроется окно с шагами
       reload();

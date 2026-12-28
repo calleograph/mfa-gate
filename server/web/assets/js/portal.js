@@ -108,12 +108,19 @@ function authScreen(message, state) {
     const pass = h('input', { class: 'input', id: 'pl-pass', name: 'password', type: 'password', autocomplete: 'current-password', required: true });
     const submit = button('Продолжить', { kind: 'primary', type: 'submit' });
     const forgot = h('div', { class: 'auth-alt', hidden: true }, button('Не помню пароль', { kind: 'ghost', onClick: () => resetStep(login.value.trim()) }));
+    // билет Windows: браузер сам присылает его по запросу Negotiate, пароль не нужен (второй фактор — как обычно)
+    const winBtn = button('Войти под учётной записью Windows', { kind: 'ghost' });
+    const windows = h('div', { class: 'auth-alt', hidden: true }, winBtn);
+    winBtn.addEventListener('click', () => busy(winBtn, async () => {
+      clear(errBox);
+      try { next(await get('/portal/kerberos')); } catch (err) { errBox.append(notice('error', err.message)); }
+    }));
     const frm = h('form', { class: 'auth-panel', novalidate: true },
       h('div', { class: 'field' }, h('label', { for: 'pl-login', text: 'Логин' }), login,
         h('p', { class: 'hint', id: 'pl-login-h', text: 'Например, ivanov' })),
       h('div', { class: 'field' }, h('label', { for: 'pl-pass', text: 'Пароль' }), pass),
-      errBox, submit, forgot);
-    appInfo.then((d) => { forgot.hidden = !d?.password_reset; });
+      errBox, submit, forgot, windows);
+    appInfo.then((d) => { forgot.hidden = !d?.password_reset; windows.hidden = !d?.kerberos; });
     frm.addEventListener('submit', (e) => {
       e.preventDefault();
       clear(errBox);
