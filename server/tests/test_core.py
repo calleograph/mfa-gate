@@ -81,6 +81,36 @@ def test_networks_unknown_address_takes_the_stricter_decision(unknown):
     assert verdict([policy(**net, action="deny", groups=["other"]), allow_all], R1, set(), unknown).action == "allow"
 
 
+def test_device_names_compare_without_case_and_separators():
+    from mfa_gate.services.policy import norm_device
+    assert len({norm_device(x) for x in ("AA-BB-CC-DD-EE-FF", "aa:bb:cc:dd:ee:ff", "aabb.ccdd.eeff", " aabbccddeeff ")}) == 1
+    assert norm_device("Ivan-Laptop") == "ivan-laptop" and norm_device("ivan-laptop") != norm_device("ivanlaptop")
+
+
+@pytest.mark.parametrize("unknown", [None, "", "  "])
+def test_devices_unknown_takes_the_stricter_decision(unknown):
+    dev = {"priority": 1, "devices": ["aa-bb-cc-dd-ee-ff"]}
+    allow_all, deny_all = policy(priority=9, action="allow"), policy(priority=9, action="deny")
+    for rules, action in (([policy(**dev, action="allow")], "mfa"), ([policy(**dev, action="deny")], "deny"), ([policy(**dev), allow_all], "mfa"),
+                          ([policy(**dev), deny_all], "deny"), ([allow_all], "allow")):
+        assert evaluate(rules, R1, set(), None, MONDAY, unknown).action == action, [(r.action, r.devices) for r in rules]
+    assert evaluate([policy(**dev), policy(priority=9, on_unavailable="allow")], R1, set(), None, MONDAY, unknown).on_unavailable == "deny"
+
+
+def test_devices_known_match_and_mismatch():
+    dev = {"priority": 1, "devices": ["AA-BB-CC-DD-EE-FF"]}
+    allow = policy(**dev, action="allow")
+    assert evaluate([allow], R1, set(), None, MONDAY, "aabbccddeeff").action == "allow"
+    assert evaluate([allow], R1, set(), None, MONDAY, "AA:BB:CC:DD:EE:FF").action == "allow"
+    assert evaluate([allow], R1, set(), None, MONDAY, "11-22-33-44-55-66").action == "mfa", "другое устройство — правило не подходит"
+    # правило про устройство не мешает правилу без условий, если устройство другое, и срабатывает с известным адресом
+    deny_for_device = policy(**dev, action="deny")
+    assert evaluate([deny_for_device, policy(priority=9, action="allow")], R1, set(), OFFICE, MONDAY, "11-22-33-44-55-66").action == "allow"
+    assert evaluate([policy(priority=1, networks=["192.0.2.0/24"], devices=["aa-bb-cc-dd-ee-ff"], action="allow")], R1, set(), OFFICE, MONDAY,
+                    "aa-bb-cc-dd-ee-ff").action == "allow"
+    assert evaluate([policy(priority=1, networks=["192.0.2.0/24"], devices=["aa-bb-cc-dd-ee-ff"], action="allow")], R1, set(), HOME, MONDAY,
+                    "aa-bb-cc-dd-ee-ff").action == "mfa", "адрес вне сети"
+
 def test_days_and_hours():
     at = lambda day, clock: datetime.fromisoformat(f"2026-12-{day}T{clock}")   # noqa: E731 — 28 декабря 2026 года — понедельник
     work = policy(action="allow", weekdays=[1, 2, 3, 4, 5], time_from="09:00", time_to="18:00")

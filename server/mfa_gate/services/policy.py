@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -34,6 +35,12 @@ def norm_name(name: str) -> str:
 
 def _norm(names: Iterable[str]) -> set[str]:
     return {norm_name(n) for n in names if n and n.strip()}
+
+
+def norm_device(value: str) -> str:
+    """Calling-Station-Id для сравнения: MAC без регистра и разделителей («AA-BB-…», «aabb.ccdd.…» — одно и то же), остальное — имя без регистра."""
+    compact = re.sub(r"[:.\-\s]", "", value.strip()).lower()
+    return compact if re.fullmatch(r"[0-9a-f]{12}", compact) else value.strip().lower()
 
 
 def effective_groups(local: Iterable[Group], directory_groups: Iterable[str], mapped: Iterable[Group]) -> set[str]:
@@ -83,10 +90,12 @@ def _strictness(d: Decision) -> tuple:
     return ("allow", "mfa", "deny").index(d.action), d.on_unavailable == "deny", -len(d.methods)
 
 
-def evaluate(policies: Iterable[Policy], resource_id: uuid.UUID | None, groups: set[str], ip: str | None, at: datetime) -> Decision:
-    """Адрес неизвестен, а правило задано для сетей: подошло бы оно или нет — не узнать, поэтому действует более строгое из двух решений.
-    Послабление (allow) так не получить никогда, запрет (deny) действует, второй фактор не пропадает."""
+def evaluate(policies: Iterable[Policy], resource_id: uuid.UUID | None, groups: set[str], ip: str | None, at: datetime,
+             device: str | None = None) -> Decision:
+    """Адрес или устройство неизвестны, а правило задано для сетей или устройств: подошло бы оно или нет — не узнать, поэтому действует более строгое из двух решений.
+    Послабление (allow) так не получить никогда, запрет (deny) действует, второй фактор не пропадает. device — Calling-Station-Id, его присылает только RADIUS."""
     address, doubtful = parse_ip(ip), []
+    device = (device or "").strip() or None
     decision = Decision("mfa")
     for policy in sorted((p for p in policies if p.enabled), key=lambda p: (p.priority, str(p.id))):
         if policy.resource_ids and (resource_id is None or str(resource_id) not in {str(r) for r in policy.resource_ids}):
@@ -99,9 +108,11 @@ def evaluate(policies: Iterable[Policy], resource_id: uuid.UUID | None, groups: 
             continue
         if policy.networks and address and not any(address in ipaddress.ip_network(n) for n in policy.networks):
             continue
+        if policy.devices and device and norm_device(device) not in {norm_device(d) for d in policy.devices}:
+            continue
         methods = [m for m in (policy.methods or DEFAULT_METHODS) if m in METHODS] or list(DEFAULT_METHODS)
         found = Decision(policy.action, methods, policy.on_unavailable or "deny", policy)
-        if policy.networks and address is None:
+        if (policy.networks and address is None) or (policy.devices and device is None):
             if policy.action != "allow":
                 doubtful.append(found)
             continue

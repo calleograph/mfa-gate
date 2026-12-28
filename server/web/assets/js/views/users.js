@@ -240,16 +240,18 @@ function pendingWatch(ctx, u) {
 const WHY = { resource_disabled: 'Ресурс отключён', site_groups: 'Сайт не открыт группам сотрудника', no_factor: 'Нет подходящего способа подтверждения', no_factor_allowed: 'Подходящего способа нет, правило пускает по паролю' };
 function accessPanel(ctx, u) {
   const ip = h('input', { class: 'input mono', id: 'acc-ip', type: 'text', placeholder: 'неизвестен', autocomplete: 'off', spellcheck: 'false', value: u.requests.find((r) => r.source_ip)?.source_ip || '' });
+  const device = h('input', { class: 'input mono', id: 'acc-device', type: 'text', placeholder: 'неизвестно', autocomplete: 'off', spellcheck: 'false', title: 'Calling-Station-Id: MAC или имя устройства из RADIUS' });
   const at = h('input', { class: 'input', id: 'acc-at', type: 'datetime-local' });
   const go = button('Проверить', { type: 'submit' });
   const out = h('div', { 'aria-live': 'polite' }, loadingRegion(3));
   const bar = h('form', { class: 'toolbar', novalidate: true },
     h('div', { class: 'field tb-3' }, h('label', { for: 'acc-ip', text: 'Адрес сотрудника' }), ip),
-    h('div', { class: 'field tb-6' }, h('label', { for: 'acc-at', text: 'Когда (пусто — сейчас)' }), at),
+    h('div', { class: 'field tb-3' }, h('label', { for: 'acc-device', text: 'Устройство (MAC или имя)' }), device),
+    h('div', { class: 'field tb-3' }, h('label', { for: 'acc-at', text: 'Когда (пусто — сейчас)' }), at),
     h('div', { class: 'field tb-3' }, go));
   const load = async () => {
     let r;
-    try { r = await get(`/users/${u.id}/access`, { ip: ip.value.trim(), at: at.value }, ctx.signal); } catch (err) {
+    try { r = await get(`/users/${u.id}/access`, { ip: ip.value.trim(), device: device.value.trim(), at: at.value }, ctx.signal); } catch (err) {
       if (err.name !== 'AbortError') fill(out, notice('error', err.message));
       return;
     }

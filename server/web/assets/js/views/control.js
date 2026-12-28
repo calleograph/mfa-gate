@@ -13,7 +13,8 @@ export function conditionText(p) {
   const days = p.weekdays.map((d) => WEEKDAYS[d - 1]).join(', ');
   const hours = p.time_from ? `${p.time_from}–${p.time_to}` : '';
   const nets = p.networks.length > 2 ? `сетей: ${p.networks.length}` : p.networks.length ? `из ${p.networks.join(', ')}` : '';
-  return [[days, hours].filter(Boolean).join(' '), nets, p.action === 'mfa' && p.remember_hours ? `не спрашивать повторно ${p.remember_hours} ч` : ''].filter(Boolean).join(' · ');
+  const devices = p.devices?.length > 2 ? `устройств: ${p.devices.length}` : p.devices?.length ? `с ${p.devices.join(', ')}` : '';
+  return [[days, hours].filter(Boolean).join(' '), nets, devices, p.action === 'mfa' && p.remember_hours ? `не спрашивать повторно ${p.remember_hours} ч` : ''].filter(Boolean).join(' · ');
 }
 
 async function timezoneDialog(ctx) {
@@ -89,6 +90,7 @@ export function policiesPage(ctx) {
       ] },
       { type: 'more', label: 'Когда и откуда действует правило' },
       { name: 'networks', type: 'tags', mono: true, label: 'Только из сетей', placeholder: '192.0.2.0/24', hint: 'Адреса, с которых входит сотрудник. Пусто — любые. Если адрес неизвестен (шлюз его не прислал), выбирается более строгий вариант: запрет сработает, а вход по одному паролю — нет.' },
+      { name: 'devices', type: 'tags', mono: true, label: 'Только устройства', placeholder: 'aa-bb-cc-dd-ee-ff', hint: 'MAC-адрес или имя устройства, как его присылает шлюз RADIUS (Calling-Station-Id). Пусто — любые. Шлюз присылает значение, и его можно подделать: надёжнее сеть. Если устройство неизвестно (вход не по RADIUS или шлюз его не прислал), выбирается более строгий вариант, как у сетей.' },
       { name: 'weekdays', type: 'checks', label: 'Дни недели', options: WEEKDAYS.map((label, i) => ({ value: String(i + 1), label })), hint: 'Ничего не выбрано — каждый день.' },
       { name: 'time_from', type: 'time', label: 'С', half: true, hint: `Часовой пояс: ${zone}.` },
       { name: 'time_to', type: 'time', label: 'До', half: true, hint: 'Можно через полночь: с 22:00 до 06:00. Оба поля пустые — круглосуточно.' },
@@ -111,7 +113,7 @@ export function policiesPage(ctx) {
       if (v.action === 'mfa' && !v.methods?.length) { f.setErrors([{ field: 'methods', message: 'Выберите хотя бы один способ' }]); return false; }
       return { name: v.name, priority: v.priority ?? 100, enabled: v.enabled, resource_ids: v.resource_ids, groups: v.groups, exclude_groups: v.exclude_groups, action: v.action,
         methods: v.methods || row?.methods || ['push', 'telegram', 'max', 'totp', 'webauthn'], on_unavailable: v.on_unavailable || row?.on_unavailable || 'deny',
-        networks: v.networks, weekdays: v.weekdays.map(Number), time_from: v.time_from || null, time_to: v.time_to || null, remember_hours: v.remember_hours ?? row?.remember_hours ?? 0 };
+        networks: v.networks, devices: v.devices || [], weekdays: v.weekdays.map(Number), time_from: v.time_from || null, time_to: v.time_to || null, remember_hours: v.remember_hours ?? row?.remember_hours ?? 0 };
     },
   });
 }
