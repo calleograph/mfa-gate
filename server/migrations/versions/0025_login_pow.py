@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0025"
-down_revision = "0021"   # принимающий сборку цепочки поправит родителя
+down_revision = "0024"
 branch_labels = None
 depends_on = None
 
