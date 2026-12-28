@@ -30,8 +30,8 @@ from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
                    session_push_result, session_sms_answer)
-from .deps import (PORTAL_COOKIE, check_login_rate, check_reset_rate, client_ip, cookie_secure, device_of, network_ip, portal_session, reset_code,
-                   reset_push)
+from .deps import (PORTAL_COOKIE, RateLimiter, check_login_rate, check_reset_rate, client_ip, cookie_secure, device_of, network_ip, portal_session,
+                   reset_code, reset_push)
 from .manage import issue_enrollment, vpn_profile_response
 
 router = APIRouter(prefix="/api/v1/portal", tags=["portal"])
@@ -186,7 +186,7 @@ async def app_download(session: AsyncSession = Depends(get_session)):
     links = _app_links(settings().version)
     # без FCM сборка для Google не покажет запрос при закрытом приложении; foss держит соединение сама и работает на любом телефоне
     reset = await session.scalar(select(LdapDirectory.id).where(LdapDirectory.enabled, LdapDirectory.password_reset).limit(1))
-    return {**links, "password_reset": reset is not None, "brand": await branding.public(session)} \
+    return {**links, "password_reset": reset is not None, "first_factor": settings().portal_mfa_first, "brand": await branding.public(session)} \
         | ({} if settings().push_fcm_credentials_file else {"android": links["android"][1:]})
 
 
@@ -213,6 +213,8 @@ def _open(request: Request, response: Response, session: AsyncSession, user: Use
 
 @router.post("/login")
 async def login(body: LoginIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    if settings().portal_mfa_first:   # одинаково для всех логинов: по ответу не понять, есть ли учётная запись и фактор
+        raise HTTPException(403, {"code": "mfa_first", "message": FIRST_HINT})
     ip = client_ip(request)
     await check_login_rate(session, ip, body.login)
     await proof.guard(session, request, ip, body.login)
@@ -553,6 +555,165 @@ async def password_change(body: NewPasswordIn, request: Request, response: Respo
         row.kind, row.expires_at = "portal", datetime.now(UTC) + timedelta(minutes=await _minutes(session, user))
     await session.commit()
     return {"ok": True, "me": await _state(session, row, user, request)}
+
+
+# ------------------------------------------------------------------ вход со вторым фактором до пароля (MFA_GATE_PORTAL_MFA_FIRST)
+# Шаги: begin (запрос на телефон с числом или ожидание кода) → wait/code (подтверждение) → password (одна попытка, потом токен удаляется).
+# Ответы begin и wait не зависят от того, есть ли учётная запись и фактор. Ошибки фактора до пароля в счётчик блокировки не идут.
+FIRST_TITLE = "Вход в личный кабинет"
+FIRST_HINT = "Войдите сначала подтверждением: введите логин, затем подтвердите на телефоне или введите код, и только потом пароль."
+FIRST_FAILED = "Не удалось подтвердить вход. Проверьте логин и код."
+FIRST_MINUTES = 5     # срок токена: и запроса на телефон, и сеанса «только пароль»
+first_push = RateLimiter("first-push", 2, 600, "Слишком много запросов. Повторите через 10 минут")
+first_code = RateLimiter("first-code", 5, 86400, "Слишком много попыток. Повторите завтра или обратитесь к администратору")
+
+
+class FirstIn(BaseModel):
+    login: str = Field(min_length=1, max_length=255)
+
+
+class FirstTicketIn(BaseModel):
+    ticket: str = Field(max_length=2000)
+
+
+class FirstWaitIn(FirstTicketIn):
+    wait: int = Field(0, ge=0, le=25)
+
+
+class FirstCodeIn(FirstTicketIn):
+    code: str = Field(min_length=6, max_length=8)
+
+
+class FirstPasswordIn(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+
+
+def _first_on() -> None:
+    if not settings().portal_mfa_first:
+        raise HTTPException(404, {"code": "not_found", "message": "Не найдено"})
+
+
+async def _first_user(session: AsyncSession, user_id: uuid.UUID | None, request: Request) -> User | None:
+    """Кому можно подтвердить вход до пароля: активная, не заблокированная и не запрещённая политикой учётная запись."""
+    user = await session.get(User, user_id) if user_id else None
+    if user is None or user.status != "active" or (user.locked_until and user.locked_until > datetime.now(UTC)):
+        return None
+    return None if await _portal_denied(session, user, request) else user
+
+
+async def _first_ticket(session: AsyncSession, ticket: str) -> AuthRequest | None:
+    """Открытый запрос по билету. Билет зашифрован и привязан к назначению; подделка или чужой билет — None."""
+    try:
+        req_id = uuid.UUID(json.loads(box().decrypt(ticket, aad=b"portal:first"))["id"])
+    except Exception:   # noqa: BLE001 — любое искажение: билет не наш
+        return None
+    req = await session.get(AuthRequest, req_id)
+    if req is None or req.channel != "first" or req.status != "pending" or req.expires_at <= datetime.now(UTC):
+        return None
+    return req
+
+
+async def _first_open(request: Request, response: Response, session: AsyncSession, user: User, method: str) -> dict:
+    """Фактор подтверждён: сеанс только для ввода пароля. Кабинет он не открывает, /me и разделы его не принимают."""
+    ip = client_ip(request)
+    row = _open(request, response, session, user, "mfa_first", ip)
+    row.mfa_passed, row.method, row.expires_at = True, method, datetime.now(UTC) + timedelta(minutes=FIRST_MINUTES)
+    csrf = row.csrf
+    audit(session, "portal.first_factor", actor=user.login, ip=ip, method=method)
+    await session.commit()
+    return {"stage": "password", "login": user.login, "csrf": csrf}
+
+
+@router.post("/first/begin")
+async def first_begin(body: FirstIn, request: Request, session: AsyncSession = Depends(get_session)):
+    """Запрос на телефон с числом. Для любого логина ответ один и тот же; на телефон уходит запрос только у активной учётной записи
+    с устройством, где включена сверка числа, и не чаще двух раз в 10 минут на логин."""
+    _first_on()
+    started, ip = time.monotonic(), client_ip(request)
+    await check_reset_rate(session, first_push, ip, _short(body.login))
+    found = await authflow.find_user(session, body.login)
+    user = await _first_user(session, found.id if found else None, request)
+    req = AuthRequest(id=uuid.uuid4(), login=body.login.strip().lower(), channel="first", client_name=FIRST_TITLE, resource_name=FIRST_TITLE,
+                      source_ip=ip, status="pending", number=10 + secrets.randbelow(90))
+    session.add(req)
+    if user is not None:
+        req.user_id, req.login = user.id, user.login
+        device = await session.scalar(select(Device.id).where(Device.user_id == user.id, Device.status == "active", Device.number_match).limit(1))
+        if device is not None and not await authflow.push_flooded(session, user):
+            await authflow.ask(session, user, req, "push")
+    req.expires_at = datetime.now(UTC) + timedelta(minutes=FIRST_MINUTES)
+    ticket = box().encrypt(json.dumps({"id": str(req.id), "exp": int(req.expires_at.timestamp())}), aad=b"portal:first")
+    number, expires = req.number, req.expires_at.isoformat()
+    await _even(session, started)
+    return {"request_id": ticket, "expires_at": expires, "number": number}
+
+
+@router.post("/first/wait")
+async def first_wait(body: FirstWaitIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    """Ждёт подтверждения на телефоне. Для незнакомого логина и для без устройства ответ — то же ожидание, потом «истёк»."""
+    try:
+        data = json.loads(box().decrypt(body.ticket, aad=b"portal:first"))
+    except Exception:   # noqa: BLE001
+        raise HTTPException(400, {"code": "bad_request", "message": "Запрос не найден, начните заново"}) from None
+    end = time.monotonic() + max(0.0, min(body.wait, data["exp"] - time.time()))
+    req = await authflow.wait_decision(sessionmaker(), uuid.UUID(data["id"]), end)
+    if req is not None and req.status == "approved":
+        used = await session.scalar(update(AuthRequest).where(AuthRequest.id == req.id, AuthRequest.status == "approved")
+                                    .values(status="consumed").returning(AuthRequest.id))
+        user = await _first_user(session, req.user_id, request) if used else None
+        if user is not None:
+            return {"status": "approved", "me": await _first_open(request, response, session, user, "push")}
+        await session.commit()
+    await asyncio.sleep(max(0.0, end - time.monotonic()))
+    return {"status": "pending" if time.time() < data["exp"] else "expired"}
+
+
+@router.post("/first/code")
+async def first_code_check(body: FirstCodeIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    """Код из приложения вместо подтверждения на телефоне. Принятый код повторно не подходит (шаг TOTP), неверный счётчик блокировки не трогает."""
+    _first_on()
+    started, ip = time.monotonic(), client_ip(request)
+    req = await _first_ticket(session, body.ticket)
+    if req is None:
+        await _even(session, started)
+        raise HTTPException(401, {"code": "invalid_otp", "message": FIRST_FAILED})
+    await check_reset_rate(session, first_code, ip, _short(req.login))
+    user = await _first_user(session, req.user_id, request)
+    if user is not None and await authflow.verify_totp(session, user, body.code):
+        used = await session.scalar(update(AuthRequest).where(AuthRequest.id == req.id, AuthRequest.status == "pending")
+                                    .values(status="consumed", method="totp", decided_at=datetime.now(UTC)).returning(AuthRequest.id))
+        if used:
+            return await _first_open(request, response, session, user, "totp")
+    req.attempts += 1   # на один билет — пять неверных кодов; сам вход блокировкой не наказывается
+    if req.attempts >= 5:
+        req.status = "rejected"
+    await _even(session, started)
+    raise HTTPException(401, {"code": "invalid_otp", "message": FIRST_FAILED})
+
+
+@router.post("/first/password")
+async def first_password(body: FirstPasswordIn, request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    """Пароль после подтверждения фактора. Одна попытка: токен удаляется до проверки, при любом исходе нужен новый фактор."""
+    _first_on()
+    found = await portal_session(request, session, "mfa_first")
+    if found is None:
+        raise HTTPException(401, {"code": "unauthenticated", "message": "Сессия истекла, войдите заново"})
+    row, user = found
+    if request.headers.get("x-csrf-token") != row.csrf:
+        raise HTTPException(403, {"code": "csrf", "message": "Нет CSRF-токена"})
+    ip, method = client_ip(request), row.method
+    await check_login_rate(session, ip, user.login)
+    gone = await session.scalar(delete(AdminSession).where(AdminSession.id == row.id).returning(AdminSession.id))
+    await session.commit()
+    if gone is None:
+        raise HTTPException(401, {"code": "unauthenticated", "message": "Сессия истекла, войдите заново"})
+    checked, reason = await authflow.primary(session, user.login, body.password)
+    if reason is None and checked is not None and checked.id == user.id and not await _portal_denied(session, user, request) \
+            and not user.must_change_password:
+        return await _confirmed(session, _open(request, response, session, user, "portal", ip), user, request, method)
+    audit(session, "portal.login", actor=user.login, ip=ip, result="fail", severity="warning", reason=reason or "policy_deny", method=method)
+    await session.commit()
+    raise HTTPException(401, {"code": "bad_credentials", "message": authflow.GENERIC_PRIMARY})
 
 
 # --------------------------------------------------------------------------------------------- единый вход на сайты

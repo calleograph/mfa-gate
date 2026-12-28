@@ -99,7 +99,11 @@ function authScreen(message, state) {
     h('span', { class: 'c-title' }, icon(iconName), title, badge ? h('span', { class: 'chip accent', text: badge }) : null),
     h('span', { class: 'c-text', text }));
 
+  // вход со вторым фактором до пароля (MFA_GATE_PORTAL_MFA_FIRST, флаг в /portal/app): до ответа экран не рисуем
+  let firstOn = null;
   function passwordStep(msg, kind = 'warning') {
+    if (firstOn === null) { appInfo.then((d) => { firstOn = !!d?.first_factor; passwordStep(msg, kind); }, () => { firstOn = false; passwordStep(msg, kind); }); return; }
+    if (firstOn) { firstStep(msg, kind); return; }
     stop();
     setStep(1);
     document.title = 'Вход — MFA Gate';
@@ -190,6 +194,90 @@ function authScreen(message, state) {
     });
     stop = w.stop;
     fill(stage, ...head('Подтвердите телефоном', `Учётная запись: ${login}`), w.el);
+  }
+
+  // логин, затем подтверждение телефоном или кодом, затем пароль; сервер отвечает одинаково для любого логина
+  function firstStep(msg, kind = 'warning', value = '') {
+    stop();
+    setStep(1);
+    document.title = 'Вход — MFA Gate';
+    const errBox = h('div', { 'aria-live': 'polite' }, msg ? notice(kind, msg) : null);
+    const login = h('input', { class: 'input', id: 'pf-login', name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', value, required: true, 'aria-describedby': 'pf-login-h' });
+    const go = (fn) => () => {
+      clear(errBox);
+      if (login.value.trim()) { fn(login.value.trim()); return; }
+      errBox.append(notice('error', 'Введите логин'));
+      login.focus();
+    };
+    const frm = h('form', { class: 'auth-panel', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'pf-login', text: 'Логин' }), login,
+        h('p', { class: 'hint', id: 'pf-login-h', text: 'Например, ivanov' })),
+      errBox,
+      h('div', { class: 'methods' },
+        methodButton('smartphone', 'Подтвердить телефоном', 'Придёт уведомление приложения MFA Gate', null, go(firstPush)),
+        methodButton('key', 'Ввести код', 'Шесть цифр из приложения. Запасной код не подойдёт', null, go(firstCodeStep))));
+    frm.addEventListener('submit', (e) => e.preventDefault());
+    fill(stage, ...head('Личный кабинет', 'Сначала подтвердите, что это вы, затем введите пароль.'), frm);
+    login.focus();
+  }
+
+  function firstPush(login) {
+    stop();
+    const w = pushWait({
+      start: () => post('/portal/first/begin', { login }),
+      poll: (ticket, signal) => api('/portal/first/wait', { method: 'POST', body: { ticket, wait: 25 }, signal }),
+      text: 'Откройте уведомление «Вход в личный кабинет» и нажмите «Подтвердить». Если оно не пришло, введите код из приложения.',
+      okTitle: 'Подтверждено', doneText: 'Осталось ввести пароль…', onApproved: firstPassword, retry: () => firstPush(login), onError: () => false,
+      alt: button('Другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => firstStep('', 'warning', login) }),
+    });
+    stop = w.stop;
+    fill(stage, ...head('Подтвердите телефоном', `Учётная запись: ${login}`), w.el);
+  }
+
+  // билет на код выдаёт тот же запрос begin; если телефон подключён, он тоже уйдёт (лимит общий)
+  async function firstCodeStep(login) {
+    stop();
+    let ticket;
+    try { ticket = (await post('/portal/first/begin', { login })).request_id; } catch (err) { firstStep(err.message, 'error', login); return; }
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const code = h('input', { class: 'input otp-input', id: 'pf-code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '000000' });
+    const submit = button('Продолжить', { kind: 'primary', type: 'submit' });
+    const frm = h('form', { class: 'auth-panel', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'pf-code', text: 'Код из приложения' }), code), errBox, submit,
+      h('div', { class: 'auth-alt' }, button('Другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => firstStep('', 'warning', login) })));
+    frm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      clear(errBox);
+      const value = code.value.replace(/\s+/g, '');
+      if (value.length < 6) { errBox.append(notice('error', 'Введите код полностью')); code.focus(); return; }
+      busy(submit, async () => {
+        try { firstPassword(await post('/portal/first/code', { ticket, code: value })); } catch (err) { errBox.append(notice('error', err.message)); code.select(); }
+      });
+    });
+    fill(stage, ...head('Введите код', `Учётная запись: ${login}`), frm);
+    code.focus();
+  }
+
+  // фактор подтверждён, сеанса кабинета ещё нет: пароль проверяется один раз, после любой попытки снова с подтверждения
+  function firstPassword(me) {
+    stop();
+    setCsrf(me.csrf);
+    document.title = 'Пароль — MFA Gate';
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const pass = h('input', { class: 'input', id: 'pf-pass', name: 'password', type: 'password', autocomplete: 'current-password', required: true });
+    const submit = button('Войти', { kind: 'primary', type: 'submit' });
+    const frm = h('form', { class: 'auth-panel', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'pf-pass', text: 'Пароль' }), pass), errBox, submit);
+    frm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      clear(errBox);
+      if (!pass.value) { errBox.append(notice('error', 'Введите пароль')); pass.focus(); return; }
+      busy(submit, async () => {
+        try { next(await post('/portal/first/password', { password: pass.value })); } catch (err) { firstStep(err.message, 'error', me.login); }
+      });
+    });
+    fill(stage, ...head('Введите пароль', `Учётная запись: ${me.login}`), frm);
+    pass.focus();
   }
 
   async function newPasswordStep(st) {

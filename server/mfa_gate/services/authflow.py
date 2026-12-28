@@ -803,7 +803,8 @@ async def _settle(session: AsyncSession, req: AuthRequest, approve: bool, device
     audit(session, "auth.accept" if status == "approved" else "auth.reject", actor=req.login, target=req.resource_name, ip=req.source_ip,
           result="ok" if status == "approved" else "fail", severity="info" if status == "approved" and not admin else "warning",
           request_id=str(req.id), channel=req.channel, method=req.method, reason=reason, **({"device": str(device_id)} if device_id else {}))
-    if status == "approved" and req.user_id:
+    # channel=first — вход в кабинет до пароля: счётчик блокировки сбрасывает только проверенный пароль
+    if status == "approved" and req.user_id and req.channel != "first":
         user = await session.get(User, req.user_id)
         if user is not None:
             await _login_ok(session, user)
