@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import csv
 import io
 import ipaddress
@@ -27,7 +28,7 @@ from ..models import (ActiveSyncDevice, AdminSession, ApiClient, AuditEvent, Aut
 from ..radius.packet import REPLY_ATTRIBUTES, parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
-from ..services import authflow, desk, events, messenger, sms, sso, vpn, webgate
+from ..services import authflow, desk, events, kerberos, messenger, sms, sso, vpn, webgate
 from ..services.audit import audit
 from ..services.notify import NO_FACTOR
 from ..services.policy import METHODS, Decision, norm_name, parse_ip, requires_both
@@ -1475,6 +1476,9 @@ class LdapIn(BaseModel):
     enabled: bool = True
     password_change: bool = Field(False, description="Сотрудник меняет свой доменный пароль в кабинете, в том числе истёкший")
     password_reset: bool = Field(False, description="«Не помню пароль»: сброс после подтверждения телефоном или кодом")
+    kerberos: bool = Field(False, description="Вход в кабинет по учётной записи Windows (билет Kerberos) вместо пароля; второй фактор остаётся")
+    kerberos_realm: str = Field("", max_length=255, description="Область домена, например CORP.EXAMPLE.ORG: билеты из других областей отклоняются")
+    kerberos_keytab: str | None = Field(None, max_length=65536, description="keytab службы HTTP/<имя> в base64. Пусто при изменении — оставить прежний")
 
     @field_validator("hosts")
     @classmethod
@@ -1486,8 +1490,8 @@ class LdapIn(BaseModel):
 
 
 def ldap_out(d: LdapDirectory) -> dict:
-    data = {c.name: getattr(d, c.name) for c in LdapDirectory.__table__.columns if c.name not in ("bind_password_enc",)}
-    data.update(id=str(d.id), created_at=_dt(d.created_at), has_bind_password=bool(d.bind_password_enc))
+    data = {c.name: getattr(d, c.name) for c in LdapDirectory.__table__.columns if c.name not in ("bind_password_enc", "kerberos_keytab_enc")}
+    data.update(id=str(d.id), created_at=_dt(d.created_at), has_bind_password=bool(d.bind_password_enc), has_kerberos_keytab=bool(d.kerberos_keytab_enc))
     return data
 
 
@@ -1504,12 +1508,27 @@ async def _save_ldap(directory: LdapDirectory, body: LdapIn) -> None:
             ("password_reset", body.password_reset and not body.bind_dn.strip(), "Укажите учётную запись домена: пароль сбрасывает она")):
         if bad:
             raise HTTPException(422, {"code": "validation", "message": message, "fields": [{"field": name, "message": message}]})
-    values = body.model_dump(exclude={"bind_password"})
+    keytab = None
+    if body.kerberos_keytab:
+        try:
+            keytab = base64.b64decode(body.kerberos_keytab, validate=True)
+            kerberos.check_keytab(keytab)
+        except (ValueError, kerberos.KerberosError):
+            raise HTTPException(422, {"code": "validation", "message": "Файл keytab не подходит: нужен keytab службы HTTP с шифрованием, которое принимает домен",
+                                      "fields": [{"field": "kerberos_keytab", "message": "Файл keytab не подходит"}]}) from None
+    for name, missing, message in (("kerberos_realm", body.kerberos and not body.kerberos_realm.strip(), "Укажите область домена (realm)"),
+                                   ("kerberos_keytab", body.kerberos and keytab is None and not directory.kerberos_keytab_enc, "Загрузите keytab службы HTTP")):
+        if missing:
+            raise HTTPException(422, {"code": "validation", "message": message, "fields": [{"field": name, "message": message}]})
+    values = body.model_dump(exclude={"bind_password", "kerberos_keytab"})
     values["allowed_groups"] = [g.strip() for g in body.allowed_groups if g.strip()]
+    values["kerberos_realm"] = body.kerberos_realm.strip().upper() or None
     for k, v in values.items():
         setattr(directory, k, v)
     if body.bind_password:
         directory.bind_password_enc = box().encrypt(body.bind_password, aad=b"ldap:" + str(directory.id).encode())
+    if keytab is not None:
+        directory.kerberos_keytab_enc = box().encrypt(body.kerberos_keytab, aad=b"krb:" + str(directory.id).encode())
 
 
 @router.get("/ldap", tags=["ldap"])
@@ -1537,7 +1556,7 @@ async def update_ldap(directory_id: uuid.UUID, body: LdapIn, p: Principal = Depe
         raise HTTPException(422, {"code": "bind_password_required", "message": message, "fields": [{"field": "bind_password", "message": message}]})
     await _save_ldap(directory, body)
     audit(session, "ldap.updated", actor=p.name, target=directory.name, ip=p.ip, encryption=body.encryption, verify_tls=body.verify_tls,
-          password_change=body.password_change, password_reset=body.password_reset,
+          password_change=body.password_change, password_reset=body.password_reset, kerberos=body.kerberos,
           severity="warning" if body.encryption == "none" or not body.verify_tls else "info")
     await session.commit()
     return ldap_out(directory)

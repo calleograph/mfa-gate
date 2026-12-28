@@ -28,7 +28,7 @@
 - `docs/` — протокол устройства, ADR, модель угроз, установка, руководства, интеграции, API, исследования.
 
 ## Технологии и зависимости
-Сервер: fastapi, uvicorn, SQLAlchemy 2 + asyncpg, alembic, pydantic 2, ldap3 (LGPL, как библиотека), cryptography, argon2-cffi, httpx, segno. Android: AGP 9.5, Kotlin 2.4, Compose BOM, AndroidX Biometric, ZXing, OkHttp, kotlinx-serialization; Firebase — только flavor gms.
+Сервер: fastapi, uvicorn, SQLAlchemy 2 + asyncpg, alembic, pydantic 2, ldap3 (LGPL, как библиотека), gssapi (MIT, вход по Kerberos; собирается из исходников, в образе — libgssapi-krb5-2), cryptography, argon2-cffi, httpx, segno. Android: AGP 9.5, Kotlin 2.4, Compose BOM, AndroidX Biometric, ZXing, OkHttp, kotlinx-serialization; Firebase — только flavor gms.
 
 ## Важные настройки
 `MFA_GATE_PUBLIC_URL` (внутренний адрес кабинета и панели), `MFA_GATE_DEVICE_URL` (внешний адрес телефонов, в QR привязки), `MFA_GATE_PORTAL_ENROLL_NETWORKS` / `MFA_GATE_PORTAL_ENROLL_GROUPS` (кто может сам настроить первый фактор), `MFA_GATE_PUSH_TIMEOUT` (45 с; таймаут шлюза должен быть больше), `MFA_GATE_RADIUS_REQUIRE_MESSAGE_AUTHENTICATOR` (true), `MFA_GATE_TRUSTED_PROXIES`, `MFA_GATE_ADMIN_NETWORKS` (сети панели; пусто — любые), `MFA_GATE_PORTAL_MFA_FIRST` (false; кабинет: сначала подтверждение, потом пароль, вход «пароль первым» закрыт), `MFA_GATE_PUSH_LIMIT` (5 неподтверждённых push за 10 минут), `MFA_GATE_BACKUP_KEEP` (14), `MFA_GATE_PUSH_FCM_CREDENTIALS_FILE`, `MFA_GATE_PUSH_UNIFIEDPUSH_HOSTS`, мастер-ключ `data/secrets/master.key` (хранить копию отдельно).
@@ -39,6 +39,7 @@
 - Ограничитель частоты входа в PostgreSQL — общий для нескольких экземпляров api.
 - RADIUS PAP + Message-Authenticator, Access-Challenge для TOTP, «пароль,код» в одном поле, Status-Server, Proxy-State, дедупликация повторов, присоединение повторной попытки к открытой транзакции, проверка NAS-Identifier, атрибуты в Access-Accept — сотрудника (`User.radius_attributes`; одиночный важнее группового) и групп (`Group.radius_attributes`: Filter-Id, Class, Framed-Pool, Mikrotik-Group, Mikrotik-Address-List); пауза перед отказом у клиента (`RadiusClient.reject_delay`, 0–10 с, не блокирует другие пакеты); источник первого фактора на клиенте (`mfa_gate` | `gateway` — шлюз сам проверил пароль: режимы «только логин» / «логин и код»).
 - Личный кабинет: вход доменной учётной записью, мастер первичной настройки (только из сетей регистрации, до первой регистрации фактора или по разрешению администратора на 24 ч), вход со вторым фактором (TOTP, push, запасной код), свои факторы, запасные коды, история, сеансы.
+- Вход в кабинет по Kerberos (не выпущено): кнопка «Войти под учётной записью Windows», keytab службы HTTP в настройках домена (шифруется, как пароль сервисной записи), область домена строго сверяется; второй фактор обязателен. Миграция 0022 (`kerberos`, `kerberos_realm`, `kerberos_keytab_enc`), `services/kerberos.py`, `GET /api/v1/portal/kerberos`.
 - Push-подтверждение с подписью, привязка устройства по одноразовому QR, long-poll, отзыв устройства.
 - TOTP (RFC 6238, окно ±1, защита от повтора), выпуск и подтверждение из панели.
 - LDAP/AD: LDAPS, несколько контроллеров, вложенные группы, разрешённые группы, пошаговая диагностика.
@@ -154,6 +155,7 @@
 - Нет Kerberos SSO в кабинете, ActiveSync, ADFS, входа через чужой SAML и приложения для iPhone. Английский интерфейс есть только в кабинете сотрудника; панель администратора русская.
 - Нет Kerberos SSO в кабинете, ADFS, входа через чужой SAML и приложения для iPhone. Английский интерфейс есть только в кабинете сотрудника; панель администратора русская.
 - Нет Kerberos SSO в кабинете, ActiveSync, ADFS и приложения для iPhone. Вход в кабинет через внешний SAML — без выхода из внешней системы (SLO) и без панели администратора. Английский интерфейс есть только в кабинете сотрудника; панель администратора русская.
+- Вход по Kerberos проверен на Samba AD (настоящий билет, повтор отклоняется), на Windows AD не проверен. Нет ActiveSync, ADFS, входа через чужой SAML и приложения для iPhone. Английский интерфейс есть только в кабинете сотрудника; панель администратора русская.
 - Android foss: мгновенные уведомления через постоянное соединение проверены только JVM-тестами и сборкой.
 
 ## Проверки
@@ -161,6 +163,7 @@
 Юнит 92 + сквозные 49 (`server/tests`), LDAP на OpenLDAP 17, VPN 4, Docker-стенд 19/19 этапов, настоящий AD (один контроллер, вручную), MikroTik с клиентами Windows 11 и Linux (вручную), Android 33+33 JVM-теста и сборка APK, панель в браузере на 7 ширинах, нагрузка RADIUS без ошибок, приёмка на чистом Ubuntu Server (установка из GitHub, HTTP, LDAP, RADIUS+push) — подробно в `docs/testing.md`.
 
 ## Текущие незавершённые задачи
+- Вход по Kerberos (не выпущено): проверить на Windows AD (ktpass, браузер в интрасети); панель и экран входа в браузере не просмотрены.
 - Проверка на Android-устройстве (сценарий — `docs/android.md`) и на VPN-шлюзах других производителей.
 - Следующие этапы по порядку: OpenID Connect и SAML; каталог типов ресурсов с инструкциями; затем RADIUS Accounting.
 - Рабочие файлы прежней реализации (Laravel) остаются в корне вне Git: после проверки архива их можно убрать (`_archive/mfa-gate-laravel-2026.06.15.tar.gz`).

@@ -273,6 +273,27 @@ async def trusted_identity(session: AsyncSession, login: str) -> tuple[User | No
     return None, "directory_unavailable" if directories and not reachable else "unknown_user"
 
 
+async def kerberos_identity(session: AsyncSession, directory: LdapDirectory, login: str) -> tuple[User | None, str | None]:
+    """Билет Kerberos проверил KDC домена: пароль уже проверен, поэтому запись берётся из этого каталога свежей (как в trusted_identity).
+    Локальная запись с тем же логином — другой человек, её не отдаём. Каталог не ответил или без сервисной записи — отказ."""
+    from . import ldap as ldap_service   # noqa: PLC0415
+
+    await session.commit()   # как в primary: не держать соединение с БД, пока отвечает каталог
+    try:
+        found = await ldap_service.lookup(directory, login, check=True)
+    except ldap_service.LdapError as exc:
+        if exc.code in ("unavailable", "tls_error", "config_error"):
+            log.warning("каталог %s: поиск по билету невозможен: %s", directory.name, exc.code)
+            return None, "directory_unavailable"
+        return None, "unknown_user" if exc.code == "not_found" else "directory_denied"
+    if found is None:
+        return None, "unknown_user"
+    provisioned = await _provision(session, directory, found)
+    if provisioned is None:
+        return None, "directory_denied"
+    return provisioned, await lock_user(session, provisioned)
+
+
 async def _groups(session: AsyncSession, user: User) -> set[str]:
     mapped = (await session.scalars(select(Group).where(Group.directory_group.is_not(None)))).all()
     return effective_groups(user.groups, user.directory_groups or [], mapped)

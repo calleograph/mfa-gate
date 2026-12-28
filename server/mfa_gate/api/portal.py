@@ -30,7 +30,8 @@ from ..models import (ActiveSyncDevice, AdminSession, AuthRequest, Device, Group
                       TotpFactor, User)
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
-from ..services import authflow, branding, desk, entra, ldap, messenger, proof, saml_login, sso, vpn, webauthn, webgate
+from ..security.secretbox import SecretBoxError
+from ..services import authflow, branding, desk, entra, kerberos, ldap, messenger, proof, saml_login, sso, vpn, webauthn, webgate
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
@@ -191,8 +192,9 @@ async def app_download(session: AsyncSession = Depends(get_session)):
     links = _app_links(settings().version)
     # без FCM сборка для Google не покажет запрос при закрытом приложении; foss держит соединение сама и работает на любом телефоне
     reset = await session.scalar(select(LdapDirectory.id).where(LdapDirectory.enabled, LdapDirectory.password_reset).limit(1))
+    krb = await session.scalar(select(LdapDirectory.id).where(LdapDirectory.enabled, LdapDirectory.kerberos).limit(1))
     return {**links, "password_reset": reset is not None, "first_factor": settings().portal_mfa_first, "saml_login": saml_login.enabled(),
-            "brand": await branding.public(session)} \
+            "kerberos": krb is not None, "brand": await branding.public(session)} \
         | ({} if settings().push_fcm_credentials_file else {"android": links["android"][1:]})
 
 
@@ -250,6 +252,59 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
     if state["stage"] == "enroll_denied":
         audit(session, "portal.enroll_denied", actor=user.login, ip=ip, result="fail", severity="warning", reason=state["enroll_denied"])
     await session.commit()
+    return state
+
+
+@router.get("/kerberos")
+async def kerberos_login(request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    """Вход без пароля с доменного компьютера: браузер присылает билет (Negotiate). Пароль проверил KDC; второй фактор — как при обычном входе."""
+    ip = client_ip(request)
+    directories = (await session.scalars(select(LdapDirectory).where(LdapDirectory.enabled, LdapDirectory.kerberos))).all()
+    if not directories:
+        raise HTTPException(404, {"code": "kerberos_off", "message": "Вход по учётной записи Windows не включён"})
+    if request.headers.get("sec-fetch-site") == "cross-site":   # чужой сайт не должен входить в кабинет под сотрудником
+        raise HTTPException(403, {"code": "cross_site", "message": "Вход со стороннего сайта запрещён"})
+    header = request.headers.get("authorization", "")
+    if not header.startswith("Negotiate "):
+        raise HTTPException(401, {"code": "negotiate", "message": "Браузер не передал билет Windows"}, headers={"WWW-Authenticate": "Negotiate"})
+    await check_login_rate(session, ip, "")
+    try:
+        token = base64.b64decode(header[len("Negotiate "):].strip(), validate=True)
+    except ValueError:
+        token = b""
+    principal, out, directory = "", b"", None
+    for candidate in directories:   # билет проверяет keytab того домена, которому он выдан
+        if not candidate.kerberos_keytab_enc:
+            continue
+        try:
+            keytab = base64.b64decode(box().decrypt(candidate.kerberos_keytab_enc, aad=b"krb:" + str(candidate.id).encode()))
+            principal, out = await asyncio.to_thread(kerberos.accept, keytab, token)
+            directory = candidate
+            break
+        except (kerberos.KerberosError, SecretBoxError):
+            continue
+    name, sep, realm = principal.rpartition("@")
+    if directory is None or not sep or not name or "/" in name or realm != directory.kerberos_realm:   # чужой realm — отказ
+        audit(session, "portal.login", actor=principal or "unknown", ip=ip, method="kerberos", result="fail", severity="warning",
+              reason="kerberos_rejected")
+        await session.commit()
+        raise HTTPException(401, {"code": "kerberos_failed", "message": "Вход по учётной записи Windows не удался"})
+    login = name.lower()
+    user, reason = await authflow.kerberos_identity(session, directory, login)
+    if not reason and user is not None and await _portal_denied(session, user, request):
+        reason = "policy_deny"
+    if not reason and user is not None and user.must_change_password:
+        reason = "password_change_required"
+    if reason or user is None:
+        audit(session, "portal.login", actor=login, ip=ip, method="kerberos", result="fail", severity="warning", reason=reason or "unknown_user")
+        await session.commit()
+        raise HTTPException(401, {"code": "kerberos_failed", "message": authflow.public_message(reason) or authflow.GENERIC_PRIMARY})
+    row = _open(request, response, session, user, "portal", ip)
+    await session.flush()
+    state = await _state(session, row, user, request)
+    await session.commit()
+    if out:   # взаимная проверка: клиент ждёт ответный токен службы
+        response.headers["WWW-Authenticate"] = "Negotiate " + base64.b64encode(out).decode("ascii")
     return state
 
 

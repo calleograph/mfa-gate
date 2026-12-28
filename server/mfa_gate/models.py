@@ -285,6 +285,10 @@ class LdapDirectory(Base):
     # личный кабинет: смена пароля (в том числе истёкшего) и сброс забытого — services/ldap.py, api/portal.py
     password_change: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     password_reset: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # вход по Kerberos: keytab службы HTTP/<имя> (шифруется как bind_password_enc), область домена (realm) — принципалы только из неё
+    kerberos: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    kerberos_realm: Mapped[str | None] = mapped_column(String(255))
+    kerberos_keytab_enc: Mapped[str | None] = mapped_column(Text)
     # синхронизация пользователей с группами (services/dirsync.py); 0 часов — выключена
     sync_groups: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     sync_hours: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
