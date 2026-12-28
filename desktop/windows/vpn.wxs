@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- MSI программы VPN для групповых политик: msiexec /i mfa-gate-vpn-<версия>-windows.msi /qn.
+     Внутри — тот же установщик NSIS (/S), поэтому служба и драйвер ставятся как в exe.
+     OpenVPN должен стоять заранее: его установщик нельзя запустить из MSI (Windows Installer занят). -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="MFA Gate VPN" Manufacturer="MFA Gate" Version="$(var.Version)" UpgradeCode="423ad00d-d1d8-4a05-95eb-a61e5202e26e" Scope="perMachine" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия MFA Gate VPN." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="OPENVPN_BIN">
+      <DirectorySearch Id="OpenVpnBinSearch" Path="[ProgramFiles64Folder]OpenVPN\bin">
+        <FileSearch Name="openvpn.exe" />
+      </DirectorySearch>
+    </Property>
+    <Launch Condition="Installed OR OPENVPN_BIN" Message="Сначала установите OpenVPN (официальный пакет), затем MFA Gate VPN." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="SETUPDIR" Name="MFA Gate VPN Setup">
+        <Component Id="NsisSetup" Guid="*">
+          <File Id="NsisSetup" Source="$(var.Setup)" Name="setup.exe" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="MFA Gate VPN" Level="1">
+      <ComponentRef Id="NsisSetup" />
+    </Feature>
+
+    <util:WixQuietExec Id="VpnSetup" Command="&quot;[SETUPDIR]setup.exe&quot; /S" />
+    <Custom Action="VpnSetup" After="InstallFiles" Condition="NOT REMOVE" />
+
+    <util:WixQuietExec Id="VpnUninstall" Command="&quot;[ProgramFiles64Folder]MFA Gate VPN\Uninstall MFA Gate VPN.exe&quot; /S" />
+    <Custom Action="VpnUninstall" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot;" />
+  </Package>
+</Wix>

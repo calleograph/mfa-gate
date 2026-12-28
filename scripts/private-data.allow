@@ -29,6 +29,7 @@ domain semver.org
 domain schemastore.org
 domain json-schema.org
 domain openapis.org
+domain wixtoolset.org   # пространство имён схемы WiX (сборка MSI)
 domain swagger.io
 
 # Код, пакеты, CI

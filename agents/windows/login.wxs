@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- MSI для групповых политик: msiexec /i mfa-gate-login-<версия>-windows.msi /qn URL=… KEY=… .
+     Ключ (KEY) скрыт в журнале msiexec. Без URL и KEY ставится только файл; настройка — mfa-gate-login setup.
+     Установка с неверным ключом откатывается: проверка связи — то же, что у setup. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="MFA Gate — вход в Windows" Manufacturer="MFA Gate" Version="$(var.Version)" UpgradeCode="333a02e2-1515-4807-9f3b-648dc9c018cb" Scope="perMachine" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия MFA Gate — вход в Windows." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="MFA_URL" Secure="yes" />
+    <Property Id="MFA_KEY" Secure="yes" Hidden="yes" />
+    <Property Id="MFA_CA" Secure="yes" />
+    <Property Id="MFA_UNAVAILABLE" Value="deny" Secure="yes" />
+    <Property Id="MFA_SKIP_USERS" Secure="yes" />
+    <Property Id="MFA_SKIP_NETWORKS" Secure="yes" />
+    <Property Id="MFA_CONSOLE" Value="skip" Secure="yes" />
+    <Property Id="MFA_UAC" Value="skip" Secure="yes" />
+    <Property Id="MFA_SMARTCARD" Value="false" Secure="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="MFA Gate">
+        <Component Id="LoginExe" Guid="*">
+          <File Id="LoginExe" Source="$(var.Exe)" Name="mfa-gate-login.exe" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="MFA Gate — вход в Windows" Level="1">
+      <ComponentRef Id="LoginExe" />
+    </Feature>
+
+    <util:WixQuietExec Id="LoginSetup" Command="&quot;[INSTALLFOLDER]mfa-gate-login.exe&quot; setup --url &quot;[MFA_URL]&quot; --key &quot;[MFA_KEY]&quot; --ca &quot;[MFA_CA]&quot; --unavailable [MFA_UNAVAILABLE] --skip-users &quot;[MFA_SKIP_USERS]&quot; --skip-networks &quot;[MFA_SKIP_NETWORKS]&quot; --console [MFA_CONSOLE] --uac [MFA_UAC] --allow-smartcard=[MFA_SMARTCARD]" />
+    <Custom Action="LoginSetup" After="InstallFiles" Condition="NOT REMOVE AND MFA_URL &lt;&gt; &quot;&quot; AND MFA_KEY &lt;&gt; &quot;&quot;" />
+
+    <util:WixQuietExec Id="LoginRemove" Command="&quot;[INSTALLFOLDER]mfa-gate-login.exe&quot; remove" />
+    <Custom Action="LoginRemove" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot;" />
+  </Package>
+</Wix>
