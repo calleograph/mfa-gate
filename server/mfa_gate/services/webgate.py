@@ -14,11 +14,11 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlsplit
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import DESK_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
-from ..models import ActiveSyncDevice, AdminSession, OneTimeToken, Resource, SsoApp, User
+from ..models import ActiveSyncDevice, AdminSession, LdapDirectory, OneTimeToken, Resource, SsoApp, User
 from ..security.crypto import new_token, same_hash, sha256_hex
 from . import authflow, limits, sso
 from .audit import audit
@@ -40,6 +40,7 @@ ESCAPES = r"(?i)^[^?]*(\\|%5c|%00|(\.|%2e){2}(;|%3b))"
 # Exchange ActiveSync: почтовая программа шлёт логин и пароль сама, второго фактора в протоколе нет — его заменяет одобренное устройство
 AS_PATH = "/Microsoft-Server-ActiveSync"
 AS_NEW_PER_USER = 5           # новых устройств одному сотруднику в час: дальше запросы отклоняются без записи
+AS_PENDING = 5
 AS_NEW_PER_IP = 20            # и новых устройств с одного адреса в час
 AS_DENIED = "Устройство ждёт подтверждения в личном кабинете MFA Gate"
 # ответ на OPTIONS даёт сам шлюз: без пароля Exchange не обращается никогда, версии протокола не секрет (MS-ASHTTP)
@@ -353,6 +354,26 @@ async def _new_device_allowed(session: AsyncSession, user: User, ip: str) -> boo
     return by_user <= AS_NEW_PER_USER and by_ip <= AS_NEW_PER_IP
 
 
+async def _same_account(session: AsyncSession, user: User, login: str) -> bool:
+    """Exchange получит строку логина как есть, поэтому «чужой-домен\\ivan» и «ivan@чужой» не должны сводиться к ivan."""
+    login = login.strip().lower()
+    if login in (user.login.lower(), (user.email or "").lower()):
+        return True
+    directory = await session.get(LdapDirectory, user.directory_id) if user.directory_id else None
+    if directory is None:
+        return False
+    labels = [part[3:] for part in directory.base_dn.lower().replace(" ", "").split(",") if part.startswith("dc=")]
+    return bool(labels) and login in (f"{labels[0]}\\{user.login}".lower(), f"{user.login}@{'.'.join(labels)}".lower())
+
+
+async def _trim_pending(session: AsyncSession, user: User) -> None:
+    """Ожидающих не больше пяти и не дольше суток: чужие запросы не копятся и не вытесняют новый телефон сотрудника."""
+    mine = (ActiveSyncDevice.user_id == user.id, ActiveSyncDevice.approved_at.is_(None))
+    keep = select(ActiveSyncDevice.id).where(*mine, ActiveSyncDevice.created_at > datetime.now(UTC) - timedelta(days=1)) \
+        .order_by(ActiveSyncDevice.created_at.desc()).limit(AS_PENDING - 1)
+    await session.execute(delete(ActiveSyncDevice).where(*mine, ActiveSyncDevice.id.not_in(keep)))
+
+
 async def check_activesync(session: AsyncSession, site: str, uri: str, authorization: str, ip: str) -> Reply:
     """Пускать ли запрос ActiveSync: одобрена ли пара (сотрудник из Basic, DeviceId). Неизвестное устройство — «ожидает», без пароля."""
     try:
@@ -369,7 +390,8 @@ async def check_activesync(session: AsyncSession, site: str, uri: str, authoriza
     if device is None:   # POST без DeviceId и любой неразборчивый адрес: без записи и без Exchange
         return 403, [], AS_DENIED
     user = await authflow.find_user(session, login)
-    if user is None or user.status != "active" or (as_user is not None and as_user.lower() != login.lower()):
+    if (user is None or await authflow.lock_user(session, user) or user.must_change_password or not await _same_account(session, user, login)
+            or (as_user is not None and as_user.lower() != login.lower())):
         # User в адресе должен совпадать с логином из Basic: иначе Exchange откроет чужой ящик по делегированию
         return 403, [], AS_DENIED
     groups, decide = await authflow.rules(session, user, ip)
@@ -382,6 +404,7 @@ async def check_activesync(session: AsyncSession, site: str, uri: str, authoriza
         return 200, [], ""
     if row is None:
         if await _new_device_allowed(session, user, ip):
+            await _trim_pending(session, user)
             session.add(ActiveSyncDevice(resource_id=app.resource_id, user_id=user.id, device_id=device, source_ip=ip))
             audit(session, "activesync.pending", actor=user.login, target=app.resource.name, ip=ip, device=device)
         await session.commit()   # и отказ тоже: счётчики должны помнить попытку

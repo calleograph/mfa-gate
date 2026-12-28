@@ -52,7 +52,7 @@ def _verify(header: str, login: str) -> tuple[str, int] | None:
     """Заголовок «задача|nonce»: подпись, срок, логин и число нулевых битов SHA-256 всей строки. Возвращает (id, срок) или None."""
     challenge, sep, _nonce = header.partition("|")
     body, dot, sig = challenge.partition(".")
-    if not sep or not dot or len(header) > 256 or not hmac.compare_digest(sig, _sign(body)):
+    if not sep or not dot or len(header) > 256 or not hmac.compare_digest(sig.encode(), _sign(body).encode()):
         return None
     data = json.loads(b64url_decode(body))
     if data["l"] != _who(login) or data["e"] < time.time():

@@ -25,6 +25,8 @@ from ..models import EntraEam, OneTimeToken, Resource, SsoApp, User
 from ..security.crypto import b64url, same_hash, sha256_hex
 from ..services import authflow, entra, sso
 from ..services.audit import audit
+from ..services.policy import METHODS
+from .auth import _rp
 from .deps import client_ip, network_ip
 from .portal import _open
 
@@ -218,7 +220,10 @@ async def eam_authorize(request: Request, session: AsyncSession = Depends(get_se
     try:
         claims = entra.check_hint(q.get("id_token_hint", ""), await entra.keys(cfg.tenant_id), cfg.tenant_id, cfg.client_id, now)
         user = await entra.find_user(session, cfg, claims)
-        if await authflow.lock_user(session, user) or (await authflow.rules(session, user, network_ip(request)))[1](None).action == "deny":
+        # без фактора отказ: настроить его здесь значило бы отдать «MFA пройдена» по одному паролю Entra
+        if (await authflow.lock_user(session, user) or user.must_change_password
+                or (await authflow.rules(session, user, network_ip(request)))[1](None).action == "deny"
+                or not await authflow.user_methods(session, user, METHODS, _rp(request))):
             raise entra.EamError("access_denied")
         await entra.spend(session, user, q["id_token_hint"])
     except entra.EamError as exc:

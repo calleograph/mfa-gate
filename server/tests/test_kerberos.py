@@ -71,7 +71,7 @@ def world(monkeypatch):
     monkeypatch.setattr(authflow, "kerberos_identity", identity)
     monkeypatch.setattr(portal, "_portal_denied", denied)
     monkeypatch.setattr(portal, "_state", fake_state)
-    monkeypatch.setattr(portal, "check_login_rate", lambda *_a: _noop())
+    monkeypatch.setattr(portal, "check_address_rate", lambda *_a: _noop())
     monkeypatch.setattr(portal, "audit", lambda _s, event, **kw: audits.append((event, kw)))
     monkeypatch.setattr(portal, "_open", lambda _req, _resp, _s, user, kind, ip: SimpleNamespace(mfa_passed=False, user=user, kind=kind))
     return SimpleNamespace(directory=directory, state=state, audits=audits)

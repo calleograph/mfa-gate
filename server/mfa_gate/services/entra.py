@@ -118,7 +118,8 @@ async def find_user(session: AsyncSession, cfg: EntraEam, claims: dict) -> User:
 async def spend(session: AsyncSession, user: User, token: str) -> None:
     """Подсказка принимается один раз: повтор той же подсказки — отказ."""
     done = await session.scalar(insert(OneTimeToken).values(
-        user_id=user.id, purpose="eam_hint", token_hash=sha256_hex(token), created_by="entra",
+        user_id=user.id, purpose="eam_hint", token_hash=sha256_hex(token.rsplit(".", 1)[0]),   # хвост base64 подписи неоднозначен
+        created_by="entra",
         expires_at=datetime.now(UTC) + timedelta(seconds=HINT_SECONDS)
     ).on_conflict_do_nothing(index_elements=["token_hash"]).returning(OneTimeToken.id))
     if done is None:

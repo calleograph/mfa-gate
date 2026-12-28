@@ -31,12 +31,12 @@ from ..models import (ActiveSyncDevice, AdminSession, AuthRequest, Device, Group
 from ..security import totp
 from ..security.crypto import box, new_token, sha256_hex
 from ..security.secretbox import SecretBoxError
-from ..services import authflow, branding, desk, entra, kerberos, ldap, messenger, proof, saml_login, sso, vpn, webauthn, webgate
+from ..services import authflow, branding, desk, entra, kerberos, ldap, limits, messenger, proof, saml_login, sso, vpn, webauthn, webgate
 from ..services.audit import audit
 from ..services.policy import DEFAULT_METHODS, METHODS
 from .auth import (PANEL_METHODS, CodeIn, KeyAnswer, LoginIn, _rp, check_lock, key_login_begin, key_login_finish, session_push,
                    session_push_result, session_sms_answer)
-from .deps import (PORTAL_COOKIE, RateLimiter, check_login_rate, check_reset_rate, client_ip, cookie_secure, device_of, network_ip, portal_session,
+from .deps import (PORTAL_COOKIE, RateLimiter, check_address_rate, check_login_rate, check_reset_rate, client_ip, cookie_secure, device_of, network_ip, portal_session,
                    reset_code, reset_push)
 from .manage import issue_enrollment, vpn_profile_response
 
@@ -69,7 +69,7 @@ async def _methods(session: AsyncSession, user: User, ip: str) -> list[str]:
 
 async def _login_ways(session: AsyncSession, user: User, request: Request) -> list[str]:
     """Чем сотрудник может подтвердить вход в кабинет. Подключённое годится всегда, SMS — только там, где её разрешило правило."""
-    allowed = METHODS if "sms" in await _methods(session, user, network_ip(request)) else DEFAULT_METHODS
+    allowed = METHODS if "sms" in await _methods(session, user, network_ip(request)) else [*DEFAULT_METHODS, "express"]
     return await authflow.user_methods(session, user, allowed, _rp(request))
 
 
@@ -267,7 +267,7 @@ async def kerberos_login(request: Request, response: Response, session: AsyncSes
     header = request.headers.get("authorization", "")
     if not header.startswith("Negotiate "):
         raise HTTPException(401, {"code": "negotiate", "message": "Браузер не передал билет Windows"}, headers={"WWW-Authenticate": "Negotiate"})
-    await check_login_rate(session, ip, "")
+    await check_address_rate(session, ip)   # логин ещё не известен; офис за NAT входит разом
     try:
         token = base64.b64decode(header[len("Negotiate "):].strip(), validate=True)
     except ValueError:
@@ -703,7 +703,9 @@ FIRST_HINT = "Войдите сначала подтверждением: вве
 FIRST_FAILED = "Не удалось подтвердить вход. Проверьте логин и код."
 FIRST_MINUTES = 5     # срок токена: и запроса на телефон, и сеанса «только пароль»
 first_push = RateLimiter("first-push", 2, 600, "Слишком много запросов. Повторите через 10 минут")
+# считаются только неверные коды: 5 с адреса на логин и 30 на логин всего — посторонний с одним адресом вход не закроет
 first_code = RateLimiter("first-code", 5, 86400, "Слишком много попыток. Повторите завтра или обратитесь к администратору")
+first_code_total = RateLimiter("first-code-all", 30, 86400, "Слишком много попыток. Повторите завтра или обратитесь к администратору")
 
 
 class FirstIn(BaseModel):
@@ -768,7 +770,7 @@ async def first_begin(body: FirstIn, request: Request, session: AsyncSession = D
     с устройством, где включена сверка числа, и не чаще двух раз в 10 минут на логин."""
     _first_on()
     started, ip = time.monotonic(), client_ip(request)
-    await check_reset_rate(session, first_push, ip, _short(body.login))
+    await check_reset_rate(session, first_push, ip, f"{ip}|{_short(body.login)}")
     found = await authflow.find_user(session, body.login)
     user = await _first_user(session, found.id if found else None, request)
     req = AuthRequest(id=uuid.uuid4(), login=body.login.strip().lower(), channel="first", client_name=FIRST_TITLE, resource_name=FIRST_TITLE,
@@ -815,13 +817,18 @@ async def first_code_check(body: FirstCodeIn, request: Request, response: Respon
     if req is None:
         await _even(session, started)
         raise HTTPException(401, {"code": "invalid_otp", "message": FIRST_FAILED})
-    await check_reset_rate(session, first_code, ip, _short(req.login))
+    keys = ((first_code, f"{ip}|{_short(req.login)}"), (first_code_total, _short(req.login)))
+    for limiter, key in keys:
+        if await limits.count(session, f"{limiter.name}:{key}", limiter.window) >= limiter.limit:
+            raise HTTPException(429, {"code": "rate_limited", "message": limiter.message})
     user = await _first_user(session, req.user_id, request)
     if user is not None and await authflow.verify_totp(session, user, body.code):
         used = await session.scalar(update(AuthRequest).where(AuthRequest.id == req.id, AuthRequest.status == "pending")
                                     .values(status="consumed", method="totp", decided_at=datetime.now(UTC)).returning(AuthRequest.id))
         if used:
             return await _first_open(request, response, session, user, "totp")
+    for limiter, key in keys:
+        await limits.hit(session, f"{limiter.name}:{key}", limiter.window)
     req.attempts += 1   # на один билет — пять неверных кодов; сам вход блокировкой не наказывается
     if req.attempts >= 5:
         req.status = "rejected"

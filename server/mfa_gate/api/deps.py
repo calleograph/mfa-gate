@@ -168,6 +168,10 @@ _person_limiter = RateLimiter("login", 20, 60)
 _address_limiter = RateLimiter("login-ip", 300, 60)
 
 
+async def check_address_rate(session: AsyncSession, ip: str) -> None:
+    await _address_limiter.check(session, ip)
+
+
 async def check_login_rate(session: AsyncSession, ip: str, login: str) -> None:
     """20 попыток в минуту на человека; на адрес — с запасом: офис за одним NAT входит утром весь сразу. Подбор пароля к одной записи
     останавливает её блокировка, общий предел сдерживает перебор разных логинов."""

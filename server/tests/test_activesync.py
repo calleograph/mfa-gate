@@ -95,7 +95,7 @@ def site(enabled=True, flag=True):
 @pytest.fixture
 def world(monkeypatch):
     """Сотрудник ivan активен и видит сайт; лимиты настраиваются в тесте через counts."""
-    user = SimpleNamespace(id=uuid.uuid4(), login="ivan", status="active")
+    user = SimpleNamespace(id=uuid.uuid4(), login="ivan", status="active", email="ivan@example.org", must_change_password=False, directory_id=None)
     counts = {"user": 1, "ip": 1}
 
     async def find_user(_session, login):
@@ -111,6 +111,15 @@ def world(monkeypatch):
     monkeypatch.setattr(authflow, "rules", rules)
     monkeypatch.setattr(authflow, "requires_both", lambda _p: False)
     monkeypatch.setattr(webgate.limits, "hit", hit)
+
+    async def lock_user(_session, found):
+        return "locked" if getattr(found, "locked", False) else None if found.status == "active" else "user_disabled"
+
+    async def trim(_session, _user):
+        return None
+
+    monkeypatch.setattr(authflow, "lock_user", lock_user)
+    monkeypatch.setattr(webgate, "_trim_pending", trim)
     return SimpleNamespace(user=user, counts=counts)
 
 
@@ -272,3 +281,14 @@ def test_autodiscover_has_no_activesync_route(monkeypatch):
     app = SimpleNamespace(client_id="mail.example.org", resource_id=uuid.uuid4(), groups=[], gateway={"upstream": "https://192.0.2.10", "activesync": True})
     sub = next(r for r in webgate.caddy_config([app])["apps"]["http"]["servers"]["web"]["routes"] if r.get("match") and r["match"][0].get("host") == ["mail.example.org"])["handle"][0]["routes"]
     assert all(r.get("match") is None or "/autodiscover" not in json.dumps(r["match"]).lower() for r in sub)
+
+
+@pytest.mark.parametrize("change,login", [({"locked": True}, "ivan"), ({"must_change_password": True}, "ivan"), ({}, "OTHER\\ivan"), ({}, "ivan@example.net")])
+async def test_locked_or_foreign_login_is_refused(world, change, login):
+    """Блокировка и смена пароля закрывают почту; чужой домен в логине не сводится к сотруднику."""
+    for key, value in change.items():
+        setattr(world.user, key, value)
+    app = SimpleNamespace(resource_id=uuid.uuid4(), groups=[], gateway={"activesync": True}, resource=SimpleNamespace(enabled=True, name="Почта"))
+    status, _, _ = await webgate.check_activesync(FakeSession(app, SimpleNamespace(approved_at=1)), str(app.resource_id),
+                                                  "/Microsoft-Server-ActiveSync?Cmd=Sync&DeviceId=ABC123", basic(login), "198.51.100.7")
+    assert status == 403
