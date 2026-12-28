@@ -312,6 +312,10 @@ def test_scoped_role(ctx, root):
     assert [g["name"] for g in ctx.ok(web.get("/api/v1/groups"))["items"]] == [mine["name"]]
     for path in ("resources", "policies", "organization"):
         assert web.get(f"/api/v1/{path}").status_code == 200, path
+    today = ctx.ok(web.get("/api/v1/organization"))["now"][:10]
+    for path in ("auth-requests", "auth-requests/export.csv", "audit", "audit/export.csv"):   # отбор по датам не расширяет видимость
+        r = web.get(f"/api/v1/{path}", params={"date_from": today, "date_to": today, "resource": ""})
+        assert r.status_code == 200 and not [x for x in others if x in r.text], f"{path} с датами: видно чужое"
 
     # каждый маршрут с адресом сотрудника, телефона или запроса — на чужом
     ids = {"user_id": outside["id"], "device_id": phones["scope-out"].device_id, "request_id": open_request}
