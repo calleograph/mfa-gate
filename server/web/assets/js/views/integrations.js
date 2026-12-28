@@ -138,7 +138,7 @@ export function radiusPage(ctx) {
       const res = await confirmDialog({
         title: `Сменить секрет «${c.name}»?`, confirmLabel: 'Сменить секрет', danger: true,
         text: 'Старый секрет перестанет действовать сразу. Пока вы не укажете новый на шлюзе, MFA Gate будет молча отбрасывать его запросы: шлюз увидит таймаут, в истории входов записей не будет.',
-        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, ask_method: c.ask_method, offer_setup: c.offer_setup, enabled: c.enabled, upstream: c.upstream, secret }),
+        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, ask_method: c.ask_method, offer_setup: c.offer_setup, reject_delay: c.reject_delay, enabled: c.enabled, upstream: c.upstream, secret }),
       });
       if (res) { showSecret(c, secret); reload(); }
     } }] : []),
