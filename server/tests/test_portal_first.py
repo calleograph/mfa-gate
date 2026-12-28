@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import os
+import time
 import types
 
 import pytest
@@ -16,7 +17,7 @@ from test_stack import RUN, URL, Portal, ctx  # noqa: F401 — ctx: фиксту
 
 from mfa_gate.api import portal
 from mfa_gate.api.auth import LoginIn
-from mfa_gate.security import crypto
+from mfa_gate.security import crypto, totp
 
 stand = pytest.mark.skipif(not (URL and PROJECT and os.environ.get("MFA_GATE_TEST_FIRST")),
                            reason="нужен стенд с MFA_GATE_PORTAL_MFA_FIRST=true и MFA_GATE_TEST_FIRST=1")
@@ -58,3 +59,25 @@ def test_first_full_path(ctx):   # контракт ответов на стен
     assert ghost.status_code == real.status_code == 200
     assert ghost.json().keys() == real.json().keys()
     assert 10 <= real.json()["number"] <= 99 and 10 <= ghost.json()["number"] <= 99
+
+
+@stand
+def test_code_then_password(ctx):
+    """Код, затем пароль: до пароля кабинет закрыт, неверный код не блокирует, пароль — одна попытка."""
+    user = ctx.user("first-code")
+    issued = ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp"))
+    ctx.ok(ctx.api.post(f"/api/v1/users/{user['id']}/totp/{issued['factor_id']}/confirm",
+                        json={"code": totp.code_at(issued["secret"], time.time() - 30)}))
+    web = Portal()
+    assert web.post("/login", {"login": user["login"], "password": "Correct-Horse-Battery-1"}).status_code == 403
+    ticket = web.post("/first/begin", {"login": user["login"]}).json()["request_id"]
+    right = totp.code_at(issued["secret"])
+    assert web.post("/first/code", {"ticket": ticket, "code": "000000" if right != "000000" else "111111"}).status_code == 401
+    step = web.post("/first/code", {"ticket": ticket, "code": right})
+    assert step.status_code == 200 and step.json()["stage"] == "password", step.text
+    web.csrf = step.json()["csrf"]
+    assert web.get("/me").status_code == 401
+    done = web.post("/first/password", {"password": "Correct-Horse-Battery-1"})
+    assert done.status_code == 200, done.text
+    assert web.get("/me").status_code == 200
+    assert web.post("/first/password", {"password": "Correct-Horse-Battery-1"}).status_code in (401, 403)
