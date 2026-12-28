@@ -1511,6 +1511,19 @@
       "description": "Адрес сотрудника; пусто — неизвестен"
      },
      {
+      "name": "device",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 64,
+       "description": "Calling-Station-Id устройства (MAC или имя); пусто — неизвестен",
+       "default": "",
+       "title": "Device"
+      },
+      "description": "Calling-Station-Id устройства (MAC или имя); пусто — неизвестен"
+     },
+     {
       "name": "at",
       "in": "query",
       "required": false,
@@ -7595,6 +7608,16 @@
       "maxItems": 100,
       "title": "Networks",
       "description": "Сети сотрудника, CIDR; пусто — любые",
+      "default": []
+     },
+     "devices": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 100,
+      "title": "Devices",
+      "description": "Calling-Station-Id из RADIUS: MAC или имя; пусто — любые. Значение присылает клиент, его можно подделать",
       "default": []
      },
      "weekdays": {

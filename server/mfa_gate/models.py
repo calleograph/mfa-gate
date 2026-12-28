@@ -292,6 +292,7 @@ class Policy(Base):
     # поведение при невозможности проверить второй фактор (нет push-канала, сбой доставки): deny (умолчание) | allow (журналируется)
     on_unavailable: Mapped[str] = mapped_column(String(16), default="deny")
     networks: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # сети сотрудника, CIDR; пусто — любые
+    devices: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # Calling-Station-Id: MAC или имя, из RADIUS; пусто — любые
     weekdays: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # 1 — понедельник … 7; пусто — любые
     time_from: Mapped[str | None] = mapped_column(String(5))                   # «09:00», часовой пояс организации; пусто — круглосуточно
     time_to: Mapped[str | None] = mapped_column(String(5))                     # не включая; меньше начала — до утра следующего дня

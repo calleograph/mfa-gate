@@ -68,6 +68,13 @@ def test_network_condition(ctx):
         assert _try(ctx, login, calling=MAC).code == rp.ACCESS_REJECT, "адрес неизвестен — запрет действует"
 
 
+def test_device_condition(ctx):   # не запускалась: нужен стенд (scripts/e2e.sh)
+    login = ctx.user("dev-allow")["login"]
+    with _rule(ctx, action="allow", devices=[MAC]) as (group, _):
+        _join(ctx, "dev-allow", group)
+        assert _try(ctx, login, calling="AA:BB:CC:DD:EE:FF").code == rp.ACCESS_ACCEPT, "тот же MAC в другой записи"
+        assert _try(ctx, login, calling=INSIDE).code == rp.ACCESS_REJECT, "другое устройство — правило не подходит"
+
 def test_hours_follow_organization_timezone(ctx):
     user = ctx.user("hours")
     before = ctx.ok(ctx.api.get("/api/v1/organization"))["timezone"]

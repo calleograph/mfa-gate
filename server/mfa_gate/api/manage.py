@@ -554,6 +554,7 @@ async def messenger_unlink(user_id: uuid.UUID, link_id: uuid.UUID, p: Principal 
 
 @router.get("/users/{user_id}/access", tags=["users"])
 async def user_access(user_id: uuid.UUID, ip: str = Query("", max_length=64, description="Адрес сотрудника; пусто — неизвестен"),
+                      device: str = Query("", max_length=64, description="Calling-Station-Id устройства (MAC или имя); пусто — неизвестен"),
                       at: datetime | None = Query(None, description="Когда; без пояса — местное время организации, пусто — сейчас"),
                       p: Principal = Depends(need("users:read", scoped=True)), _: Principal = Depends(need("policies:read", scoped=True)),
                       session: AsyncSession = Depends(get_session)):
@@ -563,7 +564,7 @@ async def user_access(user_id: uuid.UUID, ip: str = Query("", max_length=64, des
         raise HTTPException(422, {"code": "validation", "message": "Нужен IP-адрес", "fields": [{"field": "ip", "message": "Нужен IP-адрес"}]})
     zone = await organization_timezone(session)
     at = datetime.now(zone) if at is None else at.replace(tzinfo=zone) if at.tzinfo is None else at.astimezone(zone)
-    groups, decide = await authflow.rules(session, user, ip, at)
+    groups, decide = await authflow.rules(session, user, ip, at, device.strip() or None)
     ready = await authflow.user_methods(session, user, METHODS)
     sites = {a.resource_id: a for a in (await session.scalars(select(SsoApp))).all()}
 
@@ -1231,6 +1232,7 @@ class PolicyIn(BaseModel):
     methods: list[Literal["push", "telegram", "max", "totp", "sms", "webauthn"]] = ["push", "telegram", "max", "totp", "webauthn"]
     on_unavailable: Literal["deny", "allow"] = "deny"
     networks: list[str] = Field([], max_length=100, description="Сети сотрудника, CIDR; пусто — любые")
+    devices: list[str] = Field([], max_length=100, description="Calling-Station-Id из RADIUS: MAC или имя; пусто — любые. Значение присылает клиент, его можно подделать")
     weekdays: list[Annotated[int, Field(ge=1, le=7)]] = Field([], description="1 — понедельник … 7 — воскресенье; пусто — любые")
     time_from: str | None = Field(None, description="«09:00» по часовому поясу организации; пусто — круглосуточно")
     time_to: str | None = Field(None, validate_default=True, description="Не включая. Меньше начала — до утра следующего дня")
@@ -1240,6 +1242,14 @@ class PolicyIn(BaseModel):
     @classmethod
     def _networks(cls, v: list[str]) -> list[str]:
         return list(dict.fromkeys(_cidr(n) for n in v if n.strip()))
+
+    @field_validator("devices")
+    @classmethod
+    def _devices(cls, v: list[str]) -> list[str]:
+        values = [d.strip() for d in v if d.strip()]
+        if any(len(d) > 64 for d in values):   # шлюз присылает не больше 64 знаков: длиннее не совпадёт никогда
+            raise ValueError("устройство — не длиннее 64 знаков")
+        return list(dict.fromkeys(values))
 
     @field_validator("weekdays")
     @classmethod
@@ -1267,7 +1277,7 @@ class PolicyIn(BaseModel):
 def policy_out(x: Policy) -> dict:
     return {"id": str(x.id), "name": x.name, "priority": x.priority, "enabled": x.enabled, "resource_ids": [str(r) for r in x.resource_ids],
             "groups": x.groups, "exclude_groups": x.exclude_groups, "action": x.action, "methods": x.methods,
-            "on_unavailable": x.on_unavailable, "networks": x.networks, "weekdays": x.weekdays, "time_from": x.time_from, "time_to": x.time_to,
+            "on_unavailable": x.on_unavailable, "networks": x.networks, "devices": x.devices, "weekdays": x.weekdays, "time_from": x.time_from, "time_to": x.time_to,
             "remember_hours": x.remember_hours, "created_at": _dt(x.created_at)}
 
 

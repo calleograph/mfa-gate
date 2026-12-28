@@ -268,11 +268,13 @@ async def _groups(session: AsyncSession, user: User) -> set[str]:
     return effective_groups(user.groups, user.directory_groups or [], mapped)
 
 
-async def rules(session: AsyncSession, user: User, ip: str | None, at: datetime | None = None) -> tuple[set[str], Callable[[uuid.UUID | None], Decision]]:
-    """Группы сотрудника и решение правил по каждому ресурсу. ip — адрес сотрудника; пусто или не адрес — неизвестен. at — местное время организации."""
+async def rules(session: AsyncSession, user: User, ip: str | None, at: datetime | None = None,
+                device: str | None = None) -> tuple[set[str], Callable[[uuid.UUID | None], Decision]]:
+    """Группы сотрудника и решение правил по каждому ресурсу. ip — адрес сотрудника; пусто или не адрес — неизвестен. at — местное время организации.
+    device — Calling-Station-Id (MAC или имя устройства); пусто — неизвестно."""
     policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
     groups, at = await _groups(session, user), at or datetime.now(await timezone(session))
-    return groups, lambda resource_id: evaluate(policies, resource_id, groups, ip, at)
+    return groups, lambda resource_id: evaluate(policies, resource_id, groups, ip, at, device)
 
 
 def forget(user: User) -> None:
@@ -500,7 +502,8 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
             forget(user)
         return reject(reason)
 
-    decision = (await rules(session, user, source_ip))[1](resource.id if resource else None)
+    # Calling-Station-Id присылает только RADIUS; в source_ip он попадает как адрес, поэтому в других каналах устройство неизвестно
+    decision = (await rules(session, user, source_ip, device=source_ip if req.channel == "radius" else None))[1](resource.id if resource else None)
     req.policy_id = decision.policy.id if decision.policy else None
     if decision.action == "deny":
         return reject("policy_deny")

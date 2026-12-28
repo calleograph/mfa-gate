@@ -365,3 +365,10 @@
 - Основные файлы: `server/mfa_gate/{models,api/manage,services/authflow,radius/server}.py`, `server/migrations/versions/0018_user_radius_attributes.py`, `server/web/assets/js/views/users.js`, `server/tests/{test_core,test_radius_packet,test_stack}.py`, `docs/openapi.json`, `docs/integrations.md`, `CHANGELOG.md`, `PROJECT.md`, `wiki/`.
 - Результат: ruff чисто; локально `pytest` 271 пройден, 166 пропущено (стендовые и LDAP). Стенд и Docker не запускались.
 - Известные проблемы: миграция 0018 и стендовые тесты `test_employee_attributes_win_for_single_values`, `test_reject_delay_on_stand` не проверены на БД и стенде; панель не просмотрена в браузере; пауза больше тайм-аута шлюза приводит к отказу по тайм-ауту — это записано в вики.
+
+## 2026-12-28 — условие правила входа по устройству (Calling-Station-Id)
+- Правило входа получило условие «Только устройства»: MAC или имя устройства из RADIUS. Сравнение без регистра и разделителей. Неизвестное устройство (каналы без Calling-Station-Id) — более строгий вариант, как у сетей.
+- Calling-Station-Id из RADIUS (`services/authflow.py`, передаётся как устройство только для канала radius) уходит в `services/policy.evaluate`. Проверка правила в карточке сотрудника принимает параметр `device`.
+- Файлы: `server/mfa_gate/services/policy.py`, `services/authflow.py`, `models.py`, `api/manage.py`, `server/migrations/versions/0019_policy_devices.py` (down_revision 0017; цепочку поправить при слиянии с 0018), `server/web/assets/js/views/control.js`, `users.js`, `server/tests/test_core.py`, `test_policies.py` (стенд), `docs/openapi.json`, `docs/adr/0026-policy-conditions.md`, `wiki/Политики-доступа.md`, `wiki/Глоссарий.md`, `CHANGELOG.md`, `PROJECT.md`.
+- Результат: ruff чисто; pytest (юнит) 273 прошли, 164 пропущены (стендовые). Docker и стенд не запускались, сквозной тест `test_device_condition` не выполнен.
+- Известные проблемы: значение присылает клиент, подделать можно (написано в подсказке и wiki). Панель не проверена в браузере на ширинах 320–1920.
