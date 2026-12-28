@@ -7216,6 +7216,16 @@
       "title": "Allowed Groups",
       "default": []
      },
+     "radius_map": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 8,
+      "title": "Radius Map",
+      "description": "«атрибут_каталога=Атрибут RADIUS», до 8: значение сотрудника уходит в ответ RADIUS",
+      "default": []
+     },
      "timeout": {
       "type": "integer",
       "maximum": 60.0,

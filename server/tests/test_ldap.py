@@ -503,3 +503,25 @@ async def test_openldap_members():
     with pytest.raises(L.LdapError) as e:
         await L.members(make_dir(), ["nobody-group"])
     assert e.value.code == "config_error"
+
+
+def test_radius_map_parses_and_rejects():
+    assert L.parse_radius_map(["ipHostNumber=framed-ip-address", "poolName=Framed-Pool"]) == (("ipHostNumber", "Framed-IP-Address"), ("poolName", "Framed-Pool"))
+    for bad in (["bad_name=Framed-IP-Address"], ["x=User-Name"], ["Framed-IP-Address"], ["x=Framed-IP-Address"] * 9):
+        with pytest.raises(ValueError):
+            L.parse_radius_map(bad)
+
+
+def test_directory_radius_values_are_checked_and_skipped():
+    # верное значение пойдёт в ответ RADIUS; неверное пропускается с причиной, без самого значения; отсутствующее не даёт ничего
+    cfg = L._snapshot(make_dir(bind_dn="", radius_map=["ipHostNumber=Framed-IP-Address", "poolName=Framed-Pool", "bogus=Framed-IP-Address"]))
+    entry = {"dn": "uid=alice,ou=people", "attributes": {"uid": ["alice"], "entryUUID": ["00000000-0000-0000-0000-000000000001"],
+                                                          "ipHostNumber": ["10.20.30.40"], "poolName": ["x\ny"], "bogus": ["999.1.1.1"]}}
+    user = L._user(cfg, entry, [], "alice")
+    assert user.radius == ["Framed-IP-Address=10.20.30.40"]
+    assert [s.split(":")[0] for s in user.radius_skipped] == ["poolName", "bogus"]
+    assert "999.1.1.1" not in " ".join(user.radius_skipped)
+    assert "ipHostNumber" in L._attrs(cfg)
+    empty = L._user(cfg, {"dn": "uid=bob", "attributes": {"uid": ["bob"], "entryUUID": ["2"]}}, [], "bob")
+    assert empty.radius == [] and empty.radius_skipped == []
+

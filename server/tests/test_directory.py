@@ -282,3 +282,12 @@ def test_scoped_role_takes_only_its_own_domain_people(ad):
     # местную запись с доменным логином не заведёт и API-клиент: она заслонила бы человека из каталога
     assert ad.api.post("/api/v1/users", json={"login": "erin", "password": PASSWORD}).json()["code"] in ("identity", "exists")
     assert ad.api.post("/api/v1/users", json={"login": "frank", "password": PASSWORD}).json()["code"] == "identity"
+
+
+def test_radius_map_is_validated_and_kept(ad):
+    """Пары «атрибут каталога=атрибут RADIUS» проверяются при сохранении домена и возвращаются в списке; значения сотрудников разбирает юнит-тест."""
+    assert ad.api.put(f"/api/v1/ldap/{ad.id}", json={**ad.body, "radius_map": ["ipHostNumber=Framed-IP-Address", "x=User-Name"]}).status_code == 422
+    ad.configure(radius_map=["ipHostNumber=framed-ip-address"])
+    got = next(x for x in ad.ok(ad.api.get("/api/v1/ldap"))["items"] if x["id"] == ad.id)
+    assert got["radius_map"] == ["ipHostNumber=Framed-IP-Address"]
+    ad.configure(radius_map=[])

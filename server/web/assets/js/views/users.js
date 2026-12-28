@@ -533,6 +533,7 @@ export async function userCard(ctx) {
       h('dt', { text: 'Роль' }), h('dd', { text: u.admin_role_label || 'Нет доступа к панели' }),
       h('dt', { text: 'Группы' }), h('dd', null, u.groups.length ? h('div', { class: 'chips' }, u.groups.map((g) => chip(g.name))) : '—'),
       h('dt', { text: 'Атрибуты VPN-шлюзу' }), h('dd', null, u.radius_attributes?.length ? h('div', { class: 'chips' }, u.radius_attributes.map((a) => chip(a))) : '—'),
+      u.directory_radius_attributes?.length ? [h('dt', { text: 'Из каталога' }), h('dd', null, h('div', { class: 'chips' }, u.directory_radius_attributes.map((a) => chip(a))))] : [],
       u.source === 'ldap' ? [h('dt', { text: 'Группы каталога' }), h('dd', null, u.directory_groups.length ? h('div', { class: 'chips' }, u.directory_groups.filter((g) => !g.includes('=')).slice(0, 12).map((g) => chip(g))) : '—')] : null,
       h('dt', { text: 'Запасные коды' }), h('dd', { text: u.backup_codes_left ? `осталось ${num(u.backup_codes_left)}` : 'не созданы' }),
       h('dt', { text: 'Последний вход' }), h('dd', { text: fmtDate(u.last_login_at) }),

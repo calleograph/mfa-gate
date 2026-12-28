@@ -31,6 +31,8 @@ class User(Base):
     extra: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))   # свои поля организации
     # «Имя=значение» (packet.REPLY_ATTRIBUTES) сверх групповых; при совпадении одиночного атрибута сотрудника важнее группы
     radius_attributes: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    # то же из каталога по domain.radius_map: обновляется при каждом чтении; пропавшее в каталоге исчезает
+    directory_radius_attributes: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     source: Mapped[str] = mapped_column(String(16), default="local")          # local | ldap
     directory_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("ldap_directories.id", ondelete="SET NULL"))
     external_id: Mapped[str | None] = mapped_column(String(255), index=True)  # objectGUID / entryUUID
@@ -261,6 +263,8 @@ class LdapDirectory(Base):
     phone_attribute: Mapped[str] = mapped_column(String(64), default="mobile")
     nested_groups: Mapped[bool] = mapped_column(Boolean, default=True)
     allowed_groups: Mapped[list] = mapped_column(JSONB, default=list)          # пусто — вход разрешён всем найденным
+    # «атрибут каталога=Атрибут RADIUS», до 8: значение сотрудника уходит в ответ RADIUS (services/ldap.parse_radius_map)
+    radius_map: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     timeout: Mapped[int] = mapped_column(Integer, default=5)
     priority: Mapped[int] = mapped_column(Integer, default=10)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)

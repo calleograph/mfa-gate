@@ -109,3 +109,12 @@ def test_reply_lines_validation_is_shared_by_group_and_employee():
         kwargs = {"name": "g"} if model is GroupIn else {}
         with pytest.raises(ValidationError):
             model(**kwargs, radius_attributes=["User-Name=root"])
+
+
+def test_framed_ip_is_four_bytes_and_first_wins():
+    # RFC 2865 §5.8: адрес — 4 байта, не строка; одиночный атрибут берётся первый (у сотрудника он важнее каталога и группы)
+    assert rp.encode_reply_attributes(["Framed-IP-Address=10.0.0.5"]) == [(8, bytes([10, 0, 0, 5]))]
+    assert rp.encode_reply_attributes(["Framed-IP-Address=10.0.0.1", "framed-ip-address=10.0.0.9"]) == [(8, bytes([10, 0, 0, 1]))]
+    for bad in ("Framed-IP-Address=10.0.0", "Framed-IP-Address=::1", "Framed-IP-Address=a.b.c.d", "Framed-IP-Address=256.1.1.1"):
+        with pytest.raises(ValueError):
+            rp.parse_reply_attribute(bad)
