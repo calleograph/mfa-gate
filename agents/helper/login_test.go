@@ -25,6 +25,10 @@ func fakeGate(t *testing.T) (*httptest.Server, *[]map[string]any) {
 		m := map[string]any{}
 		json.NewDecoder(r.Body).Decode(&m)
 		seen = append(seen, m)
+		if m["login"] == "nophone" {
+			reply(w, `{"id":"1","status":"rejected","reason":"no_factor","message":"Телефон для подтверждения входа не подключён: сделайте это на странице MFA Gate."}`)
+			return
+		}
 		if m["login"] == "stranger" {
 			reply(w, `{"id":"1","status":"rejected","reason":"unknown_user","message":"Неверный логин или пароль"}`)
 			return
@@ -95,6 +99,14 @@ func TestLogin(t *testing.T) {
 	cfg.Password = "mfa-gate"
 	if _, err := try(t, cfg, "ivanov", "123456\n"); err != nil || (*seen)[len(*seen)-1]["password"] != "пароль" {
 		t.Fatal(err)
+	}
+}
+
+func TestNoSecondFactorSaysWhereToSetIt(t *testing.T) {
+	s, _ := fakeGate(t)
+	_, err := try(t, &Config{URL: s.URL, Key: "tf_1:s:x", Password: "local"}, "nophone", "")
+	if err == nil || !strings.Contains(err.Error(), "не подключён") || !strings.Contains(err.Error(), "Адрес кабинета: "+s.URL) {
+		t.Fatal("без второго фактора нужен адрес кабинета:", err)
 	}
 }
 
