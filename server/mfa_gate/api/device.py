@@ -98,8 +98,9 @@ async def enroll(body: EnrollIn, request: Request, session: AsyncSession = Depen
             "server": {"name": cfg.server_name, "url": cfg.device_url}, "poll_interval": 25, "push_config": push_config()}
 
 
-def _item(req: AuthRequest, with_challenge: bool) -> dict:
-    return {"id": str(req.id), "login": req.login, "resource": req.resource_name, "source_ip": req.source_ip, "location": None,
+def _item(req: AuthRequest, with_challenge: bool, hide_login: bool) -> dict:
+    return {"id": str(req.id), "login": "" if hide_login else req.login, "resource": req.resource_name, "source_ip": req.source_ip,
+            "device": req.device, "location": None,
             "client": req.client_name, "created_at": req.created_at.isoformat(), "expires_at": req.expires_at.isoformat() if req.expires_at else None,
             "challenge": req.challenge if with_challenge and req.status == "pending" else None, "status": req.status,
             "number_required": req.number is not None and req.status == "pending"}   # само число — только на экране входа
@@ -110,7 +111,8 @@ async def _pending(device: Device) -> list[dict]:
         rows = (await session.scalars(select(AuthRequest).where(
             AuthRequest.user_id == device.user_id, AuthRequest.status == "pending", AuthRequest.method == "push",
             AuthRequest.expires_at > datetime.now(UTC)).order_by(AuthRequest.created_at))).all()
-    return [_item(r, True) for r in rows]
+        hide = await authflow.organization_flag(session, "hide_login")
+    return [_item(r, True, hide) for r in rows]
 
 
 @router.get("/requests")
@@ -126,7 +128,8 @@ async def requests(status: str | None = Query(None, pattern="^pending$"), wait: 
         return {"items": items, "server_time": datetime.now(UTC).isoformat()}
     rows = (await session.scalars(select(AuthRequest).where(AuthRequest.user_id == device.user_id, AuthRequest.method == "push")
                                   .order_by(AuthRequest.created_at.desc()).limit(limit))).all()
-    return {"items": [_item(r, False) for r in rows], "server_time": datetime.now(UTC).isoformat()}
+    hide = await authflow.organization_flag(session, "hide_login")
+    return {"items": [_item(r, False, hide) for r in rows], "server_time": datetime.now(UTC).isoformat()}
 
 
 @router.get("/requests/{request_id}")
@@ -134,7 +137,7 @@ async def request_one(request_id: uuid.UUID, device: Device = Depends(device_aut
     req = await session.get(AuthRequest, request_id)
     if req is None or req.user_id != device.user_id or req.method != "push":
         raise HTTPException(404, {"code": "not_found", "message": "Запрос не найден"})
-    return {**_item(req, True), "server_time": datetime.now(UTC).isoformat()}
+    return {**_item(req, True, await authflow.organization_flag(session, "hide_login")), "server_time": datetime.now(UTC).isoformat()}
 
 
 @router.post("/requests/{request_id}/decision")

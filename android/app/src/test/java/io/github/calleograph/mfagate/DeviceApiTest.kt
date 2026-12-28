@@ -79,7 +79,7 @@ class DeviceApiTest {
     }
 
     @Test fun `long-poll с заголовком Device`() = runTest {
-        web.enqueue(json("""{"items":[{"id":"r1","login":"ivanov","resource":"VPN","source_ip":"203.0.113.10","location":null,
+        web.enqueue(json("""{"items":[{"id":"r1","login":"","resource":"VPN","source_ip":"203.0.113.10","device":"Chrome · Windows","location":null,
             "client":"OpenVPN","created_at":"2026-11-18T21:00:00Z","expires_at":"2026-11-18T21:01:00Z","challenge":"Y2g","status":"pending"}],
             "server_time":"2026-11-18T21:00:20.000000+00:00"}"""))
         val before = System.currentTimeMillis()
@@ -91,6 +91,8 @@ class DeviceApiTest {
         assertTrue(items[0].clockOffset in (serverNow - after)..(serverNow - before))
         assertEquals("Осталось 0:40", remainingText(items[0].expiresAtMillis, serverNow))
         assertEquals("203.0.113.10", items[0].sourceIp)
+        assertEquals("Chrome · Windows", items[0].device)
+        assertEquals("", items[0].login) // организация скрыла учётную запись
         assertEquals(60_000L, items[0].expiresAtMillis!! - items[0].createdAtMillis!!)
         val req = web.takeRequest()
         assertEquals("/base/api/device/v1/requests?status=pending&wait=25", req.path)

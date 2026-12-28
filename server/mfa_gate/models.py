@@ -318,6 +318,7 @@ class AuthRequest(Base):
     client_name: Mapped[str] = mapped_column(String(255), default="")
     api_client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_clients.id", ondelete="SET NULL"))   # результат видит только он
     source_ip: Mapped[str | None] = mapped_column(String(64))                  # адрес пользователя (Calling-Station-Id)
+    device: Mapped[str | None] = mapped_column(String(255))                    # устройство: браузер и ОС из User-Agent или Calling-Station-Id (RADIUS)
     nas_ip: Mapped[str | None] = mapped_column(String(64))                     # шлюз RADIUS или программа LDAP
     status: Mapped[str] = mapped_column(String(24), index=True)                # pending | approved | denied | expired | rejected | allowed
     method: Mapped[str | None] = mapped_column(String(16))                     # push | totp | telegram | max | sms | choice | setup | policy
