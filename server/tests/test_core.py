@@ -585,3 +585,40 @@ def test_radius_clients_behind_one_address_differ_by_nas_identifier():
     assert pick("192.0.2.9", "branch") is wide and pick("198.51.100.1", "branch") is None
     server.clients = [office, branch]
     assert pick("192.0.2.1", "other") is office, "не совпал ни один — отброс с записью в лог делает _process"
+
+
+async def test_reject_delay_pauses_only_the_reject():
+    """reject_delay: отказ уходит после паузы; другой пакет клиента не ждёт её, повтор во время паузы не даёт второго отказа."""
+    import asyncio
+    import ipaddress
+    import time
+    import uuid
+    from types import SimpleNamespace
+
+    from mfa_gate.radius import packet as rp
+    from mfa_gate.radius import server as srv
+
+    secret = b"s" * 16
+    row = SimpleNamespace(id=uuid.uuid4(), name="gw", nas_identifier=None, reject_delay=1, first_factor="mfa_gate")
+    proto = srv.RadiusProtocol()
+    sent: list[tuple[float, int]] = []
+    proto.transport = SimpleNamespace(sendto=lambda data, addr: sent.append((time.monotonic(), data[0])))
+    proto.clients = [srv.Client(ipaddress.ip_network("192.0.2.1/32"), row, secret, None)]
+    proto.loaded_at = time.monotonic()   # список клиентов не перечитывать из БД
+
+    async def process(pkt, client, addr):
+        return rp.encode_response(rp.ACCESS_REJECT if pkt.identifier == 1 else rp.ACCESS_ACCEPT, pkt, secret, [])
+    proto._process = process
+    addr = ("192.0.2.1", 1812)
+    reject = rp.encode_request(1, secret, [(rp.USER_NAME, b"a"), (rp.USER_PASSWORD, b"x")], authenticator=b"r" * 16)
+    accept = rp.encode_request(2, secret, [(rp.USER_NAME, b"b"), (rp.USER_PASSWORD, b"x")], authenticator=b"a" * 16)
+
+    t0 = time.monotonic()
+    first = asyncio.create_task(proto._handle(reject, addr))
+    await asyncio.sleep(0.05)
+    await proto._handle(accept, addr)
+    await proto._handle(reject, addr)   # повтор во время паузы
+    await first
+    assert [code for _, code in sent] == [rp.ACCESS_ACCEPT, rp.ACCESS_REJECT], "принятие ушло раньше отказа, повтор не дал второго ответа"
+    assert sent[0][0] - t0 < 0.9, "другой пакет не должен ждать паузу"
+    assert sent[1][0] - t0 >= 1.0, "отказ уходит после паузы"

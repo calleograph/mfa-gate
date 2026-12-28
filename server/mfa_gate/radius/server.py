@@ -4,6 +4,7 @@
 - Message-Authenticator обязателен по умолчанию (защита от BlastRADIUS); неверный — пакет отбрасывается: так проявляется неверный секрет.
 - Повтор пакета (тот же адрес, Identifier и Request Authenticator) не создаёт новую транзакцию: ждёт ту же обработку и получает тот же ответ.
 - Push: запрос держится открытым до решения или push_timeout; таймаут шлюза должен быть больше.
+- reject_delay клиента (0–10 с): отказ уходит с паузой; пакеты других клиентов и повторы не ждут её — см. _handle.
 - Пароль и код одним полем («пароль,123456» или ответ static-challenge OpenVPN) — для шлюзов без запроса кода: authflow.split_password.
 - Status-Server (RFC 5997) — проверка доступности сервера шлюзом; без Message-Authenticator отбрасывается.
 - first_factor=radius: пароль проверяет другой RADIUS-сервер (relay.py), обмен EAP и MS-CHAPv2 пересылается ему как есть; его Access-Accept
@@ -191,6 +192,9 @@ class RadiusProtocol(asyncio.DatagramProtocol):
         response = None
         try:
             response = await self._process(pkt, client, addr)
+            # пауза до записи результата в future: повтор во время неё ничего не получает, а отказ уйдёт один раз после паузы
+            if response and response[0] == rp.ACCESS_REJECT and client.row.reject_delay:
+                await asyncio.sleep(client.row.reject_delay)
         except Exception:
             log.exception("ошибка обработки RADIUS-запроса")
             response = rp.encode_response(rp.ACCESS_REJECT, pkt, client.secret, [(rp.REPLY_MESSAGE, "Внутренняя ошибка".encode())])
