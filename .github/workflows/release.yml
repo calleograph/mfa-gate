@@ -167,7 +167,7 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          pattern: "{desktop-*,agents}"
+          pattern: "{desktop-*,agents,agents-msi}"
           path: dist
           merge-multiple: true
       - name: Опубликовать
@@ -175,9 +175,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          cd dist && for f in "mfa-gate-vpn-$VERSION"-{windows.exe,linux-amd64.deb,macos-arm64.pkg,macos-x64.pkg} "mfa-gate-login-$VERSION"-{windows.exe,linux-amd64.deb,linux-arm64.deb,linux-x86_64.rpm,linux-aarch64.rpm}; do test -s "$f"; done
+          cd dist && for f in "mfa-gate-vpn-$VERSION"-{windows.exe,windows.msi,linux-amd64.deb,macos-arm64.pkg,macos-x64.pkg} "mfa-gate-login-$VERSION"-{windows.exe,windows.msi,linux-amd64.deb,linux-arm64.deb,linux-x86_64.rpm,linux-aarch64.rpm}; do test -s "$f"; done
           python3 ../scripts/build_manual.py "mfa-gate-manual-$VERSION.md" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/wiki/images"
-          sha256sum *.apk *.exe *.deb *.rpm *.pkg > SHA256SUMS && cd ..
+          sha256sum *.apk *.exe *.msi *.deb *.rpm *.pkg > SHA256SUMS && cd ..
           # описание выпуска — раздел версии из CHANGELOG.md
           awk -v v="## [$VERSION]" 'index($0, v) == 1 {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
           [[ -s notes.md ]] || echo "Выпуск $VERSION" > notes.md
@@ -190,4 +190,4 @@ jobs:
           # повторная сборка старого тега не должна стать «последним выпуском»: по нему сервер ищет обновления
           last="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
           [ "$(printf '%s\n' "$last" "$GITHUB_REF_NAME" | sort -V | tail -1)" = "$GITHUB_REF_NAME" ] || prerelease="$prerelease --latest=false"
-          gh release create "$GITHUB_REF_NAME" dist/*.{apk,exe,deb,rpm,pkg,md} dist/SHA256SUMS --title "MFA Gate $VERSION" --notes-file notes.md --verify-tag $prerelease
+          gh release create "$GITHUB_REF_NAME" dist/*.{apk,exe,msi,deb,rpm,pkg,md} dist/SHA256SUMS --title "MFA Gate $VERSION" --notes-file notes.md --verify-tag $prerelease

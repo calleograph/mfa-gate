@@ -129,6 +129,7 @@ cd $env:USERPROFILE\Downloads
 
 ## Что дальше
 
+- [Установка через групповые политики](Установка-через-групповые-политики.md)
 - [Второй фактор на Windows Server](Вход-на-Windows-Server.md)
 - [UAC и смарт-карты](Windows-UAC-и-смарт-карты.md)
 - [Справочник mfa-gate-login](Справочник-mfa-gate-login.md)
