@@ -108,12 +108,13 @@ function authScreen(message, state) {
     const pass = h('input', { class: 'input', id: 'pl-pass', name: 'password', type: 'password', autocomplete: 'current-password', required: true });
     const submit = button('Продолжить', { kind: 'primary', type: 'submit' });
     const forgot = h('div', { class: 'auth-alt', hidden: true }, button('Не помню пароль', { kind: 'ghost', onClick: () => resetStep(login.value.trim()) }));
+    const viaOrg = h('div', { class: 'auth-alt', hidden: true }, button('Войти через организацию', { kind: 'ghost', onClick: () => { location.assign('/api/v1/portal/saml/login'); } }));
     const frm = h('form', { class: 'auth-panel', novalidate: true },
       h('div', { class: 'field' }, h('label', { for: 'pl-login', text: 'Логин' }), login,
         h('p', { class: 'hint', id: 'pl-login-h', text: 'Например, ivanov' })),
       h('div', { class: 'field' }, h('label', { for: 'pl-pass', text: 'Пароль' }), pass),
-      errBox, submit, forgot);
-    appInfo.then((d) => { forgot.hidden = !d?.password_reset; });
+      errBox, submit, forgot, viaOrg);
+    appInfo.then((d) => { forgot.hidden = !d?.password_reset; viaOrg.hidden = !d?.saml_login; });
     frm.addEventListener('submit', (e) => {
       e.preventDefault();
       clear(errBox);
@@ -453,7 +454,8 @@ function authScreen(message, state) {
   const ref = siteRequest();
   if (ref?.startsWith('error:')) { siteError(SITE_ERRORS[ref.slice(6)] || 'Сайт прислал запрос, который не удалось разобрать.'); return; }
   if (ref?.startsWith('out:')) { leaveSite(ref.slice(4)); return; }
-  const start = () => { if (state) next(state); else passwordStep(message); };
+  const samlFailed = new URLSearchParams(location.search).get('saml') === 'failed';   // ответ внешнего поставщика не принят
+  const start = () => { if (state) next(state); else passwordStep(samlFailed ? 'Вход через организацию не выполнен. Войдите паролем или обратитесь к администратору.' : message); };
   if (!ref || ref.startsWith('app:')) { start(); return; }
   get('/portal/sso', { request: ref }).then((r) => { site = r.name; start(); }).catch((err) => siteError(err.message));
 }

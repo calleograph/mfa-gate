@@ -25,6 +25,8 @@ export const DICT = {
   'Вход — MFA Gate': 'Sign in — MFA Gate',
   'Продолжить': 'Continue',
   'Не помню пароль': 'I forgot my password',
+  'Войти через организацию': 'Sign in with your organization',
+  'Вход через организацию не выполнен. Войдите паролем или обратитесь к администратору.': 'Sign-in with your organization did not work. Sign in with your password or contact the administrator.',
   'Логин': 'Login',
   'Например, ivanov': 'For example, ivanov',
   'Введите логин и пароль': 'Enter login and password',
