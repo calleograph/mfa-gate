@@ -428,7 +428,8 @@ async def test_provision_conflict_and_rename():
         async def flush():
             return None
         session = SimpleNamespace(scalar=scalar, flush=flush, add=events.append)
-        found = SimpleNamespace(login=login, external_id="guid-1", display_name="", email=None, phone=None, groups=[], password_changed_at=changed_at)
+        found = SimpleNamespace(login=login, external_id="guid-1", display_name="", email=None, phone=None, groups=[], password_changed_at=changed_at,
+                                radius=[], radius_skipped=[])
         return await authflow._provision(session, corp, found), [(e.event, e.result) for e in events if hasattr(e, "event")]
 
     def user(**kw):

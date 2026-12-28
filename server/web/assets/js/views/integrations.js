@@ -404,6 +404,8 @@ function ldapForm(ctx, d, reload, diagnose) {
     { name: 'name_attribute', label: 'Атрибут имени', mono: true, half: true },
     { name: 'email_attribute', label: 'Атрибут почты', mono: true, half: true },
     { name: 'phone_attribute', label: 'Атрибут телефона', mono: true, half: true },
+    { name: 'radius_map', type: 'tags', label: 'Атрибуты RADIUS из каталога', mono: true, placeholder: 'ipHostNumber=Framed-IP-Address',
+      hint: 'Пары «атрибут каталога=атрибут RADIUS», до 8. Значение сотрудника из каталога уходит в ответ шлюзу, например статический адрес в Framed-IP-Address. Значение, заданное вручную в карточке сотрудника, важнее.' },
     { name: 'priority', type: 'number', label: 'Приоритет', half: true, min: 0, max: 1000, default: 10, hint: 'Меньше — раньше опрашивается.' },
     { name: 'nested_groups', type: 'switch', label: 'Учитывать вложенные группы', default: true },
     { name: 'password_change', type: 'switch', label: 'Смена пароля в личном кабинете', hint: 'Сотрудник после подтверждения входа меняет свой доменный пароль, в том числе истёкший. Нужно шифрование.' },

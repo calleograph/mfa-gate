@@ -132,7 +132,7 @@ class UserPatch(BaseModel):
 def user_out(u: User, roles: dict[str, str], *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
     return {"id": str(u.id), "login": u.login, "display_name": u.display_name, "email": u.email, "phone": u.phone, "extra": u.extra or {}, "source": u.source,
             "status": u.status, "disabled_by_sync": u.disabled_by_sync, "admin_role": u.admin_role, "admin_role_label": roles.get(u.admin_role or ""),
-            "radius_attributes": u.radius_attributes or [],
+            "radius_attributes": u.radius_attributes or [], "directory_radius_attributes": u.directory_radius_attributes or [],
             "groups": [{"id": str(g.id), "name": g.name} for g in u.groups], "directory_groups": u.directory_groups or [],
             "locked_until": _dt(u.locked_until) if u.locked_until and u.locked_until > datetime.now(UTC) else None,
             "last_login_at": _dt(u.last_login_at), "created_at": _dt(u.created_at), "devices": devices, "totp": totp_count,
@@ -287,6 +287,7 @@ async def create_user(body: UserIn, p: Principal = Depends(need("users:write", s
                 user.directory_id, user.external_id = directory.id, found.external_id
                 user.display_name = body.display_name or found.display_name
                 user.email, user.phone, user.directory_groups = body.email or found.email, body.phone or found.phone, found.groups
+                authflow.save_directory_radius(session, user, found, directory.name)
                 user.login = found.login.lower()
                 break
         if found is None and failed:
@@ -619,6 +620,12 @@ async def revoke_device(device_id: uuid.UUID, p: Principal = Depends(need("devic
 # -------------------------------------------------------------------------------------------------------- группы
 def reply_lines(lines: list[str]) -> list[str]:
     return ["=".join(parse_reply_attribute(line)) for line in lines if line.strip()]
+
+
+def radius_map_lines(lines: list[str]) -> list[str]:
+    from ..services.ldap import parse_radius_map  # noqa: PLC0415
+
+    return [f"{attr}={name}" for attr, name in parse_radius_map([line for line in lines if line.strip()])]
 
 
 class UserRadiusIn(BaseModel):
@@ -1394,6 +1401,8 @@ class LdapIn(BaseModel):
     phone_attribute: str = Field("mobile", max_length=64)
     nested_groups: bool = True
     allowed_groups: list[str] = []
+    radius_map: list[str] = Field([], max_length=8, description="«атрибут_каталога=Атрибут RADIUS», до 8: значение сотрудника уходит в ответ RADIUS")
+    _radius_map = field_validator("radius_map")(radius_map_lines)
     timeout: int = Field(5, ge=1, le=60)
     priority: int = Field(10, ge=0, le=1000)
     enabled: bool = True

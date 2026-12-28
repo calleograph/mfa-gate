@@ -18,7 +18,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # старая версия не знает требования: правило с ним стало бы обычным вторым фактором, поэтому такие правила выключаем
-    op.execute("UPDATE policies SET enabled = false WHERE require_both")
+    # правило остаётся включённым обычным вторым фактором: выключенное уступило бы следующему по порядку, а там может быть «пустить»
     op.drop_column("auth_requests", "code_ok")
     op.drop_column("policies", "require_both")

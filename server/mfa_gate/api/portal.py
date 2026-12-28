@@ -614,7 +614,7 @@ async def _admit(session: AsyncSession, row: AdminSession, user: User, app: SsoA
         raise HTTPException(403, {"code": "both_required", "message": f"Для «{app.resource.name}» нужны код и подтверждение на телефоне. "
                                   "Войдите на сайт напрямую через VPN или обратитесь к администратору."})
     # сессию подтвердили способом, который этому сайту не подходит (или давно, а сайт просит заново), — подтверждаем ещё раз
-    fresh =row.confirmed_at is not None and ("max_age" not in data or row.confirmed_at.timestamp() >= data["at"] - data["max_age"])
+    fresh = row.confirmed_at is not None and ("max_age" not in data or row.confirmed_at.timestamp() >= data["at"] - data["max_age"])
     if not fresh or (decision.action == "mfa" and row.method not in decision.methods):
         ways = await authflow.user_methods(session, user, decision.methods, _rp(request))
         if not ways:

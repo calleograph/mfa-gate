@@ -151,10 +151,19 @@ async def _provision(session: AsyncSession, directory: LdapDirectory, found) -> 
     user.display_name = found.display_name or user.display_name
     user.email, user.phone = found.email or user.email, found.phone or user.phone
     user.directory_groups = list(found.groups)
+    save_directory_radius(session, user, found, directory.name)
     if found.password_changed_at and (user.remember_from is None or found.password_changed_at > user.remember_from):
         user.remember_from = found.password_changed_at
     await session.flush()
     return user
+
+
+def save_directory_radius(session: AsyncSession, user: User, found, directory_name: str) -> None:
+    """Значения каталога у сотрудника перезаписываются при каждом чтении: пропавшее в каталоге исчезает. Неверное — в журнал."""
+    user.directory_radius_attributes = list(found.radius)
+    for problem in found.radius_skipped:
+        audit(session, "user.radius_skipped", target=user.login, source="ldap", directory=directory_name, result="fail", severity="warning",
+              reason=problem)
 
 
 async def find_user(session: AsyncSession, login: str) -> User | None:
@@ -298,15 +307,16 @@ async def _remembered(session: AsyncSession, user: User, req: AuthRequest, decis
 
 
 async def radius_attributes(session: AsyncSession, request_id: uuid.UUID) -> list[str]:
-    """Атрибуты сотрудника, затем групп (группы — по имени: порядок в ответе постоянный). Одиночный атрибут (пул, профиль) берётся первый,
-    поэтому у сотрудника он важнее группового; многозначные (Filter-Id, Class…) добавляются к групповым."""
+    """Атрибуты сотрудника (вручную, затем из каталога), затем групп (группы — по имени: порядок в ответе постоянный). Одиночный атрибут
+    (пул, профиль, адрес) берётся первый, поэтому у сотрудника он важнее каталога и группы; многозначные (Filter-Id, Class…) складываются."""
     req = await session.get(AuthRequest, request_id)
     user = await session.get(User, req.user_id) if req and req.user_id else None
     if user is None:
         return []
     names = await _groups(session, user)
     groups = (await session.scalars(select(Group).where(Group.radius_attributes != []).order_by(Group.name))).all()
-    return [*user.radius_attributes, *(line for g in groups if norm_name(g.name) in names for line in g.radius_attributes)]
+    return [*user.radius_attributes, *(user.directory_radius_attributes or []),
+            *(line for g in groups if norm_name(g.name) in names for line in g.radius_attributes)]
 
 
 async def verify_totp(session: AsyncSession, user: User, code: str) -> bool:

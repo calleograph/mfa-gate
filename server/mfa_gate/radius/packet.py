@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import struct
 from dataclasses import dataclass, field
@@ -27,7 +28,9 @@ REPLY_ATTRIBUTES: dict[str, tuple[int, int | None, bool]] = {
     "PaloAlto-User-Group": (5, 25461, True), "PaloAlto-Admin-Role": (1, 25461, False), "SonicWall-User-Group": (3, 8741, True),
     "CP-Gaia-User-Role": (229, 2620, False), "Juniper-Local-User-Name": (1, 2636, False), "NS-User-Group": (3, 3224, True),
     "Aruba-User-Role": (1, 14823, False), "Citrix-User-Groups": (16, 66, True),
+    "Framed-IP-Address": (8, None, False),   # RFC 2865 §5.8: 4 байта, не строка — см. IPV4_ATTRIBUTES
 }
+IPV4_ATTRIBUTES = frozenset({"Framed-IP-Address"})
 
 
 class PacketError(ValueError):
@@ -81,6 +84,11 @@ def parse_reply_attribute(line: str) -> tuple[str, str]:
         raise ValueError(f"«{line.strip()}»: нужна запись Имя=значение, имя — одно из: {', '.join(REPLY_ATTRIBUTES)}")
     if not value or len(value.encode()) > 200 or not value.isprintable():
         raise ValueError(f"{name}: значение от 1 до 200 байт, без управляющих символов")
+    if name in IPV4_ATTRIBUTES:
+        try:
+            ipaddress.IPv4Address(value)
+        except ValueError:
+            raise ValueError(f"{name}: нужен IPv4-адрес, например 10.0.0.5") from None
     return name, value
 
 
@@ -94,7 +102,7 @@ def encode_reply_attributes(lines: list[str], limit: int = 16) -> list[tuple[int
         if name in seen and not multiple:
             continue
         seen.add(name)
-        data = value.encode()
+        data = ipaddress.IPv4Address(value).packed if name in IPV4_ATTRIBUTES else value.encode()
         out.append((atype, data) if vendor is None else (VENDOR_SPECIFIC, struct.pack("!IBB", vendor, atype, len(data) + 2) + data))
     return out[:limit]
 
