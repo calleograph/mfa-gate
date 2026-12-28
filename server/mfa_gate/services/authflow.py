@@ -352,7 +352,7 @@ async def push_flooded(session: AsyncSession, user: User) -> bool:
     if limit <= 0:
         return False
     recent = await session.scalar(select(func.count()).select_from(AuthRequest).where(
-        AuthRequest.user_id == user.id, AuthRequest.method.in_(("push", "telegram", "max")), AuthRequest.status.in_(("pending", "denied", "expired")),
+        AuthRequest.user_id == user.id, AuthRequest.method.in_(("push", "telegram", "max", "express")), AuthRequest.status.in_(("pending", "denied", "expired")),
         AuthRequest.created_at > _now() - timedelta(minutes=10)))
     return recent >= limit
 
@@ -386,10 +386,11 @@ async def start_push(session: AsyncSession, user: User, req: AuthRequest, device
     audit(session, "auth.push_sent", actor=req.login, target=req.resource_name, ip=req.source_ip, request_id=str(req.id), devices=len(devices))
 
 
-WAITING = {"push": "Подтвердите вход в приложении MFA Gate", "telegram": "Подтвердите вход в Telegram", "max": "Подтвердите вход в MAX"}
+WAITING = {"push": "Подтвердите вход в приложении MFA Gate", "telegram": "Подтвердите вход в Telegram", "max": "Подтвердите вход в MAX",
+           "express": "Подтвердите вход в eXpress"}
 
 
-WAYS = {"push": "запрос на телефон", "telegram": "Telegram", "max": "MAX", "sms": "код по SMS"}
+WAYS = {"push": "запрос на телефон", "telegram": "Telegram", "max": "MAX", "express": "eXpress", "sms": "код по SMS"}
 
 
 def choice_text(methods: tuple[str, ...]) -> str:
@@ -642,7 +643,8 @@ async def factor_activated(session: AsyncSession, user: User) -> None:
     await session.execute(update(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == "reenroll",
                                                      OneTimeToken.used_at.is_(None)).values(used_at=_now()))
     # ссылки привязки, выпущенные самим сотрудником (в том числе в сессии «только пароль»), не переживают подтверждение фактора
-    await session.execute(update(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose.in_(("enroll_device", "link_telegram", "link_max")),
+    purposes = ("enroll_device", "link_telegram", "link_max", "link_express")
+    await session.execute(update(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose.in_(purposes),
                                                      OneTimeToken.created_by == user.login, OneTimeToken.used_at.is_(None))
                           .values(used_at=_now()))
 

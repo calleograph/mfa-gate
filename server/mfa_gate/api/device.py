@@ -67,6 +67,19 @@ async def max_webhook(request: Request, background: BackgroundTasks, session: As
     return {"ok": True}
 
 
+@router.post("/express", include_in_schema=False)
+async def express_webhook(request: Request, background: BackgroundTasks, session: AsyncSession = Depends(get_session)):
+    """События бота eXpress (BotX). Подлинность — JWT, подписанный секретом бота: без верной подписи — 403."""
+    bot = (await messenger.bots(session)).get("express")
+    if bot is None or not messenger.express_authentic(bot, request.headers.get("authorization", "")):
+        raise HTTPException(403, {"code": "forbidden", "message": "Неверная подпись"})
+    if event := messenger.parse_express(bot, await request.json()):
+        text = await messenger.handle(session, bot, event)
+        await session.commit()
+        background.add_task(messenger.reply, bot, event, text)
+    return {"result": "accepted"}
+
+
 @router.post("/enroll")
 async def enroll(body: EnrollIn, request: Request, session: AsyncSession = Depends(get_session)):
     await enroll_limiter.check(session, client_ip(request))

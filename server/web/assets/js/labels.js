@@ -9,8 +9,8 @@ export const REQUEST_STATUS = {
   consumed: ['ok', 'Подтверждён'],
 };
 export const CHANNEL = { radius: 'RADIUS', ldap: 'LDAP', vpn: 'VPN', api: 'API', admin: 'Панель', portal: 'Личный кабинет', sso: 'Сайт' };
-export const MESSENGER = { telegram: 'Telegram', max: 'MAX' };
-export const MESSENGER_ICON = { telegram: 'send', max: 'message-circle' };
+export const MESSENGER = { telegram: 'Telegram', max: 'MAX', express: 'eXpress' };
+export const MESSENGER_ICON = { telegram: 'send', max: 'message-circle', express: 'message-square' };
 export const METHOD = { push: 'Телефон', ...MESSENGER, totp: 'Код', sms: 'Код по SMS', webauthn: 'Ключ безопасности', choice: 'Выбирает сотрудник', setup: 'Подключает телефон', policy: 'Правило', emergency: 'Аварийный код', backup_code: 'Запасной код' };
 // Совпадает с authflow.REASONS на сервере: нужен для фильтра (в ответе списка есть reason_text)
 export const REASONS = {

@@ -48,7 +48,7 @@ const NAV = [
   ] },
   { label: 'Настройки', icon: 'waypoints', tabs: [
     { path: '/ldap', label: 'Домен (AD)', perm: 'ldap:read' },
-    { path: '/messengers', label: 'Telegram и MAX', perm: 'resources:read', whole: true },
+    { path: '/messengers', label: 'Мессенджеры', perm: 'resources:read', whole: true },
     { path: '/sms', label: 'Код по SMS', perm: 'resources:read', whole: true },
     { path: '/notifications', label: 'Уведомления', perm: 'system:read' },
     { path: '/branding', label: 'Вид страниц входа', perm: 'system:read' },
