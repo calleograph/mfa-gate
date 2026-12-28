@@ -345,6 +345,8 @@ h3 { font-size: var(--f16); line-height: 1.5; font-weight: 700; letter-spacing: 
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--accent-ink); box-shadow: 0 1px 2px rgba(16, 24, 40, .08), 0 6px 14px -10px color-mix(in srgb, var(--accent) 60%, transparent); }
 .seg.full { display: flex; }
 .seg.full button { flex: 1; }
+/* переключатель языка кабинета: тап-цель не меньше 44 px */
+.lang-seg button { min-width: 44px; height: 44px; }
 
 /* ---------------------------------------------------------------- поля */
 .form { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--s4) var(--s5); }
@@ -631,7 +633,7 @@ dialog.modal::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur
 .auth-panel { display: grid; gap: var(--s4); }
 .auth-panel .btn.primary { width: 100%; padding: 0 var(--s4); }
 .auth-alt { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s1) var(--s2); }
-.auth-foot { display: flex; justify-content: center; padding-top: var(--s5); }
+.auth-foot { display: flex; justify-content: center; align-items: center; gap: var(--s3); padding-top: var(--s5); }
 /* приложение для телефона: на главной кабинета под формой входа и в кабинете */
 .auth-main { gap: var(--s4); align-content: center; }
 .steps { counter-reset: step; display: grid; gap: var(--s5); }

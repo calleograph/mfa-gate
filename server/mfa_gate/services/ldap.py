@@ -44,6 +44,7 @@ from ldap3.utils.config import set_config_parameter
 from ldap3.utils.conv import escape_filter_chars
 from ldap3.utils.dn import escape_rdn, parse_dn
 
+from ..radius.packet import REPLY_ATTRIBUTES, parse_reply_attribute
 from .policy import norm_name
 
 log = logging.getLogger(__name__)
@@ -96,6 +97,8 @@ class DirectoryUser:
     phone: str | None
     groups: list[str]   # CN и DN групп (оба), включая вложенные
     password_changed_at: datetime | None = None
+    radius: list[str] = field(default_factory=list)          # «Имя=значение» из radius_map домена, уже проверенные
+    radius_skipped: list[str] = field(default_factory=list)  # что пропущено как неверное — в журнал, вход не ломается
 
 
 # ------------------------------------------------------------------------------------------------ чистые функции (юнит-тесты)
@@ -145,6 +148,25 @@ def bind_detail(result: dict | None) -> str:
     return "; ".join(parts)
 
 
+RADIUS_MAP_MAX = 8
+_LDAP_ATTR = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+
+def parse_radius_map(lines: list[str]) -> tuple[tuple[str, str], ...]:
+    """«ldapAttr=Framed-IP-Address» → (("ldapAttr", "Framed-IP-Address"), ...). ValueError с текстом — для формы домена."""
+    if len(lines) > RADIUS_MAP_MAX:
+        raise ValueError(f"не больше {RADIUS_MAP_MAX} пар")
+    out = []
+    for line in lines:
+        attr, sep, radius = str(line).partition("=")
+        attr, radius = attr.strip(), radius.strip()
+        name = next((n for n in REPLY_ATTRIBUTES if n.lower() == radius.lower()), None)
+        if not sep or not _LDAP_ATTR.fullmatch(attr) or name is None:
+            raise ValueError(f"«{str(line).strip()}»: нужна запись атрибут_каталога=атрибут RADIUS; имя атрибута каталога — буквы, цифры и дефис")
+        out.append((attr, name))
+    return tuple(out)
+
+
 def group_allowed(groups: list[str], allowed: list[str]) -> bool:
     """Пусто — разрешены все. Иначе нужно пересечение по CN или DN без учёта регистра."""
     if not allowed:
@@ -192,6 +214,7 @@ class _Cfg:
     phone_attr: str = "mobile"
     nested: bool = True
     allowed: tuple[str, ...] = ()
+    radius_map: tuple[tuple[str, str], ...] = ()
     timeout: int = 5
 
 
@@ -222,12 +245,16 @@ def _snapshot(d) -> _Cfg:
             raise LdapError("config_error", "пароль сервисной учётной записи не расшифровывается (другой мастер-ключ или повреждён)") from None
         if not password:
             raise LdapError("config_error", "пустой пароль сервисной учётной записи")
+    try:
+        radius_map = parse_radius_map(d.radius_map or [])
+    except ValueError as exc:   # проверяется при сохранении домена; сюда попадает только испорченная запись
+        raise LdapError("config_error", f"атрибуты RADIUS домена: {exc}") from None
     return _Cfg(id=str(d.id), kind=kind, hosts=hosts, port=int(d.port or (389 if enc != "ldaps" else 636)), encryption=enc,
                 verify_tls=d.verify_tls is not False, ca_cert=ca, bind_dn=bind_dn, bind_password=password, base_dn=d.base_dn.strip(),
                 user_filter=(d.user_filter or "").strip(), login_attr=d.login_attribute or "sAMAccountName", id_attr=d.id_attribute or "objectGUID",
                 name_attr=d.name_attribute or "displayName", email_attr=d.email_attribute or "mail", phone_attr=d.phone_attribute or "mobile",
                 nested=d.nested_groups is not False, allowed=tuple(str(g) for g in (d.allowed_groups or []) if str(g).strip()),
-                timeout=max(1, min(60, int(d.timeout or 5))))
+                radius_map=radius_map, timeout=max(1, min(60, int(d.timeout or 5))))
 
 
 # ------------------------------------------------------------------------------------------------ соединения
@@ -353,7 +380,7 @@ def _first(entry: dict, attr: str) -> str | None:
 
 
 def _attrs(cfg: _Cfg) -> list[str]:
-    names = [cfg.login_attr, cfg.id_attr, cfg.name_attr, cfg.email_attr, cfg.phone_attr, "memberOf"]
+    names = [cfg.login_attr, cfg.id_attr, cfg.name_attr, cfg.email_attr, cfg.phone_attr, "memberOf", *(a for a, _ in cfg.radius_map)]
     if cfg.kind == "ad":
         names += ["userAccountControl", "userPrincipalName", "accountExpires", "adminCount", "lockoutTime", "pwdLastSet"]
     else:
@@ -524,11 +551,26 @@ def password_changed_at(cfg: _Cfg, entry: dict) -> datetime | None:
         return None
 
 
+def _radius(cfg: _Cfg, entry: dict) -> tuple[list[str], list[str]]:
+    """Значения атрибутов каталога → «Имя=значение» для RADIUS. Неверное пропускается; текст причины без самого значения."""
+    lines, skipped = [], []
+    for attr, radius in cfg.radius_map:
+        value = _first(entry, attr)
+        if value is None:
+            continue
+        try:
+            lines.append("=".join(parse_reply_attribute(f"{radius}={value}")))
+        except ValueError as exc:
+            skipped.append(f"{attr}: {exc}")
+    return lines, skipped
+
+
 def _user(cfg: _Cfg, entry: dict, groups: list[str], login: str) -> DirectoryUser:
     name = _first(entry, cfg.login_attr) or parse_login(login)[0]
+    radius, skipped = _radius(cfg, entry)
     return DirectoryUser(dn=str(entry["dn"]), external_id=external_id(cfg, entry), login=name, display_name=_first(entry, cfg.name_attr) or name,
                          email=_first(entry, cfg.email_attr), phone=_first(entry, cfg.phone_attr), groups=groups,
-                         password_changed_at=password_changed_at(cfg, entry))
+                         password_changed_at=password_changed_at(cfg, entry), radius=radius, radius_skipped=skipped)
 
 
 def _finish(conn: Connection, cfg: _Cfg, entry: dict, login: str) -> DirectoryUser:

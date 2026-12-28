@@ -29,6 +29,10 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(255))
     phone: Mapped[str | None] = mapped_column(String(64))                      # для SMS; несколько номеров — через «;»
     extra: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))   # свои поля организации
+    # «Имя=значение» (packet.REPLY_ATTRIBUTES) сверх групповых; при совпадении одиночного атрибута сотрудника важнее группы
+    radius_attributes: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    # то же из каталога по domain.radius_map: обновляется при каждом чтении; пропавшее в каталоге исчезает
+    directory_radius_attributes: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     source: Mapped[str] = mapped_column(String(16), default="local")          # local | ldap
     directory_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("ldap_directories.id", ondelete="SET NULL"))
     external_id: Mapped[str | None] = mapped_column(String(255), index=True)  # objectGUID / entryUUID
@@ -202,6 +206,8 @@ class RadiusClient(Base):
     ask_method: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # нет ни одного способа подтверждения — вместо отказа показать через Access-Challenge адрес кабинета
     offer_setup: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # пауза перед Access-Reject, секунды 0–10: отказ уходит позже, остальные пакеты при этом не ждут
+    reject_delay: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
@@ -257,6 +263,8 @@ class LdapDirectory(Base):
     phone_attribute: Mapped[str] = mapped_column(String(64), default="mobile")
     nested_groups: Mapped[bool] = mapped_column(Boolean, default=True)
     allowed_groups: Mapped[list] = mapped_column(JSONB, default=list)          # пусто — вход разрешён всем найденным
+    # «атрибут каталога=Атрибут RADIUS», до 8: значение сотрудника уходит в ответ RADIUS (services/ldap.parse_radius_map)
+    radius_map: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     timeout: Mapped[int] = mapped_column(Integer, default=5)
     priority: Mapped[int] = mapped_column(Integer, default=10)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -288,10 +296,12 @@ class Policy(Base):
     # поведение при невозможности проверить второй фактор (нет push-канала, сбой доставки): deny (умолчание) | allow (журналируется)
     on_unavailable: Mapped[str] = mapped_column(String(16), default="deny")
     networks: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # сети сотрудника, CIDR; пусто — любые
+    devices: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # Calling-Station-Id: MAC или имя, из RADIUS; пусто — любые
     weekdays: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))   # 1 — понедельник … 7; пусто — любые
     time_from: Mapped[str | None] = mapped_column(String(5))                   # «09:00», часовой пояс организации; пусто — круглосуточно
     time_to: Mapped[str | None] = mapped_column(String(5))                     # не включая; меньше начала — до утра следующего дня
     remember_hours: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))   # не спрашивать второй фактор повторно; 0 — всегда
+    require_both: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))   # код из приложения И подтверждение на телефоне
     created_at: Mapped[datetime] = _created()
 
 
@@ -319,6 +329,7 @@ class AuthRequest(Base):
     device_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"))
     message_ref: Mapped[str | None] = mapped_column(String(128))               # сообщение в мессенджере; пусто — кнопки уже убраны, а SMS — уже взята в отправку
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # неверных кодов из SMS
+    code_ok: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))   # правило «код и телефон»: код уже принят, ждём телефон
     policy_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("policies.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

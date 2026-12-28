@@ -15,7 +15,7 @@ from mfa_gate.models import Group, Policy, User
 from mfa_gate.security import crypto, totp
 from mfa_gate.security.secretbox import SecretBox, SecretBoxError
 from mfa_gate.services.audit import scrub
-from mfa_gate.services.policy import effective_groups, evaluate
+from mfa_gate.services.policy import effective_groups, evaluate, requires_both
 
 R1, R2 = uuid.uuid4(), uuid.uuid4()
 
@@ -81,6 +81,36 @@ def test_networks_unknown_address_takes_the_stricter_decision(unknown):
     assert verdict([policy(**net, action="deny", groups=["other"]), allow_all], R1, set(), unknown).action == "allow"
 
 
+def test_device_names_compare_without_case_and_separators():
+    from mfa_gate.services.policy import norm_device
+    assert len({norm_device(x) for x in ("AA-BB-CC-DD-EE-FF", "aa:bb:cc:dd:ee:ff", "aabb.ccdd.eeff", " aabbccddeeff ")}) == 1
+    assert norm_device("Ivan-Laptop") == "ivan-laptop" and norm_device("ivan-laptop") != norm_device("ivanlaptop")
+
+
+@pytest.mark.parametrize("unknown", [None, "", "  "])
+def test_devices_unknown_takes_the_stricter_decision(unknown):
+    dev = {"priority": 1, "devices": ["aa-bb-cc-dd-ee-ff"]}
+    allow_all, deny_all = policy(priority=9, action="allow"), policy(priority=9, action="deny")
+    for rules, action in (([policy(**dev, action="allow")], "mfa"), ([policy(**dev, action="deny")], "deny"), ([policy(**dev), allow_all], "mfa"),
+                          ([policy(**dev), deny_all], "deny"), ([allow_all], "allow")):
+        assert evaluate(rules, R1, set(), None, MONDAY, unknown).action == action, [(r.action, r.devices) for r in rules]
+    assert evaluate([policy(**dev), policy(priority=9, on_unavailable="allow")], R1, set(), None, MONDAY, unknown).on_unavailable == "deny"
+
+
+def test_devices_known_match_and_mismatch():
+    dev = {"priority": 1, "devices": ["AA-BB-CC-DD-EE-FF"]}
+    allow = policy(**dev, action="allow")
+    assert evaluate([allow], R1, set(), None, MONDAY, "aabbccddeeff").action == "allow"
+    assert evaluate([allow], R1, set(), None, MONDAY, "AA:BB:CC:DD:EE:FF").action == "allow"
+    assert evaluate([allow], R1, set(), None, MONDAY, "11-22-33-44-55-66").action == "mfa", "другое устройство — правило не подходит"
+    # правило про устройство не мешает правилу без условий, если устройство другое, и срабатывает с известным адресом
+    deny_for_device = policy(**dev, action="deny")
+    assert evaluate([deny_for_device, policy(priority=9, action="allow")], R1, set(), OFFICE, MONDAY, "11-22-33-44-55-66").action == "allow"
+    assert evaluate([policy(priority=1, networks=["192.0.2.0/24"], devices=["aa-bb-cc-dd-ee-ff"], action="allow")], R1, set(), OFFICE, MONDAY,
+                    "aa-bb-cc-dd-ee-ff").action == "allow"
+    assert evaluate([policy(priority=1, networks=["192.0.2.0/24"], devices=["aa-bb-cc-dd-ee-ff"], action="allow")], R1, set(), HOME, MONDAY,
+                    "aa-bb-cc-dd-ee-ff").action == "mfa", "адрес вне сети"
+
 def test_days_and_hours():
     at = lambda day, clock: datetime.fromisoformat(f"2026-12-{day}T{clock}")   # noqa: E731 — 28 декабря 2026 года — понедельник
     work = policy(action="allow", weekdays=[1, 2, 3, 4, 5], time_from="09:00", time_to="18:00")
@@ -106,6 +136,24 @@ def test_policy_form_checks_conditions():
                 {"time_from": "09:00", "time_to": "09:00"}, {"time_from": "24:00", "time_to": "09:00"}, {"remember_hours": -1}, {"remember_hours": 721}):
         with pytest.raises(ValidationError):
             PolicyIn(name="n", **bad)
+
+
+def test_code_and_phone_rule_is_stricter_when_address_unknown():
+    both = policy(priority=1, networks=["192.0.2.0/24"], require_both=True)
+    plain = policy(priority=9)
+    assert requires_both(verdict([both, plain], R1, set(), None).policy), "адрес неизвестен — более строгий вариант"
+    assert requires_both(verdict([both, plain], R1, set(), "192.0.2.7").policy)
+    assert not requires_both(verdict([both, plain], R1, set(), "203.0.113.5").policy), "адрес вне сети — правило не подходит"
+    assert not requires_both(policy(action="allow", require_both=True)), "только у правила с вторым фактором"
+
+
+def test_code_and_phone_rule_needs_both_methods():
+    from pydantic import ValidationError
+
+    from mfa_gate.api.manage import PolicyIn
+    assert PolicyIn(name="n", require_both=True).require_both
+    with pytest.raises(ValidationError):
+        PolicyIn(name="n", require_both=True, methods=["push", "telegram"])
 
 
 def test_directory_password_change_time():
@@ -380,7 +428,8 @@ async def test_provision_conflict_and_rename():
         async def flush():
             return None
         session = SimpleNamespace(scalar=scalar, flush=flush, add=events.append)
-        found = SimpleNamespace(login=login, external_id="guid-1", display_name="", email=None, phone=None, groups=[], password_changed_at=changed_at)
+        found = SimpleNamespace(login=login, external_id="guid-1", display_name="", email=None, phone=None, groups=[], password_changed_at=changed_at,
+                                radius=[], radius_skipped=[])
         return await authflow._provision(session, corp, found), [(e.event, e.result) for e in events if hasattr(e, "event")]
 
     def user(**kw):
@@ -585,3 +634,40 @@ def test_radius_clients_behind_one_address_differ_by_nas_identifier():
     assert pick("192.0.2.9", "branch") is wide and pick("198.51.100.1", "branch") is None
     server.clients = [office, branch]
     assert pick("192.0.2.1", "other") is office, "не совпал ни один — отброс с записью в лог делает _process"
+
+
+async def test_reject_delay_pauses_only_the_reject():
+    """reject_delay: отказ уходит после паузы; другой пакет клиента не ждёт её, повтор во время паузы не даёт второго отказа."""
+    import asyncio
+    import ipaddress
+    import time
+    import uuid
+    from types import SimpleNamespace
+
+    from mfa_gate.radius import packet as rp
+    from mfa_gate.radius import server as srv
+
+    secret = b"s" * 16
+    row = SimpleNamespace(id=uuid.uuid4(), name="gw", nas_identifier=None, reject_delay=1, first_factor="mfa_gate")
+    proto = srv.RadiusProtocol()
+    sent: list[tuple[float, int]] = []
+    proto.transport = SimpleNamespace(sendto=lambda data, addr: sent.append((time.monotonic(), data[0])))
+    proto.clients = [srv.Client(ipaddress.ip_network("192.0.2.1/32"), row, secret, None)]
+    proto.loaded_at = time.monotonic()   # список клиентов не перечитывать из БД
+
+    async def process(pkt, client, addr):
+        return rp.encode_response(rp.ACCESS_REJECT if pkt.identifier == 1 else rp.ACCESS_ACCEPT, pkt, secret, [])
+    proto._process = process
+    addr = ("192.0.2.1", 1812)
+    reject = rp.encode_request(1, secret, [(rp.USER_NAME, b"a"), (rp.USER_PASSWORD, b"x")], authenticator=b"r" * 16)
+    accept = rp.encode_request(2, secret, [(rp.USER_NAME, b"b"), (rp.USER_PASSWORD, b"x")], authenticator=b"a" * 16)
+
+    t0 = time.monotonic()
+    first = asyncio.create_task(proto._handle(reject, addr))
+    await asyncio.sleep(0.05)
+    await proto._handle(accept, addr)
+    await proto._handle(reject, addr)   # повтор во время паузы
+    await first
+    assert [code for _, code in sent] == [rp.ACCESS_ACCEPT, rp.ACCESS_REJECT], "принятие ушло раньше отказа, повтор не дал второго ответа"
+    assert sent[0][0] - t0 < 0.9, "другой пакет не должен ждать паузу"
+    assert sent[1][0] - t0 >= 1.0, "отказ уходит после паузы"

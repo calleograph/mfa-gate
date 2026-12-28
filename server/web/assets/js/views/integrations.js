@@ -93,9 +93,10 @@ export const radiusFields = ({ resources }, row) => [
   { name: 'offer_setup', type: 'switch', label: 'Подсказывать, где подключить телефон', default: false,
     hint: 'У сотрудника ещё нет ни одного способа подтверждения — вместо отказа окно VPN покажет адрес личного кабинета. Он подключит телефон, нажмёт ОК и войдёт. Действуют обычные ограничения первой настройки (сеть и группы). Шлюз должен уметь показывать дополнительный запрос.' },
   { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе. Шлюзы за одним адресом различаются по нему.' },
+  { name: 'reject_delay', type: 'number', label: 'Пауза перед отказом, секунд', half: true, default: 0, min: 0, max: 10, hint: 'Замедляет перебор паролей. Шлюз должен ждать ответа дольше этой паузы.' },
   { name: 'enabled', type: 'switch', label: 'Шлюз включён', default: true },
 ];
-export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), offer_setup: Boolean(v.offer_setup), secret: v.secret || null, enabled: v.enabled,
+export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), offer_setup: Boolean(v.offer_setup), secret: v.secret || null, reject_delay: v.reject_delay ?? 0, enabled: v.enabled,
   upstream: v.first_factor === 'radius' ? { host: v.host, port: v.port, backup: v.backup, timeout: v.timeout, shared_secret: v.shared_secret || null } : null });
 export const radiusReady = (f) => {
   const sync = () => {
@@ -137,7 +138,7 @@ export function radiusPage(ctx) {
       const res = await confirmDialog({
         title: `Сменить секрет «${c.name}»?`, confirmLabel: 'Сменить секрет', danger: true,
         text: 'Старый секрет перестанет действовать сразу. Пока вы не укажете новый на шлюзе, MFA Gate будет молча отбрасывать его запросы: шлюз увидит таймаут, в истории входов записей не будет.',
-        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, ask_method: c.ask_method, offer_setup: c.offer_setup, enabled: c.enabled, upstream: c.upstream, secret }),
+        action: () => put(`/radius-clients/${c.id}`, { resource_id: c.resource_id, name: c.name, address: c.address, nas_identifier: c.nas_identifier, first_factor: c.first_factor, ask_method: c.ask_method, offer_setup: c.offer_setup, reject_delay: c.reject_delay, enabled: c.enabled, upstream: c.upstream, secret }),
       });
       if (res) { showSecret(c, secret); reload(); }
     } }] : []),
@@ -404,6 +405,8 @@ function ldapForm(ctx, d, reload, diagnose) {
     { name: 'name_attribute', label: 'Атрибут имени', mono: true, half: true },
     { name: 'email_attribute', label: 'Атрибут почты', mono: true, half: true },
     { name: 'phone_attribute', label: 'Атрибут телефона', mono: true, half: true },
+    { name: 'radius_map', type: 'tags', label: 'Атрибуты RADIUS из каталога', mono: true, placeholder: 'ipHostNumber=Framed-IP-Address',
+      hint: 'Пары «атрибут каталога=атрибут RADIUS», до 8. Значение сотрудника из каталога уходит в ответ шлюзу, например статический адрес в Framed-IP-Address. Значение, заданное вручную в карточке сотрудника, важнее.' },
     { name: 'priority', type: 'number', label: 'Приоритет', half: true, min: 0, max: 1000, default: 10, hint: 'Меньше — раньше опрашивается.' },
     { name: 'nested_groups', type: 'switch', label: 'Учитывать вложенные группы', default: true },
     { name: 'password_change', type: 'switch', label: 'Смена пароля в личном кабинете', hint: 'Сотрудник после подтверждения входа меняет свой доменный пароль, в том числе истёкший. Нужно шифрование.' },

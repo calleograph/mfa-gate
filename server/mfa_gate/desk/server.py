@@ -34,7 +34,9 @@ async def _allowed(session, app: SsoApp | None, user: User | None, ip: str) -> b
     if app is None or not app.resource.enabled or app.protocol not in desk.PROTOCOLS or user is None or user.status != "active":
         return False
     groups, decide = await authflow.rules(session, user, ip)
-    return webgate.visible(app, groups) and decide(app.resource_id).action != "deny"
+    decision = decide(app.resource_id)
+    # сеанс кабинета подтверждён одним фактором: правило «код и телефон» по нему не открыть
+    return webgate.visible(app, groups) and decision.action != "deny" and not authflow.requires_both(decision.policy)
 
 
 async def _take_ticket(ticket: str, cookie: str, ip: str) -> tuple[SsoApp, User, dict, str] | None:

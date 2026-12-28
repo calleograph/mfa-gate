@@ -30,7 +30,7 @@ from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
 from ..services import authflow, desk, events, messenger, sms, sso, vpn, webgate
 from ..services.audit import audit
 from ..services.notify import NO_FACTOR
-from ..services.policy import METHODS, Decision, norm_name, parse_ip
+from ..services.policy import METHODS, Decision, norm_name, parse_ip, requires_both
 from ..services.policy import timezone as organization_timezone
 from .deps import AREAS, ROLES, Principal, RateLimiter, allowed, custom_role, in_scope, need, role_labels, untrusted_proxies
 
@@ -132,6 +132,7 @@ class UserPatch(BaseModel):
 def user_out(u: User, roles: dict[str, str], *, devices: int | None = None, totp_count: int | None = None, messengers: list[str] | None = None) -> dict:
     return {"id": str(u.id), "login": u.login, "display_name": u.display_name, "email": u.email, "phone": u.phone, "extra": u.extra or {}, "source": u.source,
             "status": u.status, "disabled_by_sync": u.disabled_by_sync, "admin_role": u.admin_role, "admin_role_label": roles.get(u.admin_role or ""),
+            "radius_attributes": u.radius_attributes or [], "directory_radius_attributes": u.directory_radius_attributes or [],
             "groups": [{"id": str(g.id), "name": g.name} for g in u.groups], "directory_groups": u.directory_groups or [],
             "locked_until": _dt(u.locked_until) if u.locked_until and u.locked_until > datetime.now(UTC) else None,
             "last_login_at": _dt(u.last_login_at), "created_at": _dt(u.created_at), "devices": devices, "totp": totp_count,
@@ -286,6 +287,7 @@ async def create_user(body: UserIn, p: Principal = Depends(need("users:write", s
                 user.directory_id, user.external_id = directory.id, found.external_id
                 user.display_name = body.display_name or found.display_name
                 user.email, user.phone, user.directory_groups = body.email or found.email, body.phone or found.phone, found.groups
+                authflow.save_directory_radius(session, user, found, directory.name)
                 user.login = found.login.lower()
                 break
         if found is None and failed:
@@ -373,6 +375,17 @@ async def update_user(user_id: uuid.UUID, body: UserPatch, p: Principal = Depend
           password_changed=bool(body.password), admin_role=_role_name(user, roles))
     await session.commit()
     return user_out(user, roles)
+
+
+@router.put("/users/{user_id}/radius-attributes", tags=["users"])
+async def set_user_radius(user_id: uuid.UUID, body: UserRadiusIn, p: Principal = Depends(need("groups:write")),
+                          session: AsyncSession = Depends(get_session)):
+    """Атрибуты шлюза у сотрудника — права как у групп: без ограничения по группам (оператор и роль по группам не могут)."""
+    user = _404(await session.get(User, user_id))
+    user.radius_attributes = body.radius_attributes
+    audit(session, "user.radius_attributes", actor=p.name, target=user.login, ip=p.ip, count=len(body.radius_attributes))
+    await session.commit()
+    return user_out(user, await role_labels(session))
 
 
 @router.post("/users/{user_id}/unlock", tags=["users"])
@@ -542,6 +555,7 @@ async def messenger_unlink(user_id: uuid.UUID, link_id: uuid.UUID, p: Principal 
 
 @router.get("/users/{user_id}/access", tags=["users"])
 async def user_access(user_id: uuid.UUID, ip: str = Query("", max_length=64, description="Адрес сотрудника; пусто — неизвестен"),
+                      device: str = Query("", max_length=64, description="Calling-Station-Id устройства (MAC или имя); пусто — неизвестен"),
                       at: datetime | None = Query(None, description="Когда; без пояса — местное время организации, пусто — сейчас"),
                       p: Principal = Depends(need("users:read", scoped=True)), _: Principal = Depends(need("policies:read", scoped=True)),
                       session: AsyncSession = Depends(get_session)):
@@ -551,7 +565,7 @@ async def user_access(user_id: uuid.UUID, ip: str = Query("", max_length=64, des
         raise HTTPException(422, {"code": "validation", "message": "Нужен IP-адрес", "fields": [{"field": "ip", "message": "Нужен IP-адрес"}]})
     zone = await organization_timezone(session)
     at = datetime.now(zone) if at is None else at.replace(tzinfo=zone) if at.tzinfo is None else at.astimezone(zone)
-    groups, decide = await authflow.rules(session, user, ip, at)
+    groups, decide = await authflow.rules(session, user, ip, at, device.strip() or None)
     ready = await authflow.user_methods(session, user, METHODS)
     sites = {a.resource_id: a for a in (await session.scalars(select(SsoApp))).all()}
 
@@ -560,17 +574,20 @@ async def user_access(user_id: uuid.UUID, ip: str = Query("", max_length=64, des
         if portal and d.action == "allow":   # кабинет, через который входят и на сайты, без второго фактора не пускает никого
             d = Decision("mfa", policy=d.policy)
         ways = [m for m in ready if m in d.methods]
+        both = requires_both(d.policy) and res is not None   # кабинет входит одним фактором, поэтому правило «код и телефон» для него не считается
         if res and not res.enabled:
             action, why = "deny", "resource_disabled"
         elif res and res.id in sites and not webgate.visible(sites[res.id], groups):
             action, why = "deny", "site_groups"
+        elif both and (res.id in sites or not {"totp", "push"} <= set(ways)):   # сайты входят по сеансу кабинета, один фактор тут не закрывает
+            action, why = "deny", "both_required"
         elif d.action == "mfa" and not ways:
             action, why = ("allow", "no_factor_allowed") if d.on_unavailable == "allow" and not portal else ("deny", "no_factor")
         else:
             action, why = d.action, None
         return {"resource_id": str(res.id) if res else None, "resource": name, "action": action, "why": why, "policy": d.policy.name if d.policy else None,
                 "methods": d.methods if d.action == "mfa" else [], "ready": ways if d.action == "mfa" else [],
-                "remember_hours": d.policy.remember_hours if d.policy and action == "mfa" and ip.strip() and not portal else 0}
+                "remember_hours": d.policy.remember_hours if d.policy and action == "mfa" and ip.strip() and not portal and not both else 0}
     resources = (await session.scalars(select(Resource).order_by(Resource.name))).all()
     return {"at": at.isoformat(), "timezone": zone.key, "items": [verdict("Личный кабинет", None), *(verdict(r.name, r) for r in resources)]}
 
@@ -601,17 +618,28 @@ async def revoke_device(device_id: uuid.UUID, p: Principal = Depends(need("devic
 
 
 # -------------------------------------------------------------------------------------------------------- группы
+def reply_lines(lines: list[str]) -> list[str]:
+    return ["=".join(parse_reply_attribute(line)) for line in lines if line.strip()]
+
+
+def radius_map_lines(lines: list[str]) -> list[str]:
+    from ..services.ldap import parse_radius_map  # noqa: PLC0415
+
+    return [f"{attr}={name}" for attr, name in parse_radius_map([line for line in lines if line.strip()])]
+
+
+class UserRadiusIn(BaseModel):
+    radius_attributes: list[str] = Field([], max_length=16, description="«Имя=значение» сверх групповых; одиночный атрибут важнее группового")
+    _radius_attributes = field_validator("radius_attributes")(reply_lines)
+
+
 class GroupIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str = Field("", max_length=2000)
     directory_group: str | None = Field(None, max_length=1024)
     radius_attributes: list[str] = Field([], max_length=16)
     session_minutes: int | None = Field(None, ge=5, le=1440, description="Сколько минут бездействия живёт сеанс кабинета; из групп сотрудника действует меньшее")
-
-    @field_validator("radius_attributes")
-    @classmethod
-    def _radius_attributes(cls, lines: list[str]) -> list[str]:
-        return ["=".join(parse_reply_attribute(line)) for line in lines if line.strip()]
+    _radius_attributes = field_validator("radius_attributes")(reply_lines)
 
 
 def group_out(g: Group, members: int = 0) -> dict:
@@ -1024,6 +1052,7 @@ class RadiusClientIn(BaseModel):
     upstream: UpstreamIn | None = None
     ask_method: bool = Field(False, description="Предлагать выбор способа через Access-Challenge, если у сотрудника их несколько, и показывать число для сверки")
     offer_setup: bool = Field(False, description="Нет ни одного способа подтверждения — вместо отказа показать через Access-Challenge адрес личного кабинета")
+    reject_delay: int = Field(0, ge=0, le=10, description="Пауза перед Access-Reject, секунды. Шлюз должен ждать дольше неё; другие пакеты при этом не задерживаются")
     enabled: bool = True
 
     @field_validator("address")
@@ -1035,7 +1064,8 @@ class RadiusClientIn(BaseModel):
 def radius_out(c: RadiusClient) -> dict:
     return {"id": str(c.id), "resource_id": str(c.resource_id), "name": c.name, "address": c.address, "nas_identifier": c.nas_identifier,
             "first_factor": c.first_factor, "upstream": {k: v for k, v in c.upstream.items() if k != "secret_enc"} if c.upstream else None,
-            "ask_method": c.ask_method, "offer_setup": c.offer_setup, "enabled": c.enabled, "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
+            "ask_method": c.ask_method, "offer_setup": c.offer_setup, "reject_delay": c.reject_delay, "enabled": c.enabled,
+            "last_seen_at": _dt(c.last_seen_at), "created_at": _dt(c.created_at)}
 
 
 @router.get("/radius-clients", tags=["radius"])
@@ -1078,7 +1108,7 @@ async def _save_radius(session: AsyncSession, client: RadiusClient, body: Radius
                                                           RadiusClient.nas_identifier.is_not_distinct_from(body.nas_identifier))):
         raise HTTPException(409, {"code": "address_in_use", "message": f"Адрес {body.address} уже назначен другому RADIUS-клиенту. "
                                   "Несколько клиентов за одним адресом различаются по NAS-Identifier: задайте каждому свой"})
-    for k in ("resource_id", "name", "address", "nas_identifier", "first_factor", "ask_method", "offer_setup", "enabled"):
+    for k in ("resource_id", "name", "address", "nas_identifier", "first_factor", "ask_method", "offer_setup", "reject_delay", "enabled"):
         setattr(client, k, getattr(body, k))
     if body.secret or not client.secret_enc:
         secret = body.secret or new_token(24)
@@ -1212,15 +1242,32 @@ class PolicyIn(BaseModel):
     methods: list[Literal["push", "telegram", "max", "totp", "sms", "webauthn"]] = ["push", "telegram", "max", "totp", "webauthn"]
     on_unavailable: Literal["deny", "allow"] = "deny"
     networks: list[str] = Field([], max_length=100, description="Сети сотрудника, CIDR; пусто — любые")
+    devices: list[str] = Field([], max_length=100, description="Calling-Station-Id из RADIUS: MAC или имя; пусто — любые. Значение присылает клиент, его можно подделать")
     weekdays: list[Annotated[int, Field(ge=1, le=7)]] = Field([], description="1 — понедельник … 7 — воскресенье; пусто — любые")
     time_from: str | None = Field(None, description="«09:00» по часовому поясу организации; пусто — круглосуточно")
     time_to: str | None = Field(None, validate_default=True, description="Не включая. Меньше начала — до утра следующего дня")
     remember_hours: int = Field(0, ge=0, le=720, description="Не спрашивать второй фактор повторно на том же ресурсе с того же адреса; 0 — всегда спрашивать")
+    require_both: bool = Field(False, description="Вход — только когда приняты и код из приложения (TOTP), и подтверждение на телефоне. "
+                               "Запасные коды, «не спрашивать повторно» и пропуск по паролю не обходят")
+
+    @model_validator(mode="after")
+    def _both_needs_both(self):
+        if self.require_both and not {"push", "totp"} <= set(self.methods):
+            raise ValueError("для «кода и телефона» нужны способы «Уведомление на телефон» и «Код из приложения»")
+        return self
 
     @field_validator("networks")
     @classmethod
     def _networks(cls, v: list[str]) -> list[str]:
         return list(dict.fromkeys(_cidr(n) for n in v if n.strip()))
+
+    @field_validator("devices")
+    @classmethod
+    def _devices(cls, v: list[str]) -> list[str]:
+        values = [d.strip() for d in v if d.strip()]
+        if any(len(d) > 64 for d in values):   # шлюз присылает не больше 64 знаков: длиннее не совпадёт никогда
+            raise ValueError("устройство — не длиннее 64 знаков")
+        return list(dict.fromkeys(values))
 
     @field_validator("weekdays")
     @classmethod
@@ -1248,8 +1295,8 @@ class PolicyIn(BaseModel):
 def policy_out(x: Policy) -> dict:
     return {"id": str(x.id), "name": x.name, "priority": x.priority, "enabled": x.enabled, "resource_ids": [str(r) for r in x.resource_ids],
             "groups": x.groups, "exclude_groups": x.exclude_groups, "action": x.action, "methods": x.methods,
-            "on_unavailable": x.on_unavailable, "networks": x.networks, "weekdays": x.weekdays, "time_from": x.time_from, "time_to": x.time_to,
-            "remember_hours": x.remember_hours, "created_at": _dt(x.created_at)}
+            "on_unavailable": x.on_unavailable, "networks": x.networks, "devices": x.devices, "weekdays": x.weekdays, "time_from": x.time_from, "time_to": x.time_to,
+            "remember_hours": x.remember_hours, "require_both": x.require_both, "created_at": _dt(x.created_at)}
 
 
 def _policy_values(body: PolicyIn) -> dict:
@@ -1309,7 +1356,7 @@ async def create_policy(body: PolicyIn, p: Principal = Depends(need("policies:wr
     policy = Policy(**_policy_values(body))
     session.add(policy)
     audit(session, "policy.created", actor=p.name, target=body.name, ip=p.ip, action=body.action, on_unavailable=body.on_unavailable,
-          remember_hours=body.remember_hours, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
+          remember_hours=body.remember_hours, require_both=body.require_both, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
     await session.commit()
     return policy_out(policy)
 
@@ -1321,7 +1368,7 @@ async def update_policy(policy_id: uuid.UUID, body: PolicyIn, p: Principal = Dep
     for k, v in _policy_values(body).items():
         setattr(policy, k, v)
     audit(session, "policy.updated", actor=p.name, target=policy.name, ip=p.ip, action=body.action, on_unavailable=body.on_unavailable,
-          remember_hours=body.remember_hours, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
+          remember_hours=body.remember_hours, require_both=body.require_both, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
     await session.commit()
     return policy_out(policy)
 
@@ -1354,6 +1401,8 @@ class LdapIn(BaseModel):
     phone_attribute: str = Field("mobile", max_length=64)
     nested_groups: bool = True
     allowed_groups: list[str] = []
+    radius_map: list[str] = Field([], max_length=8, description="«атрибут_каталога=Атрибут RADIUS», до 8: значение сотрудника уходит в ответ RADIUS")
+    _radius_map = field_validator("radius_map")(radius_map_lines)
     timeout: int = Field(5, ge=1, le=60)
     priority: int = Field(10, ge=0, le=1000)
     enabled: bool = True
@@ -1567,6 +1616,8 @@ async def skip_request(request_id: uuid.UUID, body: SkipIn, p: Principal = Depen
     if req.status == "pending" and req.method not in authflow.WAITING:
         raise HTTPException(409, {"code": "not_skippable", "message": "Сотрудник сейчас вводит код или выбирает способ: "
                                   "пропустить можно только запрос на телефон или в мессенджер"})
+    if req.policy_id and requires_both(await session.get(Policy, req.policy_id)):
+        raise HTTPException(409, {"code": "not_skippable", "message": "Правило требует и код, и подтверждение на телефоне: такой вход не пропускают"})
     if await authflow.admin_skip(session, req, p.name, p.ip, body.reason) != "approved":
         raise HTTPException(409, {"code": "already_decided", "message": "Запрос уже закрыт или его время вышло. Пусть сотрудник войдёт ещё раз"})
     await session.commit()

@@ -26,7 +26,7 @@ from ..security import totp
 from ..security.crypto import b64url, box, decision_message, verify_decision, verify_password
 from . import events, sms
 from .audit import audit
-from .policy import DEFAULT_METHODS, METHODS, Decision, effective_groups, evaluate, in_networks, norm_name, parse_ip, timezone
+from .policy import DEFAULT_METHODS, METHODS, Decision, effective_groups, evaluate, in_networks, norm_name, parse_ip, requires_both, timezone
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +43,7 @@ REASONS = {
     "policy_deny": "Вход сюда не разрешён, обратитесь к администратору.",
     "no_factor": "Телефон для подтверждения входа не подключён: сделайте это на странице MFA Gate.",
     "invalid_otp": "Неверный или уже использованный одноразовый код.",
+    "both_required": "Для входа нужны и код из приложения, и подтверждение на телефоне: введите пароль, запятую и код, телефон должен быть подключён.",
     "push_denied": "Пользователь отклонил запрос.",
     "number_mismatch": "На телефоне трижды ввели не то число, запрос закрыт.",
     "push_expired": "Вход не подтвердили вовремя.",
@@ -150,10 +151,19 @@ async def _provision(session: AsyncSession, directory: LdapDirectory, found) -> 
     user.display_name = found.display_name or user.display_name
     user.email, user.phone = found.email or user.email, found.phone or user.phone
     user.directory_groups = list(found.groups)
+    save_directory_radius(session, user, found, directory.name)
     if found.password_changed_at and (user.remember_from is None or found.password_changed_at > user.remember_from):
         user.remember_from = found.password_changed_at
     await session.flush()
     return user
+
+
+def save_directory_radius(session: AsyncSession, user: User, found, directory_name: str) -> None:
+    """Значения каталога у сотрудника перезаписываются при каждом чтении: пропавшее в каталоге исчезает. Неверное — в журнал."""
+    user.directory_radius_attributes = list(found.radius)
+    for problem in found.radius_skipped:
+        audit(session, "user.radius_skipped", target=user.login, source="ldap", directory=directory_name, result="fail", severity="warning",
+              reason=problem)
 
 
 async def find_user(session: AsyncSession, login: str) -> User | None:
@@ -268,11 +278,13 @@ async def _groups(session: AsyncSession, user: User) -> set[str]:
     return effective_groups(user.groups, user.directory_groups or [], mapped)
 
 
-async def rules(session: AsyncSession, user: User, ip: str | None, at: datetime | None = None) -> tuple[set[str], Callable[[uuid.UUID | None], Decision]]:
-    """Группы сотрудника и решение правил по каждому ресурсу. ip — адрес сотрудника; пусто или не адрес — неизвестен. at — местное время организации."""
+async def rules(session: AsyncSession, user: User, ip: str | None, at: datetime | None = None,
+                device: str | None = None) -> tuple[set[str], Callable[[uuid.UUID | None], Decision]]:
+    """Группы сотрудника и решение правил по каждому ресурсу. ip — адрес сотрудника; пусто или не адрес — неизвестен. at — местное время организации.
+    device — Calling-Station-Id (MAC или имя устройства); пусто — неизвестно."""
     policies = (await session.scalars(select(Policy).where(Policy.enabled))).all()
     groups, at = await _groups(session, user), at or datetime.now(await timezone(session))
-    return groups, lambda resource_id: evaluate(policies, resource_id, groups, ip, at)
+    return groups, lambda resource_id: evaluate(policies, resource_id, groups, ip, at, device)
 
 
 def forget(user: User) -> None:
@@ -295,14 +307,16 @@ async def _remembered(session: AsyncSession, user: User, req: AuthRequest, decis
 
 
 async def radius_attributes(session: AsyncSession, request_id: uuid.UUID) -> list[str]:
-    """Атрибуты групп пользователя для ответа шлюзу, группы — по имени: порядок в ответе постоянный."""
+    """Атрибуты сотрудника (вручную, затем из каталога), затем групп (группы — по имени: порядок в ответе постоянный). Одиночный атрибут
+    (пул, профиль, адрес) берётся первый, поэтому у сотрудника он важнее каталога и группы; многозначные (Filter-Id, Class…) складываются."""
     req = await session.get(AuthRequest, request_id)
     user = await session.get(User, req.user_id) if req and req.user_id else None
     if user is None:
         return []
     names = await _groups(session, user)
     groups = (await session.scalars(select(Group).where(Group.radius_attributes != []).order_by(Group.name))).all()
-    return [line for g in groups if norm_name(g.name) in names for line in g.radius_attributes]
+    return [*user.radius_attributes, *(user.directory_radius_attributes or []),
+            *(line for g in groups if norm_name(g.name) in names for line in g.radius_attributes)]
 
 
 async def verify_totp(session: AsyncSession, user: User, code: str) -> bool:
@@ -451,14 +465,15 @@ def _code_asked(request_id: uuid.UUID, message: str = sms.PROMPT) -> Outcome:
     return Outcome("challenge", None, request_id, message, ("sms",))
 
 
-async def _open_request(session: AsyncSession, user: User, req: AuthRequest, method: str) -> AuthRequest | None:
+async def _open_request(session: AsyncSession, user: User, req: AuthRequest, method: str, code_ok: bool = False) -> AuthRequest | None:
     """Повтор той же попытки (шлюз заново отправил Access-Request) присоединяется к открытой транзакции без нового push или SMS.
     Только при известном адресе пользователя и полном совпадении канала, клиента и NAS: иначе чужая попытка с тем же
-    паролем могла бы «пристроиться» к push жертвы. Остаточный риск — общий NAT (см. docs/threat-model.md)."""
+    паролем могла бы «пристроиться» к push жертвы. Остаточный риск — общий NAT (см. docs/threat-model.md).
+    code_ok — только запросы с принятым кодом (правило «код и телефон»): без кода к ним не присоединиться."""
     if not req.source_ip:
         return None
     query = select(AuthRequest).where(
-        AuthRequest.user_id == user.id, AuthRequest.status == "pending", AuthRequest.method == method,
+        AuthRequest.user_id == user.id, AuthRequest.status == "pending", AuthRequest.method == method, AuthRequest.code_ok.is_(code_ok),
         AuthRequest.resource_id.is_not_distinct_from(req.resource_id), AuthRequest.source_ip == req.source_ip,
         AuthRequest.channel == req.channel, AuthRequest.client_name == req.client_name,
         AuthRequest.api_client_id.is_not_distinct_from(req.api_client_id), AuthRequest.nas_ip.is_not_distinct_from(req.nas_ip),
@@ -499,7 +514,8 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
             forget(user)
         return reject(reason)
 
-    decision = (await rules(session, user, source_ip))[1](resource.id if resource else None)
+    # Calling-Station-Id присылает только RADIUS; в source_ip он попадает как адрес, поэтому в других каналах устройство неизвестно
+    decision = (await rules(session, user, source_ip, device=source_ip if req.channel == "radius" else None))[1](resource.id if resource else None)
     req.policy_id = decision.policy.id if decision.policy else None
     if decision.action == "deny":
         return reject("policy_deny")
@@ -508,6 +524,9 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
         _finish(session, req, "allowed", "policy_allow", "policy")
         await _login_ok(session, user)
         return Outcome("accept", None, req.id)
+
+    if requires_both(decision.policy):   # до запомненного входа, запасных вариантов и «пропустить по паролю»: они правило не закрывают
+        return await _both(session, user, req, decision, otp, number, reject)
 
     # программа по LDAP проверяет один и тот же пароль с кодом несколько раз подряд: одноразовый код второй раз не подошёл бы
     if otp and not (channel == "ldap" and await _remembered(session, user, req, decision)):
@@ -577,6 +596,25 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
     return reject("no_factor")
 
 
+async def _both(session: AsyncSession, user: User, req: AuthRequest, decision: Decision, otp: str | None, number: bool, reject) -> Outcome:
+    """Правило «код и телефон»: сначала верный код TOTP, потом подтверждение на телефоне. Повтор запроса с тем же паролем и кодом
+    (шлюз переспрашивает) присоединяется к открытому запросу, код второй раз не проверяется. Нет кода или нет обоих способов — отказ."""
+    methods = await user_methods(session, user, decision.methods)
+    if not otp or not {"totp", "push"} <= set(methods):
+        return reject("both_required")
+    existing = await _open_request(session, user, req, "push", code_ok=True)
+    if existing is not None:
+        return Outcome("pending", None, existing.id, WAITING["push"], number=existing.number)
+    if await push_flooded(session, user):
+        return reject("push_limited")
+    if not await verify_totp(session, user, otp):
+        await _record_failure(session, user)
+        return reject("invalid_otp")
+    req.code_ok = True
+    await ask(session, user, req, "push", number)
+    return Outcome("pending", None, req.id, WAITING["push"], number=req.number)
+
+
 async def refuse(session: AsyncSession, reason: str, *, login: str, resource: Resource, channel: str, client_name: str,
                  source_ip: str | None, nas_ip: str | None) -> Outcome:
     """Отказ до второго фактора, который решил не MFA Gate: попадает в историю входов вместе с остальными."""
@@ -631,6 +669,10 @@ async def answer_challenge(session: AsyncSession, request_id: uuid.UUID, otp: st
     if req.expires_at and req.expires_at <= _now():
         _finish(session, req, "expired", "push_expired")
         return Outcome("reject", "push_expired", req.id, "Время на ввод кода истекло")
+    policy = await session.get(Policy, req.policy_id) if req.policy_id else None
+    if requires_both(policy):   # запрос открыт до правила «код и телефон»: одного кода для него мало
+        _finish(session, req, "rejected", "both_required")
+        return Outcome("reject", "both_required", req.id, REASONS["both_required"])
     user = await session.get(User, req.user_id)
     # иначе, открыв заранее много запросов кода, можно перебирать коды и после блокировки
     if user is not None and (reason := await lock_user(session, user)):
@@ -748,6 +790,8 @@ async def admin_skip(session: AsyncSession, req: AuthRequest, admin: str, ip: st
 async def _settle(session: AsyncSession, req: AuthRequest, approve: bool, device_id: uuid.UUID | None = None, admin: str | None = None,
                   reason: str = "push_denied") -> str:
     """Атомарно закрывает открытый запрос: повтор и позднее решение ничего не меняют."""
+    if approve and not req.code_ok and req.policy_id and requires_both(await session.get(Policy, req.policy_id)):
+        approve, reason = False, "both_required"   # телефон без принятого кода не открывает правило «код и телефон», в том числе пропуск админом
     status, reason = ("approved", "admin_skip" if admin else None) if approve else ("denied", reason)
     res = await session.execute(update(AuthRequest)
                                 .where(AuthRequest.id == req.id, AuthRequest.status == "pending", AuthRequest.expires_at > _now())

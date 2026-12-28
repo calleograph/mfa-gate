@@ -68,6 +68,13 @@ def test_network_condition(ctx):
         assert _try(ctx, login, calling=MAC).code == rp.ACCESS_REJECT, "адрес неизвестен — запрет действует"
 
 
+def test_device_condition(ctx):   # не запускалась: нужен стенд (scripts/e2e.sh)
+    login = ctx.user("dev-allow")["login"]
+    with _rule(ctx, action="allow", devices=[MAC]) as (group, _):
+        _join(ctx, "dev-allow", group)
+        assert _try(ctx, login, calling="AA:BB:CC:DD:EE:FF").code == rp.ACCESS_ACCEPT, "тот же MAC в другой записи"
+        assert _try(ctx, login, calling=INSIDE).code == rp.ACCESS_REJECT, "другое устройство — правило не подходит"
+
 def test_hours_follow_organization_timezone(ctx):
     user = ctx.user("hours")
     before = ctx.ok(ctx.api.get("/api/v1/organization"))["timezone"]
@@ -159,6 +166,23 @@ def test_second_factor_is_not_asked_again(ctx):
             ctx.ok(ctx.api.patch(f"/api/v1/users/{uid}", json={"status": "active"}))
             assert _try(ctx, login).code == rp.ACCESS_CHALLENGE, change
     assert _try(ctx, login).code == rp.ACCESS_CHALLENGE, "без правила спрашивает всегда"
+
+
+def test_code_and_phone_are_both_required(ctx):
+    """Правило «код и телефон»: вход проходит, только когда приняты и верный код, и подтверждение на телефоне. «Не спрашивать повторно» не действует."""
+    login, secret = _totp_user(ctx, "both-rule")
+    phone = ctx.enroll("both-rule")
+    with _rule(ctx, require_both=True, remember_hours=2) as (group, _):
+        _join(ctx, "both-rule", group)
+        assert _try(ctx, login).code == rp.ACCESS_REJECT, "одного пароля мало, код не спрашивают — отказ"
+        assert _try(ctx, login, f"{PASSWORD},000000").code == rp.ACCESS_REJECT, "неверный код"
+        t, box = in_thread(radius, login, f"{PASSWORD},{totp.code_at(secret)}", ctx.radius_secret, timeout=PUSH_TIMEOUT + 10)
+        items = ctx.pending(phone, wait=10)
+        assert len(items) == 1, "код принят — спрашивают телефон"
+        assert ctx.ok(ctx.decide(phone, items[0], "approve"))["status"] == "approved"
+        t.join()
+        assert box["result"][0].code == rp.ACCESS_ACCEPT
+        assert _try(ctx, login).code == rp.ACCESS_REJECT, "повторный вход только по паролю — не проходит"
 
 
 def test_radius_asks_which_method(ctx):

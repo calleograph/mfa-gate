@@ -15,7 +15,7 @@
 | Message-Authenticator | **обязателен** (защита от BlastRADIUS). Пакет без него или с неверным значением отбрасывается, в аудите появляется `radius.bad_authenticator`. Для старого шлюза его можно отключить через `MFA_GATE_RADIUS_REQUIRE_MESSAGE_AUTHENTICATOR=false`, но это ослабляет защиту |
 | NAS-Identifier | если задан у клиента в MFA Gate, должен совпадать, иначе пакет отбрасывается |
 | Calling-Station-Id | показывается сотруднику в запросе как IP-адрес входа. Настройте шлюз так, чтобы он его передавал |
-| Атрибуты ответа | Access-Accept содержит атрибуты групп сотрудника (`radius_attributes` группы, «Имя=значение»): `Filter-Id`, `Class`, `Framed-Pool`, `Mikrotik-Group`, `Mikrotik-Address-List`, `Fortinet-Group-Name`, `Cisco-AVPair`, `ASA-Group-Policy`, `PaloAlto-User-Group`, `PaloAlto-Admin-Role`, `SonicWall-User-Group`, `CP-Gaia-User-Role`, `Juniper-Local-User-Name`, `NS-User-Group`, `Aruba-User-Role`, `Citrix-User-Groups`; не больше 16. В Access-Reject и Access-Challenge их нет |
+| Атрибуты ответа | Access-Accept содержит атрибуты сотрудника и его групп (`radius_attributes`, «Имя=значение»; одиночный атрибут сотрудника важнее группового): `Filter-Id`, `Class`, `Framed-Pool`, `Mikrotik-Group`, `Mikrotik-Address-List`, `Fortinet-Group-Name`, `Cisco-AVPair`, `ASA-Group-Policy`, `PaloAlto-User-Group`, `PaloAlto-Admin-Role`, `SonicWall-User-Group`, `CP-Gaia-User-Role`, `Juniper-Local-User-Name`, `NS-User-Group`, `Aruba-User-Role`, `Citrix-User-Groups`; не больше 16. В Access-Reject и Access-Challenge их нет |
 
 ### Таймаут и повторы
 

@@ -83,25 +83,26 @@ export function contactBox() {
 }
 
 // ------------------------------------------------------------------ форматирование
-const dtf = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const rtf = new Intl.RelativeTimeFormat('ru', { numeric: 'auto' });
-export const fmtDate = (iso) => (iso ? dtf.format(new Date(iso)) : '—');
+// Язык дат и чисел — по атрибуту lang страницы: панель русская всегда, в кабинете может быть английский
+const loc = () => (document.documentElement.lang === 'en' ? 'en-GB' : 'ru-RU');
+export const fmtDate = (iso) => (iso ? new Intl.DateTimeFormat(loc(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso)) : '—');
 export function fmtAgo(iso) {
   if (!iso) return '—';
   const s = (new Date(iso) - Date.now()) / 1000;
   const a = Math.abs(s);
+  const rtf = new Intl.RelativeTimeFormat(loc().slice(0, 2), { numeric: 'auto' });
   if (a < 45) return 'только что';
   if (a < 3600) return rtf.format(Math.round(s / 60), 'minute');
   if (a < 86400) return rtf.format(Math.round(s / 3600), 'hour');
   if (a < 86400 * 7) return rtf.format(Math.round(s / 86400), 'day');
-  return dtf.format(new Date(iso));
+  return fmtDate(iso);
 }
 export const timeEl = (iso) => (iso ? h('time', { datetime: iso, title: fmtDate(iso), text: fmtAgo(iso) }) : h('span', { class: 'faint', text: '—' }));
 export function plural(n, [one, few, many]) {
   const m10 = n % 10, m100 = n % 100;
   return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
 }
-export const num = (n) => new Intl.NumberFormat('ru-RU').format(n ?? 0);
+export const num = (n) => new Intl.NumberFormat(loc()).format(n ?? 0);
 
 // ------------------------------------------------------------------ статусы: цвет + значок + текст
 const STATUS_ICON = { ok: 'circle-check', warning: 'triangle-alert', error: 'circle-x', pending: 'clock', neutral: 'ban' };

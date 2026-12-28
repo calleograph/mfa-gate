@@ -4,10 +4,13 @@ let onUnauthorized = null;
 
 export const setCsrf = (value) => { csrf = value || ''; };
 export const onSessionLost = (fn) => { onUnauthorized = fn; };
+// Кабинет переводит сообщения по коду ошибки (i18n.js); панель не вызывает — её тексты остаются русскими
+let englishByCode = () => undefined;
+export const setErrorLocale = (fn) => { englishByCode = fn; };
 
 export class ApiError extends Error {
   constructor(status, body) {
-    super(body?.message || `Ошибка сервера (${status})`);
+    super(englishByCode(body?.code) || body?.message || `Ошибка сервера (${status})`);
     this.status = status;
     this.code = body?.code || 'error';
     this.fields = (body?.fields || []).map((f) => ({ field: f.field, message: translate(f.message) }));

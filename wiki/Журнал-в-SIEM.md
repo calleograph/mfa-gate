@@ -57,7 +57,7 @@ MFA Gate передаёт входы и действия администрат�
 ### CEF
 
 ```text
-CEF:0|MFA Gate|MFA Gate|0.9.0|auth.accept|auth.accept|3|rt=1798382180469 externalId=155 suser=i.petrov outcome=ok app=portal src=192.0.2.1 cs1Label=target cs1=Личный кабинет MFA Gate cs2Label=method cs2=push cs3Label=client cs3=Личный кабинет MFA Gate cs4Label=status cs4=consumed msg={"method": "push", "channel": "portal"}
+CEF:0|MFA Gate|MFA Gate|0.10.0|auth.accept|auth.accept|3|rt=1798382180469 externalId=155 suser=i.petrov outcome=ok app=portal src=192.0.2.1 cs1Label=target cs1=Личный кабинет MFA Gate cs2Label=method cs2=push cs3Label=client cs3=Личный кабинет MFA Gate cs4Label=status cs4=consumed msg={"method": "push", "channel": "portal"}
 ```
 
 | Поле | Что в нём |
@@ -79,7 +79,7 @@ CEF:0|MFA Gate|MFA Gate|0.9.0|auth.accept|auth.accept|3|rt=1798382180469 externa
 ```json
 {"id": 155, "time": "2026-12-27T14:36:20.469589+00:00", "event": "auth.accept", "severity": "info",
  "actor": "i.petrov", "target": "Личный кабинет MFA Gate", "ip": "192.0.2.1", "result": "ok",
- "details": {"method": "push"}, "product": "MFA Gate", "version": "0.9.0",
+ "details": {"method": "push"}, "product": "MFA Gate", "version": "0.10.0",
  "auth": {"login": "i.petrov", "resource": "Личный кабинет MFA Gate", "channel": "portal", "method": "push", "status": "consumed"}}
 ```
 
