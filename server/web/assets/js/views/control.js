@@ -14,7 +14,7 @@ export function conditionText(p) {
   const hours = p.time_from ? `${p.time_from}–${p.time_to}` : '';
   const nets = p.networks.length > 2 ? `сетей: ${p.networks.length}` : p.networks.length ? `из ${p.networks.join(', ')}` : '';
   const devices = p.devices?.length > 2 ? `устройств: ${p.devices.length}` : p.devices?.length ? `с ${p.devices.join(', ')}` : '';
-  return [[days, hours].filter(Boolean).join(' '), nets, devices, p.action === 'mfa' && p.remember_hours ? `не спрашивать повторно ${p.remember_hours} ч` : ''].filter(Boolean).join(' · ');
+  return [[days, hours].filter(Boolean).join(' '), nets, devices, p.action === 'mfa' && p.require_both ? 'код и телефон' : '', p.action === 'mfa' && p.remember_hours && !p.require_both ? `не спрашивать повторно ${p.remember_hours} ч` : ''].filter(Boolean).join(' · ');
 }
 
 async function timezoneDialog(ctx) {
@@ -101,11 +101,12 @@ export function policiesPage(ctx) {
         { value: 'deny', label: 'Запретить вход', icon: 'lock', hint: 'Рекомендуется.' },
         { value: 'allow', label: 'Пропустить по паролю', icon: 'shield-alert', risk: true, hint: 'Риск: пользователь без привязанного телефона или кода входит только по паролю. Неотвеченный запрос на телефон всё равно отклоняется.' },
       ] },
+      { name: 'require_both', type: 'switch', label: 'Код и подтверждение на телефоне', default: false, hint: 'Вход проходит, только когда верны и код из приложения, и подтверждение на телефоне. Нужны оба способа — «Уведомление на телефон» и «Код из приложения». Запасные коды, «не спрашивать повторно» и пропуск по паролю это правило не обходят. Сайты и рабочие столы в кабинете такой вход не пускают. Код вводят в поле пароля, как обычно.' },
       { name: 'priority', type: 'number', label: 'Номер по порядку', half: true, min: 0, max: 100000, default: 100, hint: 'Если подходит несколько правил, действует то, у которого номер меньше.' },
       { name: 'enabled', type: 'switch', label: 'Правило включено', default: true },
     ],
     onFormReady(f) {
-      const sync = () => { const mfa = f.controls.action.getValue() === 'mfa'; f.show('methods', mfa); f.show('on_unavailable', mfa); f.show('remember_hours', mfa); };
+      const sync = () => { const mfa = f.controls.action.getValue() === 'mfa'; f.show('methods', mfa); f.show('on_unavailable', mfa); f.show('remember_hours', mfa); f.show('require_both', mfa); };
       f.controls.action.addEventListener('change', sync);
       sync();
     },
@@ -113,7 +114,7 @@ export function policiesPage(ctx) {
       if (v.action === 'mfa' && !v.methods?.length) { f.setErrors([{ field: 'methods', message: 'Выберите хотя бы один способ' }]); return false; }
       return { name: v.name, priority: v.priority ?? 100, enabled: v.enabled, resource_ids: v.resource_ids, groups: v.groups, exclude_groups: v.exclude_groups, action: v.action,
         methods: v.methods || row?.methods || ['push', 'telegram', 'max', 'totp', 'webauthn'], on_unavailable: v.on_unavailable || row?.on_unavailable || 'deny',
-        networks: v.networks, devices: v.devices || [], weekdays: v.weekdays.map(Number), time_from: v.time_from || null, time_to: v.time_to || null, remember_hours: v.remember_hours ?? row?.remember_hours ?? 0 };
+        networks: v.networks, devices: v.devices || [], weekdays: v.weekdays.map(Number), time_from: v.time_from || null, time_to: v.time_to || null, remember_hours: v.remember_hours ?? row?.remember_hours ?? 0, require_both: v.require_both ?? row?.require_both ?? false };
     },
   });
 }

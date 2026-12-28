@@ -297,6 +297,7 @@ class Policy(Base):
     time_from: Mapped[str | None] = mapped_column(String(5))                   # «09:00», часовой пояс организации; пусто — круглосуточно
     time_to: Mapped[str | None] = mapped_column(String(5))                     # не включая; меньше начала — до утра следующего дня
     remember_hours: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))   # не спрашивать второй фактор повторно; 0 — всегда
+    require_both: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))   # код из приложения И подтверждение на телефоне
     created_at: Mapped[datetime] = _created()
 
 
@@ -324,6 +325,7 @@ class AuthRequest(Base):
     device_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"))
     message_ref: Mapped[str | None] = mapped_column(String(128))               # сообщение в мессенджере; пусто — кнопки уже убраны, а SMS — уже взята в отправку
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # неверных кодов из SMS
+    code_ok: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))   # правило «код и телефон»: код уже принят, ждём телефон
     policy_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("policies.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

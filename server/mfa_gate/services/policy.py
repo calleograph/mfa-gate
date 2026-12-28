@@ -86,8 +86,13 @@ def in_hours(policy: Policy, at: datetime) -> bool:
     return not policy.weekdays or day.isoweekday() in policy.weekdays
 
 
+def requires_both(policy: Policy | None) -> bool:
+    """Правило «код и подтверждение на телефоне»: вход проходит, только когда приняты оба. Действует лишь у правила с вторым фактором."""
+    return bool(policy and policy.action == "mfa" and policy.require_both)
+
+
 def _strictness(d: Decision) -> tuple:
-    return ("allow", "mfa", "deny").index(d.action), d.on_unavailable == "deny", -len(d.methods)
+    return ("allow", "mfa", "deny").index(d.action), requires_both(d.policy), d.on_unavailable == "deny", -len(d.methods)
 
 
 def evaluate(policies: Iterable[Policy], resource_id: uuid.UUID | None, groups: set[str], ip: str | None, at: datetime,

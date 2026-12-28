@@ -168,6 +168,23 @@ def test_second_factor_is_not_asked_again(ctx):
     assert _try(ctx, login).code == rp.ACCESS_CHALLENGE, "без правила спрашивает всегда"
 
 
+def test_code_and_phone_are_both_required(ctx):
+    """Правило «код и телефон»: вход проходит, только когда приняты и верный код, и подтверждение на телефоне. «Не спрашивать повторно» не действует."""
+    login, secret = _totp_user(ctx, "both")
+    phone = ctx.enroll("both")
+    with _rule(ctx, require_both=True, remember_hours=2) as (group, _):
+        _join(ctx, "both", group)
+        assert _try(ctx, login).code == rp.ACCESS_REJECT, "одного пароля мало, код не спрашивают — отказ"
+        assert _try(ctx, login, f"{PASSWORD},000000").code == rp.ACCESS_REJECT, "неверный код"
+        t, box = in_thread(radius, login, f"{PASSWORD},{totp.code_at(secret)}", ctx.radius_secret, timeout=PUSH_TIMEOUT + 10)
+        items = ctx.pending(phone, wait=10)
+        assert len(items) == 1, "код принят — спрашивают телефон"
+        assert ctx.ok(ctx.decide(phone, items[0], "approve"))["status"] == "approved"
+        t.join()
+        assert box["result"][0].code == rp.ACCESS_ACCEPT
+        assert _try(ctx, login).code == rp.ACCESS_REJECT, "повторный вход только по паролю — не проходит"
+
+
 def test_radius_asks_which_method(ctx):
     login, secret = _totp_user(ctx, "ask")
     phone = ctx.enroll("ask")

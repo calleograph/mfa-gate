@@ -214,7 +214,8 @@ async def _pass(session: AsyncSession, app: SsoApp, token: str, ip: str) -> dict
     groups, decide = await authflow.rules(session, user, ip)
     decision = decide(app.resource_id)
     # с другого адреса или в другое время сайт может требовать другой способ: кабинет спросит его заново
-    if not visible(app, groups) or decision.action == "deny" or (decision.action == "mfa" and row.method not in decision.methods):
+    if not visible(app, groups) or decision.action == "deny" or (decision.action == "mfa" and row.method not in decision.methods) \
+            or authflow.requires_both(decision.policy):
         return None
     if not app.gateway.get("send_user"):
         return {}

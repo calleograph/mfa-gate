@@ -15,7 +15,7 @@ from mfa_gate.models import Group, Policy, User
 from mfa_gate.security import crypto, totp
 from mfa_gate.security.secretbox import SecretBox, SecretBoxError
 from mfa_gate.services.audit import scrub
-from mfa_gate.services.policy import effective_groups, evaluate
+from mfa_gate.services.policy import effective_groups, evaluate, requires_both
 
 R1, R2 = uuid.uuid4(), uuid.uuid4()
 
@@ -136,6 +136,24 @@ def test_policy_form_checks_conditions():
                 {"time_from": "09:00", "time_to": "09:00"}, {"time_from": "24:00", "time_to": "09:00"}, {"remember_hours": -1}, {"remember_hours": 721}):
         with pytest.raises(ValidationError):
             PolicyIn(name="n", **bad)
+
+
+def test_code_and_phone_rule_is_stricter_when_address_unknown():
+    both = policy(priority=1, networks=["192.0.2.0/24"], require_both=True)
+    plain = policy(priority=9)
+    assert requires_both(verdict([both, plain], R1, set(), None).policy), "адрес неизвестен — более строгий вариант"
+    assert requires_both(verdict([both, plain], R1, set(), "192.0.2.7").policy)
+    assert not requires_both(verdict([both, plain], R1, set(), "203.0.113.5").policy), "адрес вне сети — правило не подходит"
+    assert not requires_both(policy(action="allow", require_both=True)), "только у правила с вторым фактором"
+
+
+def test_code_and_phone_rule_needs_both_methods():
+    from pydantic import ValidationError
+
+    from mfa_gate.api.manage import PolicyIn
+    assert PolicyIn(name="n", require_both=True).require_both
+    with pytest.raises(ValidationError):
+        PolicyIn(name="n", require_both=True, methods=["push", "telegram"])
 
 
 def test_directory_password_change_time():

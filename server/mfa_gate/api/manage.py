@@ -30,7 +30,7 @@ from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
 from ..services import authflow, desk, events, messenger, sms, sso, vpn, webgate
 from ..services.audit import audit
 from ..services.notify import NO_FACTOR
-from ..services.policy import METHODS, Decision, norm_name, parse_ip
+from ..services.policy import METHODS, Decision, norm_name, parse_ip, requires_both
 from ..services.policy import timezone as organization_timezone
 from .deps import AREAS, ROLES, Principal, RateLimiter, allowed, custom_role, in_scope, need, role_labels, untrusted_proxies
 
@@ -573,17 +573,20 @@ async def user_access(user_id: uuid.UUID, ip: str = Query("", max_length=64, des
         if portal and d.action == "allow":   # кабинет, через который входят и на сайты, без второго фактора не пускает никого
             d = Decision("mfa", policy=d.policy)
         ways = [m for m in ready if m in d.methods]
+        both = requires_both(d.policy) and res is not None   # кабинет входит одним фактором, поэтому правило «код и телефон» для него не считается
         if res and not res.enabled:
             action, why = "deny", "resource_disabled"
         elif res and res.id in sites and not webgate.visible(sites[res.id], groups):
             action, why = "deny", "site_groups"
+        elif both and (res.id in sites or not {"totp", "push"} <= set(ways)):   # сайты входят по сеансу кабинета, один фактор тут не закрывает
+            action, why = "deny", "both_required"
         elif d.action == "mfa" and not ways:
             action, why = ("allow", "no_factor_allowed") if d.on_unavailable == "allow" and not portal else ("deny", "no_factor")
         else:
             action, why = d.action, None
         return {"resource_id": str(res.id) if res else None, "resource": name, "action": action, "why": why, "policy": d.policy.name if d.policy else None,
                 "methods": d.methods if d.action == "mfa" else [], "ready": ways if d.action == "mfa" else [],
-                "remember_hours": d.policy.remember_hours if d.policy and action == "mfa" and ip.strip() and not portal else 0}
+                "remember_hours": d.policy.remember_hours if d.policy and action == "mfa" and ip.strip() and not portal and not both else 0}
     resources = (await session.scalars(select(Resource).order_by(Resource.name))).all()
     return {"at": at.isoformat(), "timezone": zone.key, "items": [verdict("Личный кабинет", None), *(verdict(r.name, r) for r in resources)]}
 
@@ -1237,6 +1240,14 @@ class PolicyIn(BaseModel):
     time_from: str | None = Field(None, description="«09:00» по часовому поясу организации; пусто — круглосуточно")
     time_to: str | None = Field(None, validate_default=True, description="Не включая. Меньше начала — до утра следующего дня")
     remember_hours: int = Field(0, ge=0, le=720, description="Не спрашивать второй фактор повторно на том же ресурсе с того же адреса; 0 — всегда спрашивать")
+    require_both: bool = Field(False, description="Вход — только когда приняты и код из приложения (TOTP), и подтверждение на телефоне. "
+                               "Запасные коды, «не спрашивать повторно» и пропуск по паролю не обходят")
+
+    @model_validator(mode="after")
+    def _both_needs_both(self):
+        if self.require_both and not {"push", "totp"} <= set(self.methods):
+            raise ValueError("для «кода и телефона» нужны способы «Уведомление на телефон» и «Код из приложения»")
+        return self
 
     @field_validator("networks")
     @classmethod
@@ -1278,7 +1289,7 @@ def policy_out(x: Policy) -> dict:
     return {"id": str(x.id), "name": x.name, "priority": x.priority, "enabled": x.enabled, "resource_ids": [str(r) for r in x.resource_ids],
             "groups": x.groups, "exclude_groups": x.exclude_groups, "action": x.action, "methods": x.methods,
             "on_unavailable": x.on_unavailable, "networks": x.networks, "devices": x.devices, "weekdays": x.weekdays, "time_from": x.time_from, "time_to": x.time_to,
-            "remember_hours": x.remember_hours, "created_at": _dt(x.created_at)}
+            "remember_hours": x.remember_hours, "require_both": x.require_both, "created_at": _dt(x.created_at)}
 
 
 def _policy_values(body: PolicyIn) -> dict:
@@ -1338,7 +1349,7 @@ async def create_policy(body: PolicyIn, p: Principal = Depends(need("policies:wr
     policy = Policy(**_policy_values(body))
     session.add(policy)
     audit(session, "policy.created", actor=p.name, target=body.name, ip=p.ip, action=body.action, on_unavailable=body.on_unavailable,
-          remember_hours=body.remember_hours, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
+          remember_hours=body.remember_hours, require_both=body.require_both, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
     await session.commit()
     return policy_out(policy)
 
@@ -1350,7 +1361,7 @@ async def update_policy(policy_id: uuid.UUID, body: PolicyIn, p: Principal = Dep
     for k, v in _policy_values(body).items():
         setattr(policy, k, v)
     audit(session, "policy.updated", actor=p.name, target=policy.name, ip=p.ip, action=body.action, on_unavailable=body.on_unavailable,
-          remember_hours=body.remember_hours, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
+          remember_hours=body.remember_hours, require_both=body.require_both, severity="warning" if body.action == "allow" or body.on_unavailable == "allow" else "info")
     await session.commit()
     return policy_out(policy)
 
@@ -1596,6 +1607,8 @@ async def skip_request(request_id: uuid.UUID, body: SkipIn, p: Principal = Depen
     if req.status == "pending" and req.method not in authflow.WAITING:
         raise HTTPException(409, {"code": "not_skippable", "message": "Сотрудник сейчас вводит код или выбирает способ: "
                                   "пропустить можно только запрос на телефон или в мессенджер"})
+    if req.policy_id and requires_both(await session.get(Policy, req.policy_id)):
+        raise HTTPException(409, {"code": "not_skippable", "message": "Правило требует и код, и подтверждение на телефоне: такой вход не пропускают"})
     if await authflow.admin_skip(session, req, p.name, p.ip, body.reason) != "approved":
         raise HTTPException(409, {"code": "already_decided", "message": "Запрос уже закрыт или его время вышло. Пусть сотрудник войдёт ещё раз"})
     await session.commit()
