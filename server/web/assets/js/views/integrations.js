@@ -93,9 +93,10 @@ export const radiusFields = ({ resources }, row) => [
   { name: 'offer_setup', type: 'switch', label: 'Подсказывать, где подключить телефон', default: false,
     hint: 'У сотрудника ещё нет ни одного способа подтверждения — вместо отказа окно VPN покажет адрес личного кабинета. Он подключит телефон, нажмёт ОК и войдёт. Действуют обычные ограничения первой настройки (сеть и группы). Шлюз должен уметь показывать дополнительный запрос.' },
   { name: 'nas_identifier', label: 'NAS-Identifier', mono: true, half: true, hint: 'Необязательно. Если задан, должен совпадать с атрибутом в запросе. Шлюзы за одним адресом различаются по нему.' },
+  { name: 'reject_delay', type: 'number', label: 'Пауза перед отказом, секунд', half: true, default: 0, min: 0, max: 10, hint: 'Замедляет перебор паролей. Шлюз должен ждать ответа дольше этой паузы.' },
   { name: 'enabled', type: 'switch', label: 'Шлюз включён', default: true },
 ];
-export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), offer_setup: Boolean(v.offer_setup), secret: v.secret || null, enabled: v.enabled,
+export const radiusBody = (v) => ({ name: v.name, resource_id: v.resource_id || null, address: v.address, nas_identifier: v.nas_identifier || null, first_factor: v.first_factor, ask_method: Boolean(v.ask_method), offer_setup: Boolean(v.offer_setup), secret: v.secret || null, reject_delay: v.reject_delay ?? 0, enabled: v.enabled,
   upstream: v.first_factor === 'radius' ? { host: v.host, port: v.port, backup: v.backup, timeout: v.timeout, shared_secret: v.shared_secret || null } : null });
 export const radiusReady = (f) => {
   const sync = () => {
