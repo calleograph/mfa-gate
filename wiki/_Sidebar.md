@@ -201,6 +201,7 @@
 - [Grafana: единый вход](SSO-Grafana.md)
 - [Jenkins: единый вход](SSO-Jenkins.md)
 - [Keycloak как посредник](SSO-Keycloak.md)
+- [Microsoft Entra ID: второй фактор](SSO-Microsoft-Entra-ID.md)
 - [Moodle: единый вход](SSO-Moodle.md)
 - [Nextcloud: единый вход](SSO-Nextcloud.md)
 - [Proxmox VE: единый вход](SSO-Proxmox-VE.md)

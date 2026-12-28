@@ -6,21 +6,27 @@ SameSite=Strict, поэтому при переходе с чужого сайт
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
 import ssl
+import time
 import uuid
 from datetime import UTC, datetime
+from html import escape
 from urllib.parse import parse_qs, unquote
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
-from ..models import OneTimeToken, Resource, SsoApp, User
+from ..models import EntraEam, OneTimeToken, Resource, SsoApp, User
 from ..security.crypto import b64url, same_hash, sha256_hex
-from ..services import sso
+from ..services import authflow, entra, sso
+from ..services.audit import audit
+from .deps import client_ip, network_ip
+from .portal import _open
 
 router = APIRouter(tags=["sso"], include_in_schema=False)
 BODY_LIMIT = 200_000
@@ -173,6 +179,57 @@ async def userinfo(request: Request, session: AsyncSession = Depends(get_session
     if user is None or user.status != "active" or await _app(session, "oidc", data["client_id"]) is None:
         return JSONResponse({"error": "invalid_token"}, 401, headers={"WWW-Authenticate": 'Bearer error="invalid_token"'})
     return JSONResponse(await sso.claims(session, user, data["scope"]), headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------------------------------------------- Microsoft Entra ID (внешний метод)
+ENTRA_JS = 'document.getElementById("f").submit()'
+ENTRA_CSP = (f"default-src 'none'; script-src 'sha256-{base64.b64encode(hashlib.sha256(ENTRA_JS.encode()).digest()).decode()}'; "
+             f"form-action {entra.ENTRA}")
+
+
+def _entra_error(state: str | None, code: str) -> HTMLResponse:
+    """Отказ возвращаем Entra POST-ом на её адрес, как того требует спецификация; без подходящего адреса отказа нет вовсе."""
+    fields = {"error": code, "error_description": "Sign-in was not completed", "state": state}
+    inputs = "".join(f'<input type="hidden" name="{escape(k)}" value="{escape(v)}">' for k, v in fields.items() if v)
+    page = (f'<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>MFA Gate</title><form id="f" method="post" action="{entra.REDIRECT}">'
+            f'{inputs}<noscript><button type="submit">Continue</button></noscript></form><script>{ENTRA_JS}</script>')
+    return HTMLResponse(page, headers={"Content-Security-Policy": ENTRA_CSP, "Cache-Control": "no-store"})
+
+
+@router.get("/sso/eam/.well-known/openid-configuration")
+async def eam_discovery():
+    me = sso.issuer()
+    return {"issuer": f"{me}/sso/eam", "authorization_endpoint": f"{me}/sso/eam/authorize", "jwks_uri": f"{me}/sso/jwks.json",
+            "response_types_supported": ["id_token"], "response_modes_supported": ["form_post"], "grant_types_supported": ["implicit"],
+            "subject_types_supported": ["public"], "id_token_signing_alg_values_supported": ["RS256"], "scopes_supported": ["openid"],
+            "claim_types_supported": ["normal"]}
+
+
+@router.post("/sso/eam/authorize")
+async def eam_authorize(request: Request, session: AsyncSession = Depends(get_session)):
+    """Entra просит второй фактор: проверяем подсказку, сотрудника по claim и открываем кабинет, где он подтвердит код."""
+    q = await _form(request)
+    cfg = await session.get(EntraEam, 1)
+    if q is None or q.get("redirect_uri") != entra.REDIRECT or not entra.enabled(cfg, q.get("client_id", "")):
+        return Response("Вход через Microsoft Entra ID не подключён", status_code=400)   # адрес возврата не проверен — отвечать некуда
+    state, ip, now = q.get("state"), client_ip(request), time.time()
+    if q.get("response_type") != "id_token" or any(len(q.get(k, "")) > 4000 for k in ("state", "nonce", "id_token_hint")):
+        return _entra_error(state, "invalid_request")
+    try:
+        claims = entra.check_hint(q.get("id_token_hint", ""), await entra.keys(cfg.tenant_id), cfg.tenant_id, cfg.client_id, now)
+        user = await entra.find_user(session, cfg, claims)
+        if await authflow.lock_user(session, user) or (await authflow.rules(session, user, network_ip(request)))[1](None).action == "deny":
+            raise entra.EamError("access_denied")
+        await entra.spend(session, user, q["id_token_hint"])
+    except entra.EamError as exc:
+        audit(session, "sso.eam", actor="entra", ip=ip, result="fail", severity="warning", reason=str(exc))
+        await session.commit()
+        return _entra_error(state, str(exc))
+    target = _to_portal(entra.seal({"eam": 1, "uid": str(user.id), "sub": claims["sub"], "client_id": cfg.client_id, "to": entra.REDIRECT,
+                                     "state": state, "nonce": q.get("nonce")}))
+    _open(request, target, session, user, "portal", ip)   # сеанс кабинета ждёт второй фактор; первого фактора здесь нет
+    await session.commit()
+    return target
 
 
 # ------------------------------------------------------------------------------------------------- SAML

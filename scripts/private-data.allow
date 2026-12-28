@@ -95,3 +95,6 @@ domain max.ru
 domain yandex.ru
 domain mail.ru
 domain gmail.com
+
+# Microsoft Entra ID: адреса протокола внешнего метода второго фактора (публичный сервис, не инфраструктура организации)
+domain microsoftonline.com
