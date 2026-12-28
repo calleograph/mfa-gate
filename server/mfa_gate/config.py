@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     # первая регистрация фактора в портале по одному паролю: только из этих сетей и для этих групп (пусто — без ограничения)
     portal_enroll_networks: str = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
     portal_enroll_groups: str = ""
+    # вход в кабинет: сначала логин и подтверждение (телефон или код), потом пароль; вход «пароль первым» тогда закрыт
+    portal_mfa_first: bool = False
     admin_session_minutes: int = 30
     cookie_secure: str = "auto"   # auto — Secure, если запрос пришёл по HTTPS (в том числе через reverse proxy); true | false
     admin_networks: str = ""      # из каких сетей открывается панель; пусто — из любых (ограничивает прокси или межсетевой экран)

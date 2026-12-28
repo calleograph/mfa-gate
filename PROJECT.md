@@ -30,7 +30,7 @@
 Сервер: fastapi, uvicorn, SQLAlchemy 2 + asyncpg, alembic, pydantic 2, ldap3 (LGPL, как библиотека), cryptography, argon2-cffi, httpx, segno. Android: AGP 9.5, Kotlin 2.4, Compose BOM, AndroidX Biometric, ZXing, OkHttp, kotlinx-serialization; Firebase — только flavor gms.
 
 ## Важные настройки
-`MFA_GATE_PUBLIC_URL` (внутренний адрес кабинета и панели), `MFA_GATE_DEVICE_URL` (внешний адрес телефонов, в QR привязки), `MFA_GATE_PORTAL_ENROLL_NETWORKS` / `MFA_GATE_PORTAL_ENROLL_GROUPS` (кто может сам настроить первый фактор), `MFA_GATE_PUSH_TIMEOUT` (45 с; таймаут шлюза должен быть больше), `MFA_GATE_RADIUS_REQUIRE_MESSAGE_AUTHENTICATOR` (true), `MFA_GATE_TRUSTED_PROXIES`, `MFA_GATE_ADMIN_NETWORKS` (сети панели; пусто — любые), `MFA_GATE_PUSH_LIMIT` (5 неподтверждённых push за 10 минут), `MFA_GATE_BACKUP_KEEP` (14), `MFA_GATE_PUSH_FCM_CREDENTIALS_FILE`, `MFA_GATE_PUSH_UNIFIEDPUSH_HOSTS`, мастер-ключ `data/secrets/master.key` (хранить копию отдельно).
+`MFA_GATE_PUBLIC_URL` (внутренний адрес кабинета и панели), `MFA_GATE_DEVICE_URL` (внешний адрес телефонов, в QR привязки), `MFA_GATE_PORTAL_ENROLL_NETWORKS` / `MFA_GATE_PORTAL_ENROLL_GROUPS` (кто может сам настроить первый фактор), `MFA_GATE_PUSH_TIMEOUT` (45 с; таймаут шлюза должен быть больше), `MFA_GATE_RADIUS_REQUIRE_MESSAGE_AUTHENTICATOR` (true), `MFA_GATE_TRUSTED_PROXIES`, `MFA_GATE_ADMIN_NETWORKS` (сети панели; пусто — любые), `MFA_GATE_PORTAL_MFA_FIRST` (false; кабинет: сначала подтверждение, потом пароль, вход «пароль первым» закрыт), `MFA_GATE_PUSH_LIMIT` (5 неподтверждённых push за 10 минут), `MFA_GATE_BACKUP_KEEP` (14), `MFA_GATE_PUSH_FCM_CREDENTIALS_FILE`, `MFA_GATE_PUSH_UNIFIEDPUSH_HOSTS`, мастер-ключ `data/secrets/master.key` (хранить копию отдельно).
 
 ## Реализовано
 - Установка All-in-One (`install.sh`): проверка сервера, установка Docker, конфигурация, свободные порты, образы (GHCR или сборка из исходников), миграции, первый администратор с временным паролем и обязательной сменой, проверка API/панели/RADIUS, журнал установки без паролей.
@@ -130,6 +130,7 @@
 - Статические файлы отдаются с `Cache-Control: no-cache`, API — `no-store`.
 
 ## Известные ограничения
+- Вход в кабинет «второй фактор до пароля» (`MFA_GATE_PORTAL_MFA_FIRST`) не проверен с базой данных: тесты с базой идут на стенде; первичная настройка фактора при включённом режиме возможна только администратором.
 - Telegram и MAX проверены только на имитации их Bot API. Вход на Windows проверен вручную на Windows 11 с местной записью; Windows Server — только установка и удаление; доменная запись на сервере не проверена.
 - VPN-шлюзы: проверен MikroTik RouterOS 7.25.3; сервер OpenVPN, NPS и шлюзы с собственной проверкой пароля — нет. Не проверено на реальном Android-устройстве; на эмуляторе — весь путь через интерфейс (`android-vpn.yml`, `scripts/android_vpn_check.py`). Программа в macOS к настоящему шлюзу не подключалась, пакет для Intel только собран. Приёмка на чистом Ubuntu 26.04 пройдена; обновление 0.2.0 → 0.3.0 и откат на реальной установке — тоже (docs/testing.md).
 - Панель по HTTP на всех интерфейсах по умолчанию — требование первичной установки; для недоверенных сетей нужен HTTPS через reverse proxy.
