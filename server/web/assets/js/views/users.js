@@ -201,7 +201,7 @@ function importDialog(ctx) {
 }
 
 // ------------------------------------------------------------------ пропуск одного входа
-const canSkip = (ctx, r) => r.status === 'pending' && ['push', 'telegram', 'max'].includes(r.method) && !['admin', 'portal'].includes(r.channel)
+const canSkip = (ctx, r) => r.status === 'pending' && ['push', 'telegram', 'max', 'express'].includes(r.method) && !['admin', 'portal'].includes(r.channel)
   && ctx.can('requests:write') && r.login !== ctx.me.login;
 export const skipButton = (ctx, r, done) => (canSkip(ctx, r) ? button('Пропустить этот вход', { size: 'sm', iconName: 'lock-open', ariaLabel: `Пропустить вход: ${r.login}`, onClick: () => skipDialog(r, done) }) : null);
 function skipDialog(r, done) {

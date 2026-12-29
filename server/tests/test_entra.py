@@ -160,3 +160,10 @@ def test_unknown_method_gets_no_token(ours, monkeypatch):
     data = {"uid": str(person.id), "sub": "sub-ivan", "client_id": CLIENT}
     with pytest.raises(sso.SsoError, match="bad_request"):
         asyncio.run(entra.enter(None, SimpleNamespace(method="password"), person, data))
+
+
+def test_every_cabinet_method_has_an_entra_amr():
+    """Способ без amr дал бы «bad request» после подтверждения."""
+    from mfa_gate.services.policy import METHODS
+
+    assert set(METHODS) | {"backup_code"} <= set(entra.AMR)

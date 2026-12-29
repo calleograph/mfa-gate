@@ -115,6 +115,8 @@ export const DICT = {
   'Почта на телефоне и в Outlook': 'Mail on the phone and in Outlook',
   'Одобрено': 'Approved',
   'Ждёт подтверждения': 'Waiting for confirmation',
+  'Первый запрос:': 'First request:',
+  ', с адреса': ', from address',
   'Одобрить': 'Approve',
   'Одобрить устройство для': 'Approve the device for',
   'Устройство одобрено': 'Device approved',

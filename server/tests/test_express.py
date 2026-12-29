@@ -104,3 +104,24 @@ async def test_bot_calls_are_refused_with_wrong_key(fake):
         with pytest.raises(MessengerError):
             await messenger.send(http, wrong, fake.chat_of(7), "текст")
     assert fake.messages["express"] == []
+
+
+async def test_cts_paths_under_the_bot_address(fake, monkeypatch):
+    """CTS дописывает к адресу бота /command, /status и /notification/callback; без подписи — отказ."""
+    from mfa_gate.api.app import create_app
+    from mfa_gate.db import get_session
+
+    async def bots(_session):
+        return {"express": BOT}
+
+    monkeypatch.setattr(messenger, "bots", bots)
+    app = create_app()
+    app.dependency_overrides[get_session] = lambda: None
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as http:
+        base, signed = "/api/device/v1/express", {"Authorization": _auth(fake)}
+        status = await http.get(f"{base}/status", params={"bot_id": EXPRESS["bot_id"]}, headers=signed)
+        assert status.status_code == 200 and status.json()["result"]["enabled"] is True
+        for path, body in (("command", {"bot_id": "чужой"}), ("notification/callback", {"sync_id": "1", "status": "ok"})):
+            answer = await http.post(f"{base}/{path}", json=body, headers=signed)
+            assert (answer.status_code, answer.json()) == (202, {"result": "accepted"})
+            assert (await http.post(f"{base}/{path}", json=body)).status_code == 401

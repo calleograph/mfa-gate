@@ -286,6 +286,7 @@ class LdapDirectory(Base):
     password_change: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     password_reset: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # вход по Kerberos: keytab службы HTTP/<имя> (шифруется как bind_password_enc), область домена (realm) — принципалы только из неё
+    netbios: Mapped[str] = mapped_column(String(64), default="", server_default="")   # краткое имя домена для ДОМЕН\логин; пусто — первая часть Base DN
     kerberos: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     kerberos_realm: Mapped[str | None] = mapped_column(String(255))
     kerberos_keytab_enc: Mapped[str | None] = mapped_column(Text)

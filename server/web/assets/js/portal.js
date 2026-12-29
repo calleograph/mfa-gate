@@ -78,6 +78,8 @@ function authScreen(message, state) {
       h('div', { class: 'folds', role: 'img', 'aria-label': 'Вход в два шага' }, foldA, foldB),
       stage, contactBox())),
     h('footer', { class: 'auth-foot' }, langSwitch(), themeSwitch())));
+  // при «факторе до пароля» порядок шагов обратный
+  const stepNames = (first) => { [foldA.textContent, foldB.textContent] = first ? ['Подтверждение', 'Пароль'] : ['Пароль', 'Подтверждение']; };
   const setStep = (n) => {
     foldA.className = 'fold ' + (n === 1 ? 'is-current' : 'is-done');
     foldB.className = 'fold ' + (n === 2 ? 'is-current' : n > 2 ? 'is-done' : '');
@@ -89,6 +91,7 @@ function authScreen(message, state) {
     me = st;
     setCsrf(st.csrf);
     if (st.stage === 'ready') { stop(); setStep(3); if (siteRequest()) enterSite(st); else if (deskRequest()) enterDesk(st); else cabinet(); return; }
+    stepNames(false);
     setStep(2);
     if (st.stage === 'mfa') mfaStep(st.mode === 'expired' ? { ...st, lead: 'Пароль верный, но его пора сменить. Сначала подтвердите, что это вы.' } : st);
     else if (st.stage === 'password') newPasswordStep(st);
@@ -99,6 +102,21 @@ function authScreen(message, state) {
   const opt = (iconName, title, text, badge, onClick) => h('button', { type: 'button', class: 'choice method', on: { click: onClick } },
     h('span', { class: 'c-title' }, icon(iconName), title, badge ? h('span', { class: 'chip accent', text: badge }) : null),
     h('span', { class: 'c-text', text }));
+
+  // «Не помню пароль», вход через организацию и по учётной записи Windows: одинаковы на обоих вариантах первого экрана
+  function otherWays(login, errBox) {
+    const forgot = h('div', { class: 'auth-alt', hidden: true }, button('Не помню пароль', { kind: 'ghost', onClick: () => resetStep(login.value.trim()) }));
+    const viaOrg = h('div', { class: 'auth-alt', hidden: true }, button('Войти через организацию', { kind: 'ghost', onClick: () => { location.assign('/api/v1/portal/saml/login'); } }));
+    // билет Windows: браузер сам присылает его по запросу Negotiate, пароль не нужен (второй фактор — как обычно)
+    const winBtn = button('Войти под учётной записью Windows', { kind: 'ghost' });
+    const windows = h('div', { class: 'auth-alt', hidden: true }, winBtn);
+    winBtn.addEventListener('click', () => busy(winBtn, async () => {
+      clear(errBox);
+      try { next(await get('/portal/kerberos')); } catch (err) { errBox.append(notice('error', err.message)); }
+    }));
+    appInfo.then((d) => { forgot.hidden = !d?.password_reset; viaOrg.hidden = !d?.saml_login; windows.hidden = !d?.kerberos; });
+    return [forgot, viaOrg, windows];
+  }
 
   // вход со вторым фактором до пароля (MFA_GATE_PORTAL_MFA_FIRST, флаг в /portal/app): до ответа экран не рисуем
   let firstOn = null;
@@ -112,21 +130,12 @@ function authScreen(message, state) {
     const login = h('input', { class: 'input', id: 'pl-login', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false', 'aria-describedby': 'pl-login-h' });
     const pass = h('input', { class: 'input', id: 'pl-pass', name: 'password', type: 'password', autocomplete: 'current-password', required: true });
     const submit = button('Продолжить', { kind: 'primary', type: 'submit' });
-    const forgot = h('div', { class: 'auth-alt', hidden: true }, button('Не помню пароль', { kind: 'ghost', onClick: () => resetStep(login.value.trim()) }));
-    const viaOrg = h('div', { class: 'auth-alt', hidden: true }, button('Войти через организацию', { kind: 'ghost', onClick: () => { location.assign('/api/v1/portal/saml/login'); } }));
-    // билет Windows: браузер сам присылает его по запросу Negotiate, пароль не нужен (второй фактор — как обычно)
-    const winBtn = button('Войти под учётной записью Windows', { kind: 'ghost' });
-    const windows = h('div', { class: 'auth-alt', hidden: true }, winBtn);
-    winBtn.addEventListener('click', () => busy(winBtn, async () => {
-      clear(errBox);
-      try { next(await get('/portal/kerberos')); } catch (err) { errBox.append(notice('error', err.message)); }
-    }));
+    const extra = otherWays(login, errBox);
     const frm = h('form', { class: 'auth-panel', novalidate: true },
       h('div', { class: 'field' }, h('label', { for: 'pl-login', text: 'Логин' }), login,
         h('p', { class: 'hint', id: 'pl-login-h', text: 'Например, ivanov' })),
       h('div', { class: 'field' }, h('label', { for: 'pl-pass', text: 'Пароль' }), pass),
-      errBox, submit, forgot, viaOrg, windows);
-    appInfo.then((d) => { forgot.hidden = !d?.password_reset; viaOrg.hidden = !d?.saml_login; windows.hidden = !d?.kerberos; });
+      errBox, submit, extra);
     frm.addEventListener('submit', (e) => {
       e.preventDefault();
       clear(errBox);
@@ -208,6 +217,7 @@ function authScreen(message, state) {
   // логин, затем подтверждение телефоном или кодом, затем пароль; сервер отвечает одинаково для любого логина
   function firstStep(msg, kind = 'warning', value = '') {
     stop();
+    stepNames(true);
     setStep(1);
     document.title = 'Вход — MFA Gate';
     const errBox = h('div', { 'aria-live': 'polite' }, msg ? notice(kind, msg) : null);
@@ -224,7 +234,8 @@ function authScreen(message, state) {
       errBox,
       h('div', { class: 'methods' },
         methodButton('smartphone', 'Подтвердить телефоном', 'Придёт уведомление приложения MFA Gate', null, go(firstPush)),
-        methodButton('key', 'Ввести код', 'Шесть цифр из приложения. Запасной код не подойдёт', null, go(firstCodeStep))));
+        methodButton('key', 'Ввести код', 'Шесть цифр из приложения. Запасной код не подойдёт', null, go(firstCodeStep))),
+      otherWays(login, errBox));
     frm.addEventListener('submit', (e) => e.preventDefault());
     fill(stage, ...head('Личный кабинет', 'Сначала подтвердите, что это вы, затем введите пароль.'), frm);
     login.focus();
@@ -270,6 +281,7 @@ function authScreen(message, state) {
   // фактор подтверждён, сеанса кабинета ещё нет: пароль проверяется один раз, после любой попытки снова с подтверждения
   function firstPassword(me) {
     stop();
+    setStep(2);
     setCsrf(me.csrf);
     document.title = 'Пароль — MFA Gate';
     const errBox = h('div', { 'aria-live': 'polite' });
@@ -773,7 +785,8 @@ function render(content) {
       body: h('ul', { class: 'sessions' }, items.map((d) => h('li', null,
         h('div', { class: 'factor' }, h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon('smartphone')),
           h('div', { class: 'cell-main' }, h('span', { class: 't1', text: d.resource }), h('span', { class: 't2 mono', text: d.device_id }),
-            h('span', { class: 't2', text: d.approved ? 'Одобрено' : 'Ждёт подтверждения' }))),
+            h('span', { class: 't2', text: d.approved ? 'Одобрено' : 'Ждёт подтверждения' }),
+            h('span', { class: 't2' }, 'Первый запрос: ', fmtDate(d.created_at), d.source_ip ? `, с адреса ${d.source_ip}` : ''))),
         h('span', null,
           d.approved ? null : button('Одобрить', { kind: 'primary', size: 'sm', ariaLabel: `Одобрить устройство для ${d.resource}`, onClick: () => act(() => post(`/portal/activesync/${d.id}/approve`), 'Устройство одобрено') }),
           button(d.approved ? 'Отозвать' : 'Отказать', { kind: 'ghost', size: 'sm', onClick: () => confirmDialog({

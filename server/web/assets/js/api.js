@@ -78,7 +78,7 @@ export async function api(path, { method = 'GET', body, query, signal, pow } = {
     }
     const err = new ApiError(res.status, data && data.message ? data : { code: 'http', message: `Сервер ответил ошибкой ${res.status}` });
     // 401 на шагах входа — обычный ответ формы, а не потеря сессии
-    if (res.status === 401 && !/^\/(auth\/|portal\/(login|mfa|password))/.test(path) && onUnauthorized) onUnauthorized(err);
+    if (res.status === 401 && !/^\/(auth\/|portal\/(login|mfa|password|first|kerberos))/.test(path) && onUnauthorized) onUnauthorized(err);
     throw err;
   }
   return data;

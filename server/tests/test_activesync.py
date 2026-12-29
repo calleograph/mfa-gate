@@ -8,7 +8,7 @@ import base64
 import json
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import quote, unquote
 
@@ -115,7 +115,7 @@ def world(monkeypatch):
     async def lock_user(_session, found):
         return "locked" if getattr(found, "locked", False) else None if found.status == "active" else "user_disabled"
 
-    async def trim(_session, _user):
+    async def trim(_session, _user, _ip):
         return None
 
     monkeypatch.setattr(authflow, "lock_user", lock_user)
@@ -292,3 +292,33 @@ async def test_locked_or_foreign_login_is_refused(world, change, login):
     status, _, _ = await webgate.check_activesync(FakeSession(app, SimpleNamespace(approved_at=1)), str(app.resource_id),
                                                   "/Microsoft-Server-ActiveSync?Cmd=Sync&DeviceId=ABC123", basic(login), "198.51.100.7")
     assert status == 403
+
+
+def test_stranger_cannot_push_out_the_employees_waiting_phone():
+    now = datetime.now(UTC)
+
+    def row(ip, minutes):
+        return SimpleNamespace(source_ip=ip, created_at=now - timedelta(minutes=minutes))
+
+    phone = row("192.0.2.1", 30)
+    flood = [row("198.51.100.7", i) for i in range(10)]
+    dropped = webgate.stale_pending([phone, *flood], "198.51.100.7", now)
+    assert phone not in dropped and len(flood) - len([r for r in dropped if r in flood]) == webgate.AS_PENDING - 1
+    many = [row(f"203.0.113.{a}", i) for a in range(1, 6) for i in range(5)]   # переполнение с пяти адресов
+    assert phone not in webgate.stale_pending([phone, *many], "203.0.113.200", now)
+    old = row("192.0.2.2", 60 * 25)
+    assert webgate.stale_pending([old], "192.0.2.1", now) == [old]
+
+
+async def test_windows_short_domain_name(world):
+    directory = SimpleNamespace(base_dn="DC=corp,DC=example,DC=org", netbios="")
+    world.user.directory_id = uuid.uuid4()
+
+    class Session:
+        async def get(self, _model, _id):
+            return directory
+
+    assert await webgate._same_account(Session(), world.user, "CORP\\ivan")
+    assert not await webgate._same_account(Session(), world.user, "OFFICE\\ivan")
+    directory.netbios = "OFFICE"
+    assert await webgate._same_account(Session(), world.user, "OFFICE\\ivan")

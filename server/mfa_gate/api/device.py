@@ -67,16 +67,35 @@ async def max_webhook(request: Request, background: BackgroundTasks, session: As
     return {"ok": True}
 
 
-@router.post("/express", include_in_schema=False)
-async def express_webhook(request: Request, background: BackgroundTasks, session: AsyncSession = Depends(get_session)):
-    """События бота eXpress (BotX). Подлинность — JWT, подписанный секретом бота: без верной подписи — 403."""
+# eXpress (BotX): в настройках бота адрес — <внешний адрес>/api/device/v1/express, CTS сам дописывает /command, /status и /notification/callback
+async def _express_bot(request: Request, session: AsyncSession) -> messenger.Bot:
+    """Подлинность каждого запроса CTS — JWT, подписанный секретом бота: без верной подписи — 401."""
     bot = (await messenger.bots(session)).get("express")
     if bot is None or not messenger.express_authentic(bot, request.headers.get("authorization", "")):
-        raise HTTPException(403, {"code": "forbidden", "message": "Неверная подпись"})
+        raise HTTPException(401, {"code": "forbidden", "message": "Неверная подпись"})
+    return bot
+
+
+@router.post("/express/command", status_code=202, include_in_schema=False)
+async def express_command(request: Request, background: BackgroundTasks, session: AsyncSession = Depends(get_session)):
+    bot = await _express_bot(request, session)
     if event := messenger.parse_express(bot, await request.json()):
         text = await messenger.handle(session, bot, event)
         await session.commit()
         background.add_task(messenger.reply, bot, event, text)
+    return {"result": "accepted"}
+
+
+@router.get("/express/status", include_in_schema=False)
+async def express_status(request: Request, session: AsyncSession = Depends(get_session)):
+    await _express_bot(request, session)
+    return {"status": "ok", "result": {"enabled": True, "status_message": "MFA Gate", "commands": []}}
+
+
+@router.post("/express/notification/callback", status_code=202, include_in_schema=False)
+async def express_callback(request: Request, session: AsyncSession = Depends(get_session)):
+    """Итог доставки от CTS. Нам не нужен: ошибку отправки возвращает сам вызов."""
+    await _express_bot(request, session)
     return {"result": "accepted"}
 
 

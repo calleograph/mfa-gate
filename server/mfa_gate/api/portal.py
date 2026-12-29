@@ -357,6 +357,7 @@ async def saml_login_start(request: Request, session: AsyncSession = Depends(get
     """Вход через внешнего поставщика: браузер уходит к нему. Ответ принимается только в этом браузере (cookie), один раз."""
     if not saml_login.enabled():
         raise HTTPException(404, {"code": "not_found", "message": "Не найдено"})
+    await check_address_rate(session, client_ip(request))   # без входа: каждый заход пишет строку в базу
     if not cookie_secure(request):   # cookie для возврата от поставщика (SameSite=None) браузер принимает только по HTTPS
         raise HTTPException(409, {"code": "https_required", "message": "Вход через организацию работает только по HTTPS"})
     request_id, browser = "_" + secrets.token_hex(20), new_token()
@@ -853,12 +854,21 @@ async def first_password(body: FirstPasswordIn, request: Request, response: Resp
     if gone is None:
         raise HTTPException(401, {"code": "unauthenticated", "message": "Сессия истекла, войдите заново"})
     checked, reason = await authflow.primary(session, user.login, body.password)
-    if reason is None and checked is not None and checked.id == user.id and not await _portal_denied(session, user, request) \
-            and not user.must_change_password:
-        return await _confirmed(session, _open(request, response, session, user, "portal", ip), user, request, method)
-    audit(session, "portal.login", actor=user.login, ip=ip, result="fail", severity="warning", reason=reason or "policy_deny", method=method)
+    kind = "portal"
+    if reason == "password_expired" and checked is not None and await _password_directory(session, checked, "password_change"):
+        kind, reason = "expired", None   # как при обычном входе: фактор уже подтверждён, дальше — новый пароль
+    if not reason and (checked is None or checked.id != user.id):
+        reason = "unknown_user"
+    if not reason and await _portal_denied(session, user, request):
+        reason = "policy_deny"
+    if not reason and user.must_change_password:
+        reason = "password_change_required"
+    if not reason:
+        return await _confirmed(session, _open(request, response, session, user, kind, ip), user, request, method)
+    audit(session, "portal.login", actor=user.login, ip=ip, result="fail", severity="warning", reason=reason, method=method)
     await session.commit()
-    raise HTTPException(401, {"code": "bad_credentials", "message": authflow.GENERIC_PRIMARY})
+    message = {"password_change_required": "Сначала смените временный пароль в панели управления"}.get(reason, authflow.GENERIC_PRIMARY)
+    raise HTTPException(401, {"code": "bad_credentials", "message": message})
 
 
 # --------------------------------------------------------------------------------------------- единый вход на сайты

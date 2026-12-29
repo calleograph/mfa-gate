@@ -1342,7 +1342,7 @@ class OrganizationIn(BaseModel):
     """Меняются только переданные поля."""
     timezone: str | None = Field(None, max_length=64)
     number_match: bool | None = Field(None, description="Телефон спрашивает двузначное число с экрана входа")
-    hide_login: bool | None = Field(None, description="Не писать логин сотрудника в запросах Telegram и MAX")
+    hide_login: bool | None = Field(None, description="Не писать логин сотрудника в запросах Telegram, MAX, eXpress и приложения")
     login_pow: bool | None = Field(None, description="После неудач входа требовать короткую задачу в браузере (от ботов)")
 
     @field_validator("timezone")
@@ -1476,6 +1476,7 @@ class LdapIn(BaseModel):
     enabled: bool = True
     password_change: bool = Field(False, description="Сотрудник меняет свой доменный пароль в кабинете, в том числе истёкший")
     password_reset: bool = Field(False, description="«Не помню пароль»: сброс после подтверждения телефоном или кодом")
+    netbios: str = Field("", max_length=64, pattern=r"^[^\\/@\s]*$", description="Краткое имя домена (ДОМЕН\\логин); пусто — первая часть Base DN")
     kerberos: bool = Field(False, description="Вход в кабинет по учётной записи Windows (билет Kerberos) вместо пароля; второй фактор остаётся")
     kerberos_realm: str = Field("", max_length=255, description="Область домена, например CORP.EXAMPLE.ORG: билеты из других областей отклоняются")
     kerberos_keytab: str | None = Field(None, max_length=65536, description="keytab службы HTTP/<имя> в base64. Пусто при изменении — оставить прежний")

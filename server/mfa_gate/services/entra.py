@@ -31,7 +31,7 @@ CLOCK_SKEW = 60
 TOKEN_SECONDS = 120   # Entra обрывает попытку примерно через пять минут после перенаправления
 ACR = "possessionorinherence"
 # способы кабинета → amr Entra; первый фактор (пароль Entra) — знание, все эти способы — владение, поэтому тип отличается
-AMR = {"totp": "otp", "backup_code": "otp", "sms": "sms", "push": "swk", "telegram": "swk", "max": "swk", "webauthn": "fido"}
+AMR = {"totp": "otp", "backup_code": "otp", "sms": "sms", "push": "swk", "telegram": "swk", "max": "swk", "express": "swk", "webauthn": "fido"}
 # shortcut: ключи арендатора кэшируются в памяти процесса на час; при нескольких экземплярах каждый запрашивает их сам
 
 

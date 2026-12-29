@@ -422,6 +422,7 @@ function ldapForm(ctx, d, reload, diagnose) {
     { name: 'nested_groups', type: 'switch', label: 'Учитывать вложенные группы', default: true },
     { name: 'password_change', type: 'switch', label: 'Смена пароля в личном кабинете', hint: 'Сотрудник после подтверждения входа меняет свой доменный пароль, в том числе истёкший. Нужно шифрование.' },
     { name: 'password_reset', type: 'switch', label: 'Сброс забытого пароля', hint: 'На странице входа появится «Не помню пароль»: сотрудник подтверждает себя телефоном или кодом и задаёт новый пароль. Учётной записи домена нужны права «Сброс пароля» и запись lockoutTime. Для администраторов сброс всегда закрыт.' },
+    { name: 'netbios', label: 'Краткое имя домена', mono: true, half: true, placeholder: 'CORP', hint: 'То, что пишут перед обратной чертой: ДОМЕН\\логин. Пусто — первая часть Base DN. Нужно для почты ActiveSync.' },
     { name: 'kerberos', type: 'switch', label: 'Вход в кабинет по учётной записи Windows', hint: 'Сотрудник на доменном компьютере входит без пароля; второй фактор спрашивается как обычно. Нужен keytab ниже. Настройка службы — в вики, раздел «Вход по Kerberos».' },
     { name: 'kerberos_realm', label: 'Область Kerberos (realm)', mono: true, half: true, placeholder: 'CORP.EXAMPLE.ORG', hint: 'Обычно имя домена прописными буквами. Билеты из других областей отклоняются.' },
     { type: 'node', node: keytabField },
