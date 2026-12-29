@@ -3,7 +3,7 @@
      Внутри — тот же установщик NSIS (/S), поэтому служба и драйвер ставятся как в exe.
      OpenVPN должен стоять заранее: его установщик нельзя запустить из MSI (Windows Installer занят). -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="MFA Gate VPN" Manufacturer="MFA Gate" Version="$(var.Version)" UpgradeCode="423ad00d-d1d8-4a05-95eb-a61e5202e26e" Scope="perMachine" Compressed="yes">
+  <Package Name="MFA Gate VPN" Manufacturer="MFA Gate" Version="$(var.Version)" UpgradeCode="423ad00d-d1d8-4a05-95eb-a61e5202e26e" Scope="perMachine" Compressed="yes" Language="1049" Codepage="1251">
     <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия MFA Gate VPN." />
     <MediaTemplate EmbedCab="yes" />
 

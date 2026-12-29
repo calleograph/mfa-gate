@@ -3,7 +3,7 @@
      Ключ (KEY) скрыт в журнале msiexec. Без URL и KEY ставится только файл; настройка — mfa-gate-login setup.
      Установка с неверным ключом откатывается: проверка связи — то же, что у setup. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="MFA Gate — вход в Windows" Manufacturer="MFA Gate" Version="$(var.Version)" UpgradeCode="333a02e2-1515-4807-9f3b-648dc9c018cb" Scope="perMachine" Compressed="yes">
+  <Package Name="MFA Gate — вход в Windows" Manufacturer="MFA Gate" Version="$(var.Version)" UpgradeCode="333a02e2-1515-4807-9f3b-648dc9c018cb" Scope="perMachine" Compressed="yes" Language="1049" Codepage="1251">
     <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия MFA Gate — вход в Windows." />
     <MediaTemplate EmbedCab="yes" />
 
