@@ -70,7 +70,7 @@ jobs:
           $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
           wix extension add -g WixToolset.Util.wixext/5.0.2
           $v = (Get-Content VERSION -Raw).Trim()
-          wix build -arch x64 -d "Version=$v" -d "Exe=$((Get-Item dist/*-windows.exe).FullName)" -o "dist/mfa-gate-login-$v-windows.msi" agents/windows/login.wxs
+          wix build -arch x64 -ext WixToolset.Util.wixext -d "Version=$v" -d "Exe=$((Get-Item dist/*-windows.exe).FullName)" -o "dist/mfa-gate-login-$v-windows.msi" agents/windows/login.wxs
       - name: MSI — установка с неверным и верным ключом, журнал без ключа, удаление
         shell: pwsh
         run: ./agents/windows/check-msi.ps1 -Msi (Get-Item dist/*.msi).FullName

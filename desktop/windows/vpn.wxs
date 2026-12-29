@@ -2,7 +2,7 @@
 <!-- MSI программы VPN для групповых политик: msiexec /i mfa-gate-vpn-<версия>-windows.msi /qn.
      Внутри — тот же установщик NSIS (/S), поэтому служба и драйвер ставятся как в exe.
      OpenVPN должен стоять заранее: его установщик нельзя запустить из MSI (Windows Installer занят). -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="MFA Gate VPN" Manufacturer="MFA Gate" Version="$(var.Version)" UpgradeCode="423ad00d-d1d8-4a05-95eb-a61e5202e26e" Scope="perMachine" Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия MFA Gate VPN." />
     <MediaTemplate EmbedCab="yes" />
@@ -26,10 +26,12 @@
       <ComponentRef Id="NsisSetup" />
     </Feature>
 
-    <util:WixQuietExec Id="VpnSetup" Command="&quot;[SETUPDIR]setup.exe&quot; /S" />
-    <Custom Action="VpnSetup" After="InstallFiles" Condition="NOT REMOVE" />
+    <SetProperty Id="VpnSetup" Value="&quot;[SETUPDIR]setup.exe&quot; /S" Before="VpnSetup" Sequence="execute" Condition="NOT REMOVE" />
+    <CustomAction Id="VpnSetup" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence><Custom Action="VpnSetup" After="InstallFiles" Condition="NOT REMOVE" /></InstallExecuteSequence>
 
-    <util:WixQuietExec Id="VpnUninstall" Command="&quot;[ProgramFiles64Folder]MFA Gate VPN\Uninstall MFA Gate VPN.exe&quot; /S" />
-    <Custom Action="VpnUninstall" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot;" />
+    <SetProperty Id="VpnUninstall" Value="&quot;[ProgramFiles64Folder]MFA Gate VPN\Uninstall MFA Gate VPN.exe&quot; /S" Before="VpnUninstall" Sequence="execute" Condition="REMOVE = &quot;ALL&quot;" />
+    <CustomAction Id="VpnUninstall" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence><Custom Action="VpnUninstall" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot;" /></InstallExecuteSequence>
   </Package>
 </Wix>

@@ -60,7 +60,7 @@ jobs:
           export PATH="$HOME/.dotnet/tools:$PATH"
           wix extension add -g WixToolset.Util.wixext/5.0.2
           v="$(tr -d '[:space:]' < ../VERSION)"
-          wix build -arch x64 -d Version="$v" -d Setup="$PWD/release/mfa-gate-vpn-$v-windows.exe" -o "release/mfa-gate-vpn-$v-windows.msi" windows/vpn.wxs
+          wix build -arch x64 -ext WixToolset.Util.wixext -d Version="$v" -d Setup="$PWD/release/mfa-gate-vpn-$v-windows.exe" -o "release/mfa-gate-vpn-$v-windows.msi" windows/vpn.wxs
       - name: "Windows — MSI: установка, служба, удаление"
         if: matrix.os == 'windows'
         shell: pwsh
