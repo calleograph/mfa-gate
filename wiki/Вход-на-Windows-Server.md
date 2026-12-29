@@ -29,7 +29,7 @@
 5. Выполните:
 
 ```powershell
-.\mfa-gate-login-0.10.0-windows.exe setup --url https://mfa.example.org --key КЛЮЧ --skip-users CORP\adm-reserve
+.\mfa-gate-login-0.11.0-windows.exe setup --url https://mfa.example.org --key КЛЮЧ --skip-users CORP\adm-reserve
 ```
 
 **Что увидите:** «Готово: вход по удалённому рабочему столу требует второй фактор».

@@ -53,6 +53,18 @@ jobs:
         if: matrix.os == 'windows'
         shell: pwsh
         run: ./windows/check.ps1
+      - name: Windows — MSI для групповых политик (WiX)
+        if: matrix.os == 'windows'
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          export PATH="$HOME/.dotnet/tools:$PATH"
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+          v="$(tr -d '[:space:]' < ../VERSION)"
+          wix build -arch x64 -ext WixToolset.Util.wixext -d Version="$v" -d Setup="$PWD/release/mfa-gate-vpn-$v-windows.exe" -o "release/mfa-gate-vpn-$v-windows.msi" windows/vpn.wxs
+      - name: "Windows — MSI: установка, служба, удаление"
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: ./windows/check-msi.ps1 -Msi (Get-Item release/*.msi).FullName -OpenVpnMsi bin/openvpn.msi
 
       - name: Linux — сборка
         if: matrix.os == 'linux'
@@ -92,4 +104,5 @@ jobs:
             desktop/release/*.exe
             desktop/release/*.deb
             desktop/release/*.pkg
+            desktop/release/*.msi
           if-no-files-found: error

@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8080"   # внутренний адрес портала сотрудника и панели (/admin/)
     device_url: str = ""          # внешний адрес Device API для телефонов (в QR привязки); пусто — как public_url
     server_name: str = "MFA Gate"
-    version: str = "0.10.0"
+    version: str = "0.11.0"
 
     # сколько ждать ответа на push; шлюзу нужен RADIUS-таймаут больше этого значения (рекомендуется >= 60 с)
     push_timeout: int = 45
@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     # первая регистрация фактора в портале по одному паролю: только из этих сетей и для этих групп (пусто — без ограничения)
     portal_enroll_networks: str = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
     portal_enroll_groups: str = ""
+    # вход в кабинет: сначала логин и подтверждение (телефон или код), потом пароль; вход «пароль первым» тогда закрыт
+    portal_mfa_first: bool = False
     admin_session_minutes: int = 30
     cookie_secure: str = "auto"   # auto — Secure, если запрос пришёл по HTTPS (в том числе через reverse proxy); true | false
     admin_networks: str = ""      # из каких сетей открывается панель; пусто — из любых (ограничивает прокси или межсетевой экран)
@@ -52,6 +54,12 @@ class Settings(BaseSettings):
     vpn_host: str = ""            # внешний адрес, к которому подключаются клиенты; попадает в профиль
     vpn_port: int = 1194
     vpn_proto: Literal["udp", "tcp"] = "udp"
+
+    # вход в кабинет через внешний SAML 2.0 поставщик (services/saml_login.py): пустые поля — выключен; пароль проверяет поставщик, второй фактор нет
+    portal_saml_idp_entity_id: str = ""
+    portal_saml_idp_sso_url: str = ""
+    portal_saml_idp_cert: str = ""        # сертификат подписи поставщика, base64 без заголовков (как в его метаданных)
+    portal_saml_login_attribute: str = ""   # атрибут с логином сотрудника; пусто — NameID
 
     # веб-шлюз к внутренним сайтам (docs/adr/0023); пустой адрес — выключен
     key_domain: str = ""          # общий домен ключей безопасности для внутреннего и внешнего адресов: example.org; пусто — у каждого адреса свои
@@ -69,10 +77,11 @@ class Settings(BaseSettings):
     push_hms_client_secret: str = ""
     push_unifiedpush_hosts: str = ""      # разрешённые хосты распределителей UnifiedPush, через запятую; пусто — выключено
 
-    # Telegram и MAX (services/messenger.py): токены задаются в панели
+    # Telegram, MAX и eXpress (services/messenger.py): токены и адрес CTS задаются в панели
     messenger_proxy: str = ""     # HTTP-прокси до мессенджеров, если прямого доступа нет: http://proxy.example.org:3128
     telegram_api: str = "https://api.telegram.org"
     max_api: str = "https://platform-api2.max.ru"
+    express_api: str = ""         # BotX API eXpress; пусто — https://<адрес CTS из панели> (в тестах — поддельный сервер)
 
     audit_retention_days: int = 365
     auth_request_retention_days: int = 180

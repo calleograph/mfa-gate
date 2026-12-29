@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import csv
 import io
 import ipaddress
@@ -22,12 +23,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session, sessionmaker
-from ..models import (AdminSession, ApiClient, AuditEvent, AuthRequest, Device, Group, Heartbeat, LdapDirectory, MessengerLink, OneTimeToken, Policy,
-                      RadiusClient, Resource, SecurityKey, Setting, SsoApp, TotpFactor, User)
+from ..models import (ActiveSyncDevice, AdminSession, ApiClient, AuditEvent, AuthRequest, Device, EntraEam, Group, Heartbeat, LdapDirectory, MessengerLink,
+                      OneTimeToken, Policy, RadiusClient, Resource, SecurityKey, Setting, SsoApp, TotpFactor, User)
 from ..radius.packet import REPLY_ATTRIBUTES, parse_reply_attribute
 from ..security import totp
 from ..security.crypto import b64url, box, hash_password, new_token, sha256_hex
-from ..services import authflow, desk, events, messenger, sms, sso, vpn, webgate
+from ..services import authflow, desk, events, kerberos, messenger, sms, sso, vpn, webgate
 from ..services.audit import audit
 from ..services.notify import NO_FACTOR
 from ..services.policy import METHODS, Decision, norm_name, parse_ip, requires_both
@@ -617,6 +618,35 @@ async def revoke_device(device_id: uuid.UUID, p: Principal = Depends(need("devic
     return device_out(device)
 
 
+@router.get("/users/{user_id}/activesync", tags=["devices"])
+async def list_activesync(user_id: uuid.UUID, p: Principal = Depends(need("devices:read", scoped=True)), session: AsyncSession = Depends(get_session)):
+    user = await _own(session, p, user_id)
+    rows = (await session.execute(select(ActiveSyncDevice, Resource.name).join(Resource, Resource.id == ActiveSyncDevice.resource_id)
+                                  .where(ActiveSyncDevice.user_id == user.id).order_by(ActiveSyncDevice.created_at.desc()))).all()
+    return {"items": [webgate.activesync_out(row, name) for row, name in rows]}
+
+
+@router.post("/users/{user_id}/activesync/{device_id}/approve", tags=["devices"])
+async def approve_activesync(user_id: uuid.UUID, device_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)),
+                             session: AsyncSession = Depends(get_session)):
+    user = await _admin_target(session, p, user_id)
+    device = _404(await webgate.owned_activesync(session, user, device_id))
+    device.approved_at = datetime.now(UTC)
+    audit(session, "activesync.approved", actor=p.name, target=str(device.id), ip=p.ip, via="panel")
+    await session.commit()
+    return webgate.activesync_out(device, (await session.get(Resource, device.resource_id)).name)
+
+
+@router.delete("/users/{user_id}/activesync/{device_id}", tags=["devices"], status_code=204)
+async def remove_activesync(user_id: uuid.UUID, device_id: uuid.UUID, p: Principal = Depends(need("devices:write", scoped=True)),
+                            session: AsyncSession = Depends(get_session)):
+    user = await _admin_target(session, p, user_id)
+    device = _404(await webgate.owned_activesync(session, user, device_id))
+    await session.delete(device)
+    audit(session, "activesync.removed", actor=p.name, target=str(device_id), ip=p.ip, severity="warning", via="panel")
+    await session.commit()
+
+
 # -------------------------------------------------------------------------------------------------------- группы
 def reply_lines(lines: list[str]) -> list[str]:
     return ["=".join(parse_reply_attribute(line)) for line in lines if line.strip()]
@@ -718,6 +748,7 @@ class GatewaySettings(BaseModel):
     send_user: bool = Field(False, description="Передавать сайту логин, имя, почту и группы (X-Remote-User, X-Remote-Name, X-Remote-Email, X-Remote-Groups)")
     paths: list[str] = Field([], max_length=50, description="Доступны только эти разделы: /owa/*; пусто — весь сайт")
     open_paths: list[str] = Field([], max_length=50, description="Разделы без входа и второго фактора: /webhook/*")
+    activesync: bool = Field(False, description="Почта ActiveSync (/Microsoft-Server-ActiveSync): без входа в браузере, пускать только одобренные устройства")
     session_hours: int = Field(8, ge=1, le=168, description="Через сколько часов войти заново")
 
     _upstream = field_validator("upstream")(webgate.check_upstream)
@@ -1239,7 +1270,7 @@ class PolicyIn(BaseModel):
     groups: list[str] = []
     exclude_groups: list[str] = []
     action: Literal["mfa", "allow", "deny"] = "mfa"
-    methods: list[Literal["push", "telegram", "max", "totp", "sms", "webauthn"]] = ["push", "telegram", "max", "totp", "webauthn"]
+    methods: list[Literal["push", "telegram", "max", "express", "totp", "sms", "webauthn"]] = ["push", "telegram", "max", "totp", "webauthn"]
     on_unavailable: Literal["deny", "allow"] = "deny"
     networks: list[str] = Field([], max_length=100, description="Сети сотрудника, CIDR; пусто — любые")
     devices: list[str] = Field([], max_length=100, description="Calling-Station-Id из RADIUS: MAC или имя; пусто — любые. Значение присылает клиент, его можно подделать")
@@ -1311,7 +1342,8 @@ class OrganizationIn(BaseModel):
     """Меняются только переданные поля."""
     timezone: str | None = Field(None, max_length=64)
     number_match: bool | None = Field(None, description="Телефон спрашивает двузначное число с экрана входа")
-    hide_login: bool | None = Field(None, description="Не писать логин сотрудника в запросах Telegram и MAX")
+    hide_login: bool | None = Field(None, description="Не писать логин сотрудника в запросах Telegram, MAX, eXpress и приложения")
+    login_pow: bool | None = Field(None, description="После неудач входа требовать короткую задачу в браузере (от ботов)")
 
     @field_validator("timezone")
     @classmethod
@@ -1328,6 +1360,7 @@ async def get_organization(_: Principal = Depends(need("policies:read", scoped=T
     zone = await organization_timezone(session)
     return {"timezone": zone.key, "now": datetime.now(zone).isoformat(), "number_match": await authflow.number_match(session),
             "hide_login": await authflow.organization_flag(session, "hide_login"),
+            "login_pow": await authflow.organization_flag(session, "login_pow"),
             "old_phones": await session.scalar(select(func.count()).select_from(Device).where(Device.status == "active", ~Device.number_match)),
             "timezones": sorted({zone.key, "UTC"} | {z for z in available_timezones() if "/" in z and not z.startswith("Etc/")})}
 
@@ -1343,6 +1376,41 @@ async def put_organization(body: OrganizationIn, p: Principal = Depends(need("po
     audit(session, "organization.updated", actor=p.name, ip=p.ip, severity="warning", **changes)
     await session.commit()
     return changes
+
+
+class EntraIn(BaseModel):
+    """Вход через Microsoft Entra ID как второй фактор. Выключено, пока не включено явно."""
+    enabled: bool = False
+    tenant_id: str = Field("", max_length=36, pattern=r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$",
+                           description="Арендатор Entra (GUID)")
+    client_id: str = Field("", max_length=36, pattern=r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$",
+                           description="Application (client) ID приложения MFA Gate в Entra (GUID)")
+    match_claim: Literal["preferred_username", "upn"] = Field("preferred_username", description="Какой claim подсказки сравнивать")
+    match_field: Literal["login", "email"] = Field("email", description="Какое поле сотрудника должно совпасть точно")
+
+
+def entra_out(cfg: EntraEam | None) -> dict:
+    if cfg is None:
+        return EntraIn().model_dump() | {"configured": False}
+    return {"enabled": cfg.enabled, "tenant_id": cfg.tenant_id, "client_id": cfg.client_id, "match_claim": cfg.match_claim,
+            "match_field": cfg.match_field, "configured": bool(cfg.tenant_id and cfg.client_id)}
+
+
+@router.get("/entra-eam", tags=["sso"])
+async def get_entra_eam(_: Principal = Depends(need("resources:read")), session: AsyncSession = Depends(get_session)):
+    return entra_out(await session.get(EntraEam, 1))
+
+
+@router.put("/entra-eam", tags=["sso"])
+async def put_entra_eam(body: EntraIn, p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
+    row = await session.get(EntraEam, 1) or EntraEam(id=1)
+    values = body.model_dump() | {"tenant_id": body.tenant_id.lower(), "client_id": body.client_id.lower()}
+    for key, value in values.items():
+        setattr(row, key, value)
+    session.add(row)
+    audit(session, "sso.entra_eam", actor=p.name, ip=p.ip, severity="warning", **values)
+    await session.commit()
+    return entra_out(row)
 
 
 @router.get("/policies", tags=["policies"])
@@ -1408,6 +1476,10 @@ class LdapIn(BaseModel):
     enabled: bool = True
     password_change: bool = Field(False, description="Сотрудник меняет свой доменный пароль в кабинете, в том числе истёкший")
     password_reset: bool = Field(False, description="«Не помню пароль»: сброс после подтверждения телефоном или кодом")
+    netbios: str = Field("", max_length=64, pattern=r"^[^\\/@\s]*$", description="Краткое имя домена (ДОМЕН\\логин); пусто — первая часть Base DN")
+    kerberos: bool = Field(False, description="Вход в кабинет по учётной записи Windows (билет Kerberos) вместо пароля; второй фактор остаётся")
+    kerberos_realm: str = Field("", max_length=255, description="Область домена, например CORP.EXAMPLE.ORG: билеты из других областей отклоняются")
+    kerberos_keytab: str | None = Field(None, max_length=65536, description="keytab службы HTTP/<имя> в base64. Пусто при изменении — оставить прежний")
 
     @field_validator("hosts")
     @classmethod
@@ -1419,8 +1491,8 @@ class LdapIn(BaseModel):
 
 
 def ldap_out(d: LdapDirectory) -> dict:
-    data = {c.name: getattr(d, c.name) for c in LdapDirectory.__table__.columns if c.name not in ("bind_password_enc",)}
-    data.update(id=str(d.id), created_at=_dt(d.created_at), has_bind_password=bool(d.bind_password_enc))
+    data = {c.name: getattr(d, c.name) for c in LdapDirectory.__table__.columns if c.name not in ("bind_password_enc", "kerberos_keytab_enc")}
+    data.update(id=str(d.id), created_at=_dt(d.created_at), has_bind_password=bool(d.bind_password_enc), has_kerberos_keytab=bool(d.kerberos_keytab_enc))
     return data
 
 
@@ -1437,12 +1509,27 @@ async def _save_ldap(directory: LdapDirectory, body: LdapIn) -> None:
             ("password_reset", body.password_reset and not body.bind_dn.strip(), "Укажите учётную запись домена: пароль сбрасывает она")):
         if bad:
             raise HTTPException(422, {"code": "validation", "message": message, "fields": [{"field": name, "message": message}]})
-    values = body.model_dump(exclude={"bind_password"})
+    keytab = None
+    if body.kerberos_keytab:
+        try:
+            keytab = base64.b64decode(body.kerberos_keytab, validate=True)
+            kerberos.check_keytab(keytab)
+        except (ValueError, kerberos.KerberosError):
+            raise HTTPException(422, {"code": "validation", "message": "Файл keytab не подходит: нужен keytab службы HTTP с шифрованием, которое принимает домен",
+                                      "fields": [{"field": "kerberos_keytab", "message": "Файл keytab не подходит"}]}) from None
+    for name, missing, message in (("kerberos_realm", body.kerberos and not body.kerberos_realm.strip(), "Укажите область домена (realm)"),
+                                   ("kerberos_keytab", body.kerberos and keytab is None and not directory.kerberos_keytab_enc, "Загрузите keytab службы HTTP")):
+        if missing:
+            raise HTTPException(422, {"code": "validation", "message": message, "fields": [{"field": name, "message": message}]})
+    values = body.model_dump(exclude={"bind_password", "kerberos_keytab"})
     values["allowed_groups"] = [g.strip() for g in body.allowed_groups if g.strip()]
+    values["kerberos_realm"] = body.kerberos_realm.strip().upper() or None
     for k, v in values.items():
         setattr(directory, k, v)
     if body.bind_password:
         directory.bind_password_enc = box().encrypt(body.bind_password, aad=b"ldap:" + str(directory.id).encode())
+    if keytab is not None:
+        directory.kerberos_keytab_enc = box().encrypt(body.kerberos_keytab, aad=b"krb:" + str(directory.id).encode())
 
 
 @router.get("/ldap", tags=["ldap"])
@@ -1470,7 +1557,7 @@ async def update_ldap(directory_id: uuid.UUID, body: LdapIn, p: Principal = Depe
         raise HTTPException(422, {"code": "bind_password_required", "message": message, "fields": [{"field": "bind_password", "message": message}]})
     await _save_ldap(directory, body)
     audit(session, "ldap.updated", actor=p.name, target=directory.name, ip=p.ip, encryption=body.encryption, verify_tls=body.verify_tls,
-          password_change=body.password_change, password_reset=body.password_reset,
+          password_change=body.password_change, password_reset=body.password_reset, kerberos=body.kerberos,
           severity="warning" if body.encryption == "none" or not body.verify_tls else "info")
     await session.commit()
     return ldap_out(directory)
@@ -1724,7 +1811,9 @@ async def vpn_profile(_: Principal = Depends(need("resources:read")), session: A
 
 # --------------------------------------------------------------------------------------------- Telegram и MAX
 class MessengerIn(BaseModel):
-    token: str = Field(min_length=10, max_length=256, pattern=r"^[A-Za-z0-9_:.-]+$", description="Токен бота")
+    token: str = Field(min_length=10, max_length=256, pattern=r"^[A-Za-z0-9_:.-]+$", description="Токен бота; для eXpress — секретный ключ бота")
+    host: str = Field("", max_length=253, pattern=r"^[A-Za-z0-9.-]*$", description="eXpress: адрес сервера CTS, например cts.example.org")
+    bot_id: str = Field("", max_length=36, description="eXpress: идентификатор бота (UUID)")
 
 
 @router.get("/messengers", tags=["messengers"])
@@ -1742,11 +1831,21 @@ async def list_messengers(_: Principal = Depends(need("resources:read")), sessio
 
 
 @router.put("/messengers/{kind}", tags=["messengers"])
-async def set_messenger(kind: Literal["telegram", "max"], body: MessengerIn, p: Principal = Depends(need("resources:write")),
+async def set_messenger(kind: Literal["telegram", "max", "express"], body: MessengerIn, p: Principal = Depends(need("resources:write")),
                         session: AsyncSession = Depends(get_session)):
-    """Подключает бота: токен проверяется обращением к мессенджеру."""
+    """Подключает бота: токен проверяется обращением к мессенджеру. eXpress присылает события на адрес сервера — только по HTTPS."""
+    if kind == "express":
+        if not settings().device_url.startswith("https://"):
+            raise HTTPException(422, {"code": "bot_unavailable", "message": "Для eXpress нужен внешний адрес сервера по HTTPS — раздел «Настройки → Адреса»."})
+        try:
+            uuid.UUID(body.bot_id)
+        except ValueError:
+            raise HTTPException(422, {"code": "bot_unavailable", "message": "Идентификатор бота — UUID",
+                                      "fields": [{"field": "bot_id", "message": "Нужен UUID"}]}) from None
+        if not body.host:
+            raise HTTPException(422, {"code": "bot_unavailable", "message": "Укажите адрес сервера CTS", "fields": [{"field": "host", "message": "Нужен адрес сервера"}]})
     try:
-        bot = await messenger.identify(kind, body.token)
+        bot = await messenger.identify(kind, body.token, body.host, body.bot_id)
     except messenger.MessengerError as exc:
         message = "Мессенджер не принял токен. Скопируйте его ещё раз" if exc.final else f"{exc}. Проверьте доступ сервера к мессенджеру"
         raise HTTPException(422, {"code": "bot_unavailable", "message": message, "fields": [{"field": "token", "message": message}]}) from None
@@ -1758,7 +1857,7 @@ async def set_messenger(kind: Literal["telegram", "max"], body: MessengerIn, p: 
 
 
 @router.delete("/messengers/{kind}", tags=["messengers"], status_code=204)
-async def delete_messenger(kind: Literal["telegram", "max"], p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
+async def delete_messenger(kind: Literal["telegram", "max", "express"], p: Principal = Depends(need("resources:write")), session: AsyncSession = Depends(get_session)):
     """Выключает способ. Привязки сотрудников остаются: после повторного подключения того же бота они снова действуют."""
     await messenger.save(session, None, kind)
     audit(session, "messenger.disabled", actor=p.name, target=kind, ip=p.ip, severity="warning")

@@ -115,8 +115,10 @@ private fun RequestCard(p: Pending, now: Long, onClick: () -> Unit) {
                     Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 }
             }
-            Text("${r.login} · ${p.account.host}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            listOfNotNull(r.sourceIp, r.client, r.location).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
+            listOfNotNull(r.login.ifBlank { null }, p.account.host).joinToString(" · ").let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            listOfNotNull(r.sourceIp, r.device, r.client, r.location).distinct().joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
                 Text(it, style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -142,7 +144,7 @@ fun RequestScreen(vm: RequestViewModel, onBack: () -> Unit) {
                 Modifier.padding(pad), "Готово", onBack,
             )
             is RequestViewModel.State.Ready -> RequestDetails(s.account, s.request, now, busy, message, Modifier.padding(pad)) { d, number ->
-                val subtitle = "${s.request.login} → ${s.request.resource ?: s.account.host}"
+                val subtitle = listOfNotNull(s.request.login.ifBlank { null }, s.request.resource ?: s.account.host).joinToString(" → ")
                 vm.decide(d, number) { sig ->
                     Biometrics.unlockSignature(activity, if (d == Decision.APPROVE) "Подтвердить вход" else "Отклонить вход", subtitle, sig)
                 }
@@ -174,7 +176,8 @@ private fun RequestDetails(a: Account, r: AuthRequest, now: Long, busy: Boolean,
             Panel {
                 InfoRow("Учётная запись", r.login)
                 InfoRow("Ресурс", r.resource)
-                InfoRow("IP-адрес", r.sourceIp, mono = true)
+                InfoRow("IP-адрес", r.sourceIp.takeIf { it != r.device }, mono = true)
+                InfoRow("Устройство", r.device)
                 InfoRow("Место", r.location)
                 InfoRow("Клиент", r.client)
                 InfoRow("Время", formatTime(r.createdAtMillis))
@@ -240,9 +243,9 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                         GlassSurface(shape = MaterialTheme.shapes.medium) {
                             Row(Modifier.padding(Space.l), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                                    Text(r.resource ?: r.login, style = MaterialTheme.typography.titleMedium)
+                                    Text(r.resource ?: r.login.ifBlank { "Вход" }, style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        listOfNotNull(r.login, formatTime(r.createdAtMillis), r.sourceIp).joinToString(" · "),
+                                        listOfNotNull(r.login.ifBlank { null }, formatTime(r.createdAtMillis), r.sourceIp, r.device).distinct().joinToString(" · "),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

@@ -1,18 +1,24 @@
-"""Telegram и MAX как второй фактор: бот организации присылает запрос с кнопками «Подтвердить» и «Отклонить».
+"""Telegram, MAX и eXpress как второй фактор: бот организации присылает запрос с кнопками «Подтвердить» и «Отклонить».
 
 Кто нажал, сообщает сам мессенджер по защищённому соединению с его официальным Bot API; решение принимается только от привязанной учётной
 записи и только на свой запрос. Это слабее телефона с MFA Gate (нет ключа и отпечатка), поэтому способ включает администратор.
 Telegram опрашивает worker. MAX для рабочей эксплуатации требует Webhook на HTTPS: события приходят на внешний адрес Device API;
-без HTTPS работает опрос — только для проверки.
+без HTTPS работает опрос — только для проверки. eXpress (BotX) только присылает события на HTTPS-адрес: события подписаны
+секретом бота (JWT HS256), запросы без верной подписи отклоняются.
 """
 from __future__ import annotations
 
 import asyncio
+import binascii
 import hashlib
 import hmac
+import json
 import logging
 import re
+import secrets
 import ssl
+import time
+from uuid import UUID
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -20,19 +26,19 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import sessionmaker
 from ..models import AuthRequest, Heartbeat, MessengerLink, OneTimeToken, Setting, User
-from ..security.crypto import box, new_token, sha256_hex
+from ..security.crypto import b64url, b64url_decode, box, new_token, sha256_hex
 from . import authflow, cluster, events
 from .audit import audit
 
 log = logging.getLogger("mfa_gate.messenger")
-TITLES = {"telegram": "Telegram", "max": "MAX"}
+TITLES = {"telegram": "Telegram", "max": "MAX", "express": "eXpress"}
 POLL_SECONDS = 25
 LINK_MINUTES = 15
 APPROVE, DENY = "✅ Подтвердить", "⛔ Отклонить"
@@ -53,16 +59,20 @@ class Event:
     name: str
     data: str           # одноразовый код привязки или данные кнопки
     callback: str = ""
+    chat: str = ""      # eXpress: личная переписка, куда отвечать и слать запросы
 
 
 @dataclass
 class Bot:
-    """Настройки одного мессенджера с расшифрованным токеном."""
+    """Настройки одного мессенджера с расшифрованным токеном. У eXpress token — секретный ключ бота, username — его bot_id, host — адрес CTS."""
     kind: str
     token: str
     username: str
+    host: str = ""
 
     def link(self, payload: str) -> str:
+        if self.kind == "express":   # ссылки на бота у eXpress нет: сотрудник пишет боту команду
+            return f"/start {payload}"
         return f"https://t.me/{self.username}?start={payload}" if self.kind == "telegram" else f"https://max.ru/{self.username}?start={payload}"
 
     @property
@@ -74,7 +84,7 @@ class Bot:
 async def bots(session: AsyncSession) -> dict[str, Bot]:
     """Включённые мессенджеры."""
     row = await session.get(Setting, "messengers", populate_existing=True)
-    return {kind: Bot(kind, box().decrypt(v["token_enc"], aad=b"messenger:" + kind.encode()), v["username"])
+    return {kind: Bot(kind, box().decrypt(v["token_enc"], aad=b"messenger:" + kind.encode()), v["username"], v.get("host", ""))
             for kind, v in (row.value if row else {}).items() if kind in TITLES}
 
 
@@ -83,7 +93,7 @@ async def save(session: AsyncSession, bot: Bot | None, kind: str) -> None:
     value = dict(row.value) if row else {}
     value.pop(kind, None)
     if bot:
-        value[kind] = {"username": bot.username, "token_enc": box().encrypt(bot.token, aad=b"messenger:" + kind.encode())}
+        value[kind] = {"username": bot.username, "host": bot.host, "token_enc": box().encrypt(bot.token, aad=b"messenger:" + kind.encode())}
     stmt = insert(Setting).values(key="messengers", value=value)
     await session.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": stmt.excluded.value}))
 
@@ -102,23 +112,66 @@ def http_client(kind: str, read: float = 10) -> httpx.AsyncClient:
                              verify=_max_tls() if kind == "max" else True)
 
 
-async def _call(http: httpx.AsyncClient, bot: Bot, method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:
+def _express_base(bot: Bot) -> str:
+    return settings().express_api.rstrip("/") or f"https://{bot.host}"
+
+
+def _express_jwt(bot: Bot) -> str:
+    """Токен для вызовов BotX: JWT HS256 (версия 2), подписанный секретом бота: iss — bot_id, aud — адрес CTS."""
+    now = int(time.time())
+    return _jwt_hs256({"iss": bot.username, "aud": bot.host, "iat": now, "nbf": now, "exp": now + 60, "jti": secrets.token_hex(12), "version": 2}, bot.token)
+
+
+def _jwt_hs256(claims: dict, key: str) -> str:
+    head = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    body = b64url(json.dumps(claims, separators=(",", ":")).encode())
+    return f"{head}.{body}.{b64url(hmac.new(key.encode(), f'{head}.{body}'.encode(), hashlib.sha256).digest())}"
+
+
+def express_authentic(bot: Bot, authorization: str) -> bool:
+    """Запрос пришёл от CTS, который знает секрет бота: подпись, bot_id в iss, адрес CTS в aud и срок. Любая ошибка — отказ."""
+    try:
+        head, body, sig = authorization.split()[-1].split(".")
+        if json.loads(b64url_decode(head)).get("alg") != "HS256":   # «none» и другие алгоритмы не принимаем
+            return False
+        expected = hmac.new(bot.token.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, b64url_decode(sig)):
+            return False
+        claims, now = json.loads(b64url_decode(body)), time.time()
+        return (claims.get("version") == 2 and str(claims.get("iss", "")).lower() == bot.username.lower() and claims.get("aud") == bot.host
+                and isinstance(claims.get("exp"), (int, float)) and now < claims["exp"] + 1 and claims.get("nbf", 0) <= now + 1)
+    except (IndexError, ValueError, TypeError, AttributeError, binascii.Error):
+        return False
+
+
+async def _call(http: httpx.AsyncClient, bot: Bot, method: str, path: str, params: dict | None = None, body: dict | None = None,
+                auth: bool = True) -> dict:
     cfg = settings()
     telegram = bot.kind == "telegram"
-    url = f"{cfg.telegram_api.rstrip('/')}/bot{bot.token}/{path}" if telegram else f"{cfg.max_api.rstrip('/')}/{path}"
+    if bot.kind == "express":
+        url, headers = _express_base(bot) + path, ({"Authorization": f"Bearer {_express_jwt(bot)}"} if auth else None)
+    else:
+        url = f"{cfg.telegram_api.rstrip('/')}/bot{bot.token}/{path}" if telegram else f"{cfg.max_api.rstrip('/')}/{path}"
+        headers = None if telegram else {"Authorization": bot.token}
     try:
-        resp = await http.request(method, url, params=params, json=body, headers=None if telegram else {"Authorization": bot.token})
+        resp = await http.request(method, url, params=params, json=body, headers=headers)
         data = resp.json()
     except (httpx.HTTPError, ValueError) as exc:   # текст ошибки httpx содержит адрес, а в нём токен Telegram — наружу только тип
         raise MessengerError(f"{TITLES[bot.kind]} не отвечает ({type(exc).__name__})") from None
-    if resp.status_code >= 400 or data.get("ok") is False or data.get("success") in (False, "false"):
-        reason = str(data.get("description") or data.get("message") or resp.status_code)[:200]
+    if resp.status_code >= 400 or data.get("ok") is False or data.get("success") in (False, "false") or (bot.kind == "express" and data.get("status") != "ok"):
+        reason = str(data.get("description") or data.get("message") or data.get("reason") or resp.status_code)[:200]
         raise MessengerError(f"{TITLES[bot.kind]}: {reason}", final=resp.status_code in (400, 401, 403, 404))
     return data["result"] if telegram and "result" in data else data
 
 
-async def identify(kind: str, token: str) -> Bot:
-    """Проверка токена: имя бота нужно для ссылки привязки."""
+async def identify(kind: str, token: str, host: str = "", bot_id: str = "") -> Bot:
+    """Проверка токена: имя бота нужно для ссылки привязки. eXpress: секрет проверяется подписью bot_id, которую BotX принимает только от знающего секрет."""
+    if kind == "express":
+        bot = Bot(kind, token, str(UUID(bot_id)), host)
+        signature = hmac.new(token.encode(), bot.username.encode(), hashlib.sha256).hexdigest().upper()
+        async with http_client(kind) as http:
+            await _call(http, bot, "GET", f"/api/v2/botx/bots/{bot.username}/token", {"signature": signature}, auth=False)
+        return bot
     bot = Bot(kind, token, "")
     async with http_client(kind) as http:
         me = await _call(http, bot, "GET", "getMe" if kind == "telegram" else "me")
@@ -129,7 +182,12 @@ async def identify(kind: str, token: str) -> Bot:
 
 
 async def send(http: httpx.AsyncClient, bot: Bot, account: str, text: str, buttons: list[tuple[str, str]] = ()) -> str:
-    """Возвращает идентификатор сообщения."""
+    """Возвращает идентификатор сообщения. eXpress: account — адрес личной переписки (group_chat_id)."""
+    if bot.kind == "express":
+        notification: dict = {"status": "ok", "body": text}
+        if buttons:   # кнопка приходит боту командой с data: по ней узнаём решение
+            notification["keyboard"] = [[{"command": "/mfa", "label": t, "data": {"v": d}, "opts": {"silent": True}} for t, d in buttons]]
+        return (await _call(http, bot, "POST", "/api/v4/botx/notifications/direct", body={"group_chat_id": account, "notification": notification}))["result"]["sync_id"]
     if bot.kind == "telegram":
         body: dict = {"chat_id": int(account), "text": text}
         if buttons:
@@ -143,14 +201,18 @@ async def send(http: httpx.AsyncClient, bot: Bot, account: str, text: str, butto
 
 async def edit(http: httpx.AsyncClient, bot: Bot, account: str, ref: str, text: str) -> None:
     """Новый текст без кнопок."""
-    if bot.kind == "telegram":
+    if bot.kind == "express":
+        await _call(http, bot, "POST", "/api/v3/botx/events/edit_event", body={"sync_id": ref, "payload": {"body": text, "keyboard": []}, "opts": {}})
+    elif bot.kind == "telegram":
         await _call(http, bot, "POST", "editMessageText", body={"chat_id": int(account), "message_id": int(ref), "text": text})
     else:
         await _call(http, bot, "PUT", "messages", {"message_id": ref}, {"text": text, "attachments": []})
 
 
 async def acknowledge(http: httpx.AsyncClient, bot: Bot, event: Event, text: str) -> None:
-    """Ответ на нажатие: кнопка перестаёт «думать»."""
+    """Ответ на нажатие: кнопка перестаёт «думать». eXpress такого ответа не имеет: решение видно в самом сообщении."""
+    if bot.kind == "express":
+        return
     if bot.kind == "telegram":
         await _call(http, bot, "POST", "answerCallbackQuery", body={"callback_query_id": event.callback, "text": text[:190]})
     else:
@@ -177,6 +239,22 @@ def parse_telegram(item: dict) -> Event | None:
     # только личная переписка: в группе код привязки увидели бы посторонние
     if (message.get("chat") or {}).get("type") == "private" and (message.get("text") or "").startswith("/start"):
         return Event("start", str(message["from"]["id"]), _full_name(message["from"]), message["text"][6:].strip())
+    return None
+
+
+def parse_express(bot: Bot, item: dict) -> Event | None:
+    """Команда или нажатие кнопки от BotX. Вызывать только после express_authentic; чужой bot_id или CTS — не события."""
+    sender = item.get("from") or {}
+    if str(item.get("bot_id", "")).lower() != bot.username.lower() or sender.get("host") != bot.host:
+        return None
+    huid, name = str(sender.get("user_huid") or ""), str(sender.get("username") or sender.get("user_huid") or "")[:128]
+    data = (item.get("command") or {}).get("data") or {}
+    if isinstance(data.get("v"), str) and data["v"]:
+        return Event("press", huid, name, data["v"])
+    # только личная переписка, как у Telegram: в групповом чате код привязки увидели бы посторонние
+    body = str((item.get("command") or {}).get("body") or "").strip()
+    if sender.get("chat_type") in ("chat", "notes") and body.startswith("/start"):
+        return Event("start", huid, name, body[6:].strip(), chat=str(sender.get("group_chat_id") or ""))
     return None
 
 
@@ -210,7 +288,8 @@ async def _link(session: AsyncSession, bot: Bot, event: Event) -> str:
     user = await session.get(User, user_id) if user_id else None
     if user is None or user.status != "active":
         return "Ссылка устарела или уже использована. Откройте личный кабинет и получите новую."
-    added = await session.scalar(insert(MessengerLink).values(user_id=user.id, kind=bot.kind, external_id=event.account, name=event.name)
+    added = await session.scalar(insert(MessengerLink).values(user_id=user.id, kind=bot.kind, external_id=event.account, name=event.name,
+                                                             chat_id=event.chat or None)
                                  .on_conflict_do_nothing(index_elements=["kind", "external_id"]).returning(MessengerLink.id))
     if added is None:
         owner = await session.scalar(select(MessengerLink.user_id).where(MessengerLink.kind == bot.kind, MessengerLink.external_id == event.account))
@@ -226,8 +305,10 @@ def request_text(req: AuthRequest, hide_login: bool = False) -> str:
     lines = [f"🔐 Вход: {where}", *([] if hide_login else [f"Учётная запись: {req.login}"])]
     if req.client_name and req.client_name != where:
         lines.append(f"Откуда запрошен: {req.client_name}")
-    if req.source_ip:
+    if req.source_ip and req.source_ip != req.device:   # у RADIUS адрес и есть Calling-Station-Id: строка «Устройство» одна
         lines.append(f"Адрес: {req.source_ip}")
+    if req.device:
+        lines.append(f"Устройство: {req.device}")
     return "\n".join([*lines, "", "Это вы? Если нет — нажмите «Отклонить» и смените пароль."])
 
 
@@ -248,7 +329,7 @@ async def answer(http: httpx.AsyncClient, bot: Bot, event: Event, text: str) -> 
     if event.kind == "press":
         await acknowledge(http, bot, event, text)
     else:
-        await send(http, bot, event.account, text)
+        await send(http, bot, event.chat or event.account, text)
 
 
 BATCH = 20
@@ -256,7 +337,8 @@ BATCH = 20
 
 async def _account(session: AsyncSession, req: AuthRequest) -> str | None:
     """Куда писать: последняя привязка сотрудника."""
-    return await session.scalar(select(MessengerLink.external_id).where(MessengerLink.user_id == req.user_id, MessengerLink.kind == req.method)
+    return await session.scalar(select(func.coalesce(MessengerLink.chat_id, MessengerLink.external_id))
+                                .where(MessengerLink.user_id == req.user_id, MessengerLink.kind == req.method)
                                 .order_by(MessengerLink.created_at.desc()).limit(1))
 
 
@@ -413,4 +495,5 @@ async def _deliver_forever(kind: str) -> None:
 
 
 def start() -> list[asyncio.Task]:
-    return [asyncio.create_task(job(kind)) for kind in TITLES for job in (_receive, _deliver_forever)]
+    """eXpress не опрашивается: его события приходят на Device API, работает только отправка запросов."""
+    return [asyncio.create_task(job(kind)) for kind in TITLES for job in ((_deliver_forever,) if kind == "express" else (_receive, _deliver_forever))]

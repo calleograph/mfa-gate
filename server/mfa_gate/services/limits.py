@@ -15,3 +15,11 @@ async def hit(session: AsyncSession, key: str, window: int) -> int:
           hits = CASE WHEN rate_limits.window_start = EXCLUDED.window_start THEN rate_limits.hits + 1 ELSE 1 END,
           window_start = EXCLUDED.window_start
         RETURNING hits"""), {"key": key[:128], "w": window})
+
+
+async def count(session: AsyncSession, key: str, window: int) -> int:
+    """Попытки в текущем окне без засчитывания (то же окно, что у hit)."""
+    return await session.scalar(text("""
+        SELECT coalesce(max(hits), 0) FROM rate_limits
+        WHERE key = :key AND window_start = to_timestamp(floor(extract(epoch FROM now()) / :w) * :w)"""),
+        {"key": key[:128], "w": window}) or 0

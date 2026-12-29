@@ -3,7 +3,7 @@
  "info": {
   "title": "MFA Gate API",
   "description": "REST API MFA Gate. Интеграции: Basic-аутентификация `key_id:secret` API-клиента, права — scopes. Панель управления использует те же методы с сессией администратора.",
-  "version": "0.10.0"
+  "version": "0.11.0"
  },
  "paths": {
   "/health/live": {
@@ -1660,6 +1660,144 @@
     }
    }
   },
+  "/api/v1/users/{user_id}/activesync": {
+   "get": {
+    "tags": [
+     "devices"
+    ],
+    "summary": "List Activesync",
+    "operationId": "list_activesync_api_v1_users__user_id__activesync_get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/users/{user_id}/activesync/{device_id}/approve": {
+   "post": {
+    "tags": [
+     "devices"
+    ],
+    "summary": "Approve Activesync",
+    "operationId": "approve_activesync_api_v1_users__user_id__activesync__device_id__approve_post",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "device_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Device Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/users/{user_id}/activesync/{device_id}": {
+   "delete": {
+    "tags": [
+     "devices"
+    ],
+    "summary": "Remove Activesync",
+    "operationId": "remove_activesync_api_v1_users__user_id__activesync__device_id__delete",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "device_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Device Id"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/groups": {
    "get": {
     "tags": [
@@ -2434,6 +2572,62 @@
       "application/json": {
        "schema": {
         "$ref": "#/components/schemas/OrganizationIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/entra-eam": {
+   "get": {
+    "tags": [
+     "sso"
+    ],
+    "summary": "Get Entra Eam",
+    "operationId": "get_entra_eam_api_v1_entra_eam_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "sso"
+    ],
+    "summary": "Put Entra Eam",
+    "operationId": "put_entra_eam_api_v1_entra_eam_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EntraIn"
        }
       }
      },
@@ -3651,7 +3845,7 @@
      "messengers"
     ],
     "summary": "Set Messenger",
-    "description": "Подключает бота: токен проверяется обращением к мессенджеру.",
+    "description": "Подключает бота: токен проверяется обращением к мессенджеру. eXpress присылает события на адрес сервера — только по HTTPS.",
     "operationId": "set_messenger_api_v1_messengers__kind__put",
     "parameters": [
      {
@@ -3661,7 +3855,8 @@
       "schema": {
        "enum": [
         "telegram",
-        "max"
+        "max",
+        "express"
        ],
        "type": "string",
        "title": "Kind"
@@ -3714,7 +3909,8 @@
       "schema": {
        "enum": [
         "telegram",
-        "max"
+        "max",
+        "express"
        ],
        "type": "string",
        "title": "Kind"
@@ -5022,6 +5218,26 @@
     }
    }
   },
+  "/api/v1/portal/kerberos": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Kerberos Login",
+    "description": "Вход без пароля с доменного компьютера: браузер присылает билет (Negotiate). Пароль проверил KDC; второй фактор — как при обычном входе.",
+    "operationId": "kerberos_login_api_v1_portal_kerberos_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/portal/me": {
    "get": {
     "tags": [
@@ -5048,6 +5264,46 @@
     ],
     "summary": "Logout",
     "operationId": "logout_api_v1_portal_logout_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/saml/login": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Saml Login Start",
+    "description": "Вход через внешнего поставщика: браузер уходит к нему. Ответ принимается только в этом браузере (cookie), один раз.",
+    "operationId": "saml_login_start_api_v1_portal_saml_login_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/saml/acs": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Saml Acs",
+    "description": "Ответ внешнего поставщика (HTTP-POST). Пароль проверил он; дальше — обычный второй фактор. Любой отказ — на главную с пометкой, без подробностей.",
+    "operationId": "saml_acs_api_v1_portal_saml_acs_post",
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -5156,7 +5412,8 @@
        "enum": [
         "push",
         "telegram",
-        "max"
+        "max",
+        "express"
        ],
        "type": "string",
        "default": "push",
@@ -5481,6 +5738,166 @@
       "application/json": {
        "schema": {
         "$ref": "#/components/schemas/NewPasswordIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/first/begin": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "First Begin",
+    "description": "Запрос на телефон с числом. Для любого логина ответ один и тот же; на телефон уходит запрос только у активной учётной записи\nс устройством, где включена сверка числа, и не чаще двух раз в 10 минут на логин.",
+    "operationId": "first_begin_api_v1_portal_first_begin_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FirstIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/first/wait": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "First Wait",
+    "description": "Ждёт подтверждения на телефоне. Для незнакомого логина и для без устройства ответ — то же ожидание, потом «истёк».",
+    "operationId": "first_wait_api_v1_portal_first_wait_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FirstWaitIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/first/code": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "First Code Check",
+    "description": "Код из приложения вместо подтверждения на телефоне. Принятый код повторно не подходит (шаг TOTP), неверный счётчик блокировки не трогает.",
+    "operationId": "first_code_check_api_v1_portal_first_code_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FirstCodeIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/first/password": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "First Password",
+    "description": "Пароль после подтверждения фактора. Одна попытка: токен удаляется до проверки, при любом исходе нужен новый фактор.",
+    "operationId": "first_password_api_v1_portal_first_password_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FirstPasswordIn"
        }
       }
      },
@@ -5985,7 +6402,8 @@
       "schema": {
        "enum": [
         "telegram",
-        "max"
+        "max",
+        "express"
        ],
        "type": "string",
        "title": "Kind"
@@ -6081,6 +6499,108 @@
     ],
     "summary": "Device Revoke",
     "operationId": "device_revoke_api_v1_portal_devices__device_id__revoke_post",
+    "parameters": [
+     {
+      "name": "device_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Device Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/activesync": {
+   "get": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Activesync List",
+    "operationId": "activesync_list_api_v1_portal_activesync_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/activesync/{device_id}/approve": {
+   "post": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Activesync Approve",
+    "operationId": "activesync_approve_api_v1_portal_activesync__device_id__approve_post",
+    "parameters": [
+     {
+      "name": "device_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Device Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/portal/activesync/{device_id}": {
+   "delete": {
+    "tags": [
+     "portal"
+    ],
+    "summary": "Activesync Remove",
+    "description": "Отказ от ожидающего устройства или отзыв одобренного: запись удаляется, следующий запрос снова даст «ожидает».",
+    "operationId": "activesync_remove_api_v1_portal_activesync__device_id__delete",
     "parameters": [
      {
       "name": "device_id",
@@ -6835,6 +7355,126 @@
     ],
     "title": "EnrollIn"
    },
+   "EntraIn": {
+    "properties": {
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": false
+     },
+     "tenant_id": {
+      "type": "string",
+      "maxLength": 36,
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$",
+      "title": "Tenant Id",
+      "description": "Арендатор Entra (GUID)",
+      "default": ""
+     },
+     "client_id": {
+      "type": "string",
+      "maxLength": 36,
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$",
+      "title": "Client Id",
+      "description": "Application (client) ID приложения MFA Gate в Entra (GUID)",
+      "default": ""
+     },
+     "match_claim": {
+      "type": "string",
+      "enum": [
+       "preferred_username",
+       "upn"
+      ],
+      "title": "Match Claim",
+      "description": "Какой claim подсказки сравнивать",
+      "default": "preferred_username"
+     },
+     "match_field": {
+      "type": "string",
+      "enum": [
+       "login",
+       "email"
+      ],
+      "title": "Match Field",
+      "description": "Какое поле сотрудника должно совпасть точно",
+      "default": "email"
+     }
+    },
+    "type": "object",
+    "title": "EntraIn",
+    "description": "Вход через Microsoft Entra ID как второй фактор. Выключено, пока не включено явно."
+   },
+   "FirstCodeIn": {
+    "properties": {
+     "ticket": {
+      "type": "string",
+      "maxLength": 2000,
+      "title": "Ticket"
+     },
+     "code": {
+      "type": "string",
+      "maxLength": 8,
+      "minLength": 6,
+      "title": "Code"
+     }
+    },
+    "type": "object",
+    "required": [
+     "ticket",
+     "code"
+    ],
+    "title": "FirstCodeIn"
+   },
+   "FirstIn": {
+    "properties": {
+     "login": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Login"
+     }
+    },
+    "type": "object",
+    "required": [
+     "login"
+    ],
+    "title": "FirstIn"
+   },
+   "FirstPasswordIn": {
+    "properties": {
+     "password": {
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 1,
+      "title": "Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "password"
+    ],
+    "title": "FirstPasswordIn"
+   },
+   "FirstWaitIn": {
+    "properties": {
+     "ticket": {
+      "type": "string",
+      "maxLength": 2000,
+      "title": "Ticket"
+     },
+     "wait": {
+      "type": "integer",
+      "maximum": 25.0,
+      "minimum": 0.0,
+      "title": "Wait",
+      "default": 0
+     }
+    },
+    "type": "object",
+    "required": [
+     "ticket"
+    ],
+    "title": "FirstWaitIn"
+   },
    "GatewaySettings": {
     "properties": {
      "upstream": {
@@ -6887,6 +7527,12 @@
       "title": "Open Paths",
       "description": "Разделы без входа и второго фактора: /webhook/*",
       "default": []
+     },
+     "activesync": {
+      "type": "boolean",
+      "title": "Activesync",
+      "description": "Почта ActiveSync (/Microsoft-Server-ActiveSync): без входа в браузере, пускать только одобренные устройства",
+      "default": false
      },
      "session_hours": {
       "type": "integer",
@@ -7256,6 +7902,40 @@
       "title": "Password Reset",
       "description": "«Не помню пароль»: сброс после подтверждения телефоном или кодом",
       "default": false
+     },
+     "netbios": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[^\\\\/@\\s]*$",
+      "title": "Netbios",
+      "description": "Краткое имя домена (ДОМЕН\\логин); пусто — первая часть Base DN",
+      "default": ""
+     },
+     "kerberos": {
+      "type": "boolean",
+      "title": "Kerberos",
+      "description": "Вход в кабинет по учётной записи Windows (билет Kerberos) вместо пароля; второй фактор остаётся",
+      "default": false
+     },
+     "kerberos_realm": {
+      "type": "string",
+      "maxLength": 255,
+      "title": "Kerberos Realm",
+      "description": "Область домена, например CORP.EXAMPLE.ORG: билеты из других областей отклоняются",
+      "default": ""
+     },
+     "kerberos_keytab": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 65536
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Kerberos Keytab",
+      "description": "keytab службы HTTP/<имя> в base64. Пусто при изменении — оставить прежний"
      }
     },
     "type": "object",
@@ -7408,7 +8088,22 @@
       "minLength": 10,
       "pattern": "^[A-Za-z0-9_:.-]+$",
       "title": "Token",
-      "description": "Токен бота"
+      "description": "Токен бота; для eXpress — секретный ключ бота"
+     },
+     "host": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[A-Za-z0-9.-]*$",
+      "title": "Host",
+      "description": "eXpress: адрес сервера CTS, например cts.example.org",
+      "default": ""
+     },
+     "bot_id": {
+      "type": "string",
+      "maxLength": 36,
+      "title": "Bot Id",
+      "description": "eXpress: идентификатор бота (UUID)",
+      "default": ""
      }
     },
     "type": "object",
@@ -7495,7 +8190,19 @@
        }
       ],
       "title": "Hide Login",
-      "description": "Не писать логин сотрудника в запросах Telegram и MAX"
+      "description": "Не писать логин сотрудника в запросах Telegram, MAX, eXpress и приложения"
+     },
+     "login_pow": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Login Pow",
+      "description": "После неудач входа требовать короткую задачу в браузере (от ботов)"
      }
     },
     "type": "object",
@@ -7586,6 +8293,7 @@
         "push",
         "telegram",
         "max",
+        "express",
         "totp",
         "sms",
         "webauthn"

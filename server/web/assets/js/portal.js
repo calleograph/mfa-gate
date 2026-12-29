@@ -61,6 +61,7 @@ const ASK = {
   push: { label: 'Запрос на телефон', icon: 'smartphone', text: 'Возьмите телефон, откройте уведомление MFA Gate и нажмите «Подтвердить».' },
   telegram: { label: MESSENGER.telegram, icon: MESSENGER_ICON.telegram, text: 'Откройте сообщение бота в Telegram и нажмите «Подтвердить».' },
   max: { label: MESSENGER.max, icon: MESSENGER_ICON.max, text: 'Откройте сообщение бота в MAX и нажмите «Подтвердить».' },
+  express: { label: MESSENGER.express, icon: MESSENGER_ICON.express, text: 'Откройте сообщение бота в eXpress и нажмите «Подтвердить».' },
   sms: { label: 'Код по SMS', icon: 'message-circle' },
 };
 const head = (title, lead) => [h('h1', { text: title }), lead ? h('p', { class: 'lead', text: lead }) : null];
@@ -77,6 +78,8 @@ function authScreen(message, state) {
       h('div', { class: 'folds', role: 'img', 'aria-label': 'Вход в два шага' }, foldA, foldB),
       stage, contactBox())),
     h('footer', { class: 'auth-foot' }, langSwitch(), themeSwitch())));
+  // при «факторе до пароля» порядок шагов обратный
+  const stepNames = (first) => { [foldA.textContent, foldB.textContent] = first ? ['Подтверждение', 'Пароль'] : ['Пароль', 'Подтверждение']; };
   const setStep = (n) => {
     foldA.className = 'fold ' + (n === 1 ? 'is-current' : 'is-done');
     foldB.className = 'fold ' + (n === 2 ? 'is-current' : n > 2 ? 'is-done' : '');
@@ -88,6 +91,7 @@ function authScreen(message, state) {
     me = st;
     setCsrf(st.csrf);
     if (st.stage === 'ready') { stop(); setStep(3); if (siteRequest()) enterSite(st); else if (deskRequest()) enterDesk(st); else cabinet(); return; }
+    stepNames(false);
     setStep(2);
     if (st.stage === 'mfa') mfaStep(st.mode === 'expired' ? { ...st, lead: 'Пароль верный, но его пора сменить. Сначала подтвердите, что это вы.' } : st);
     else if (st.stage === 'password') newPasswordStep(st);
@@ -99,7 +103,26 @@ function authScreen(message, state) {
     h('span', { class: 'c-title' }, icon(iconName), title, badge ? h('span', { class: 'chip accent', text: badge }) : null),
     h('span', { class: 'c-text', text }));
 
+  // «Не помню пароль», вход через организацию и по учётной записи Windows: одинаковы на обоих вариантах первого экрана
+  function otherWays(login, errBox) {
+    const forgot = h('div', { class: 'auth-alt', hidden: true }, button('Не помню пароль', { kind: 'ghost', onClick: () => resetStep(login.value.trim()) }));
+    const viaOrg = h('div', { class: 'auth-alt', hidden: true }, button('Войти через организацию', { kind: 'ghost', onClick: () => { location.assign('/api/v1/portal/saml/login'); } }));
+    // билет Windows: браузер сам присылает его по запросу Negotiate, пароль не нужен (второй фактор — как обычно)
+    const winBtn = button('Войти под учётной записью Windows', { kind: 'ghost' });
+    const windows = h('div', { class: 'auth-alt', hidden: true }, winBtn);
+    winBtn.addEventListener('click', () => busy(winBtn, async () => {
+      clear(errBox);
+      try { next(await get('/portal/kerberos')); } catch (err) { errBox.append(notice('error', err.message)); }
+    }));
+    appInfo.then((d) => { forgot.hidden = !d?.password_reset; viaOrg.hidden = !d?.saml_login; windows.hidden = !d?.kerberos; });
+    return [forgot, viaOrg, windows];
+  }
+
+  // вход со вторым фактором до пароля (MFA_GATE_PORTAL_MFA_FIRST, флаг в /portal/app): до ответа экран не рисуем
+  let firstOn = null;
   function passwordStep(msg, kind = 'warning') {
+    if (firstOn === null) { appInfo.then((d) => { firstOn = !!d?.first_factor; passwordStep(msg, kind); }, () => { firstOn = false; passwordStep(msg, kind); }); return; }
+    if (firstOn) { firstStep(msg, kind); return; }
     stop();
     setStep(1);
     document.title = 'Вход — MFA Gate';
@@ -107,13 +130,12 @@ function authScreen(message, state) {
     const login = h('input', { class: 'input', id: 'pl-login', name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false', 'aria-describedby': 'pl-login-h' });
     const pass = h('input', { class: 'input', id: 'pl-pass', name: 'password', type: 'password', autocomplete: 'current-password', required: true });
     const submit = button('Продолжить', { kind: 'primary', type: 'submit' });
-    const forgot = h('div', { class: 'auth-alt', hidden: true }, button('Не помню пароль', { kind: 'ghost', onClick: () => resetStep(login.value.trim()) }));
+    const extra = otherWays(login, errBox);
     const frm = h('form', { class: 'auth-panel', novalidate: true },
       h('div', { class: 'field' }, h('label', { for: 'pl-login', text: 'Логин' }), login,
         h('p', { class: 'hint', id: 'pl-login-h', text: 'Например, ivanov' })),
       h('div', { class: 'field' }, h('label', { for: 'pl-pass', text: 'Пароль' }), pass),
-      errBox, submit, forgot);
-    appInfo.then((d) => { forgot.hidden = !d?.password_reset; });
+      errBox, submit, extra);
     frm.addEventListener('submit', (e) => {
       e.preventDefault();
       clear(errBox);
@@ -190,6 +212,93 @@ function authScreen(message, state) {
     });
     stop = w.stop;
     fill(stage, ...head('Подтвердите телефоном', `Учётная запись: ${login}`), w.el);
+  }
+
+  // логин, затем подтверждение телефоном или кодом, затем пароль; сервер отвечает одинаково для любого логина
+  function firstStep(msg, kind = 'warning', value = '') {
+    stop();
+    stepNames(true);
+    setStep(1);
+    document.title = 'Вход — MFA Gate';
+    const errBox = h('div', { 'aria-live': 'polite' }, msg ? notice(kind, msg) : null);
+    const login = h('input', { class: 'input', id: 'pf-login', name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', value, required: true, 'aria-describedby': 'pf-login-h' });
+    const go = (fn) => () => {
+      clear(errBox);
+      if (login.value.trim()) { fn(login.value.trim()); return; }
+      errBox.append(notice('error', 'Введите логин'));
+      login.focus();
+    };
+    const frm = h('form', { class: 'auth-panel', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'pf-login', text: 'Логин' }), login,
+        h('p', { class: 'hint', id: 'pf-login-h', text: 'Например, ivanov' })),
+      errBox,
+      h('div', { class: 'methods' },
+        methodButton('smartphone', 'Подтвердить телефоном', 'Придёт уведомление приложения MFA Gate', null, go(firstPush)),
+        methodButton('key', 'Ввести код', 'Шесть цифр из приложения. Запасной код не подойдёт', null, go(firstCodeStep))),
+      otherWays(login, errBox));
+    frm.addEventListener('submit', (e) => e.preventDefault());
+    fill(stage, ...head('Личный кабинет', 'Сначала подтвердите, что это вы, затем введите пароль.'), frm);
+    login.focus();
+  }
+
+  function firstPush(login) {
+    stop();
+    const w = pushWait({
+      start: () => post('/portal/first/begin', { login }),
+      poll: (ticket, signal) => api('/portal/first/wait', { method: 'POST', body: { ticket, wait: 25 }, signal }),
+      text: 'Откройте уведомление «Вход в личный кабинет» и нажмите «Подтвердить». Если оно не пришло, введите код из приложения.',
+      okTitle: 'Подтверждено', doneText: 'Осталось ввести пароль…', onApproved: firstPassword, retry: () => firstPush(login), onError: () => false,
+      alt: button('Другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => firstStep('', 'warning', login) }),
+    });
+    stop = w.stop;
+    fill(stage, ...head('Подтвердите телефоном', `Учётная запись: ${login}`), w.el);
+  }
+
+  // билет на код выдаёт тот же запрос begin; если телефон подключён, он тоже уйдёт (лимит общий)
+  async function firstCodeStep(login) {
+    stop();
+    let ticket;
+    try { ticket = (await post('/portal/first/begin', { login })).request_id; } catch (err) { firstStep(err.message, 'error', login); return; }
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const code = h('input', { class: 'input otp-input', id: 'pf-code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '000000' });
+    const submit = button('Продолжить', { kind: 'primary', type: 'submit' });
+    const frm = h('form', { class: 'auth-panel', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'pf-code', text: 'Код из приложения' }), code), errBox, submit,
+      h('div', { class: 'auth-alt' }, button('Другой способ', { kind: 'ghost', iconName: 'arrow-left', onClick: () => firstStep('', 'warning', login) })));
+    frm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      clear(errBox);
+      const value = code.value.replace(/\s+/g, '');
+      if (value.length < 6) { errBox.append(notice('error', 'Введите код полностью')); code.focus(); return; }
+      busy(submit, async () => {
+        try { firstPassword(await post('/portal/first/code', { ticket, code: value })); } catch (err) { errBox.append(notice('error', err.message)); code.select(); }
+      });
+    });
+    fill(stage, ...head('Введите код', `Учётная запись: ${login}`), frm);
+    code.focus();
+  }
+
+  // фактор подтверждён, сеанса кабинета ещё нет: пароль проверяется один раз, после любой попытки снова с подтверждения
+  function firstPassword(me) {
+    stop();
+    setStep(2);
+    setCsrf(me.csrf);
+    document.title = 'Пароль — MFA Gate';
+    const errBox = h('div', { 'aria-live': 'polite' });
+    const pass = h('input', { class: 'input', id: 'pf-pass', name: 'password', type: 'password', autocomplete: 'current-password', required: true });
+    const submit = button('Войти', { kind: 'primary', type: 'submit' });
+    const frm = h('form', { class: 'auth-panel', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'pf-pass', text: 'Пароль' }), pass), errBox, submit);
+    frm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      clear(errBox);
+      if (!pass.value) { errBox.append(notice('error', 'Введите пароль')); pass.focus(); return; }
+      busy(submit, async () => {
+        try { next(await post('/portal/first/password', { password: pass.value })); } catch (err) { firstStep(err.message, 'error', me.login); }
+      });
+    });
+    fill(stage, ...head('Введите пароль', `Учётная запись: ${me.login}`), frm);
+    pass.focus();
   }
 
   async function newPasswordStep(st) {
@@ -453,7 +562,8 @@ function authScreen(message, state) {
   const ref = siteRequest();
   if (ref?.startsWith('error:')) { siteError(SITE_ERRORS[ref.slice(6)] || 'Сайт прислал запрос, который не удалось разобрать.'); return; }
   if (ref?.startsWith('out:')) { leaveSite(ref.slice(4)); return; }
-  const start = () => { if (state) next(state); else passwordStep(message); };
+  const samlFailed = new URLSearchParams(location.search).get('saml') === 'failed';   // ответ внешнего поставщика не принят
+  const start = () => { if (state) next(state); else passwordStep(samlFailed ? 'Вход через организацию не выполнен. Войдите паролем или обратитесь к администратору.' : message); };
   if (!ref || ref.startsWith('app:')) { start(); return; }
   get('/portal/sso', { request: ref }).then((r) => { site = r.name; start(); }).catch((err) => siteError(err.message));
 }
@@ -522,6 +632,13 @@ function totpForm(data, confirm, onErr = () => false) {
 }
 
 function messengerSteps(data) {
+  // у eXpress ссылки на бота нет: сотрудник сам пишет боту команду, поэтому без QR-кода
+  if (data.kind === 'express') {
+    return h('div', { class: 'stack-s' },
+      h('ol', null, h('li', null, 'Откройте чат с ботом в eXpress и отправьте ему команду: ', h('code', { text: data.url })),
+        h('li', { text: 'Бот ответит, что подключён.' })),
+      h('p', { class: 'faint', text: `Команда действует ${data.minutes} минут и только для вас: не пересылайте её.` }));
+  }
   return h('div', { class: 'qr-wrap' }, onPhone ? null : qrImage(data.qr_svg, `QR-код: бот в ${data.title}`),
     h('div', { class: 'qr-side' }, h('ol', null,
       h('li', null, onPhone ? 'Откройте чат с ботом: ' : 'Наведите камеру телефона на код. Или ', h('a', { href: data.url, target: '_blank', rel: 'noopener noreferrer', text: onPhone ? `открыть ${data.title}` : `откройте ${data.title} на этом компьютере` }), '.'),
@@ -656,6 +773,29 @@ function render(content) {
     foot: button('Добавить ещё', { kind: 'ghost', size: 'sm', iconName: 'plus', onClick: add }),
   });
 
+  // почта ActiveSync: телефон или Outlook приходят без входа в браузере, поэтому письма идут только на одобренные устройства
+  const mail = h('div', { hidden: true });
+  const loadMail = async () => {
+    const { items } = await get('/portal/activesync');
+    clear(mail).hidden = !items.length;
+    if (!items.length) return;
+    const act = async (fn, done) => { try { await fn(); toast(done); loadMail(); } catch (err) { toastError(err); } };
+    mail.append(panel({
+      title: 'Почта на телефоне и в Outlook',
+      body: h('ul', { class: 'sessions' }, items.map((d) => h('li', null,
+        h('div', { class: 'factor' }, h('span', { class: 'f-ic', 'aria-hidden': 'true' }, icon('smartphone')),
+          h('div', { class: 'cell-main' }, h('span', { class: 't1', text: d.resource }), h('span', { class: 't2 mono', text: d.device_id }),
+            h('span', { class: 't2', text: d.approved ? 'Одобрено' : 'Ждёт подтверждения' }),
+            h('span', { class: 't2' }, 'Первый запрос: ', fmtDate(d.created_at), d.source_ip ? `, с адреса ${d.source_ip}` : ''))),
+        h('span', null,
+          d.approved ? null : button('Одобрить', { kind: 'primary', size: 'sm', ariaLabel: `Одобрить устройство для ${d.resource}`, onClick: () => act(() => post(`/portal/activesync/${d.id}/approve`), 'Устройство одобрено') }),
+          button(d.approved ? 'Отозвать' : 'Отказать', { kind: 'ghost', size: 'sm', onClick: () => confirmDialog({
+            title: d.approved ? 'Отозвать устройство?' : 'Отказать устройству?', danger: true, confirmLabel: d.approved ? 'Отозвать' : 'Отказать',
+            text: 'Почта на этом устройстве перестанет открываться, пока вы его снова не одобрите.', action: () => act(() => del(`/portal/activesync/${d.id}`), 'Устройство удалено') }) }))))),
+    }));
+  };
+  loadMail().catch(() => {});
+
   const sites = h('div', { hidden: true });   // появится, если сотруднику есть что открыть
   get('/portal/apps').then(({ items }) => {
     if (!items.length) return;
@@ -702,7 +842,7 @@ function render(content) {
 
   fill(content, h('div', { class: 'simple' },
     h('h1', { text: `Здравствуйте, ${greeting(me)}` }),
-    status, sites, me.vpn ? panel({ title: 'Работа из дома (VPN)', body: vpnBody }) : null, factorsPanel,
+    status, sites, me.vpn ? panel({ title: 'Работа из дома (VPN)', body: vpnBody }) : null, factorsPanel, mail,
     panel({ title: 'Дополнительно', cls: 'more', body: h('div', { class: 'panel-body' },
       more('Потерял или сменил телефон', null, h('ol', { class: 'steps' },
         h('li', { text: 'Нажмите «Добавить ещё» и подключите новый телефон.' }), h('li', { text: 'Отключите старый в списке выше.' }), h('li', { text: 'Если войти сюда нечем, позвоните администратору: он разрешит настроить всё заново.' }))),

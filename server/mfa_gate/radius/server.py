@@ -30,6 +30,7 @@ from ..models import RadiusClient, Resource
 from ..security.crypto import box
 from ..services import authflow, cluster, events, sms
 from ..services.audit import audit
+from ..services.policy import device_text
 from ..services.ldap import LdapError, parse_login
 from . import packet as rp
 from . import relay
@@ -283,11 +284,12 @@ class RadiusProtocol(asyncio.DatagramProtocol):
         except rp.PacketError:
             return reply(rp.ACCESS_REJECT, "Некорректный пароль")
         nas_ip = rp.decode_ip(pkt.get(rp.NAS_IP_ADDRESS)) or addr[0]
-        source_ip = (pkt.text(rp.CALLING_STATION_ID) or "")[:64] or None   # столько вмещает история входов
+        device = device_text(pkt.text(rp.CALLING_STATION_ID))   # Calling-Station-Id: MAC или имя устройства
+        source_ip = device[:64] if device else None   # столько вмещает история входов
 
         otp = None
         if asking:
-            attempt = {"resource": client.resource, "channel": "radius", "client_name": client.row.name, "source_ip": source_ip, "nas_ip": nas_ip}
+            attempt = {"resource": client.resource, "channel": "radius", "client_name": client.row.name, "source_ip": source_ip, "nas_ip": nas_ip, "device": device}
 
             async def refuse(reason: str) -> authflow.Outcome:
                 async with smaker() as session:
@@ -343,7 +345,7 @@ class RadiusProtocol(asyncio.DatagramProtocol):
         prompt = not asking or raw_password is not None   # в EAP и MS-CHAPv2 спросить код нечем
         async with smaker() as session:
             outcome = await authflow.begin(session, login=login, password=None if gateway or asking else password, otp=otp, resource=client.resource,
-                                           channel="radius", client_name=client.row.name, source_ip=source_ip, nas_ip=nas_ip,
+                                           channel="radius", client_name=client.row.name, source_ip=source_ip, nas_ip=nas_ip, device=device,
                                            choose=client.row.ask_method and prompt, prompt=prompt,
                                            number=client.row.ask_method and prompt, setup=client.row.offer_setup and prompt)
             await session.execute(update(RadiusClient).where(RadiusClient.id == client.row.id).values(last_seen_at=datetime.now(UTC)))

@@ -67,6 +67,38 @@ async def max_webhook(request: Request, background: BackgroundTasks, session: As
     return {"ok": True}
 
 
+# eXpress (BotX): в настройках бота адрес — <внешний адрес>/api/device/v1/express, CTS сам дописывает /command, /status и /notification/callback
+async def _express_bot(request: Request, session: AsyncSession) -> messenger.Bot:
+    """Подлинность каждого запроса CTS — JWT, подписанный секретом бота: без верной подписи — 401."""
+    bot = (await messenger.bots(session)).get("express")
+    if bot is None or not messenger.express_authentic(bot, request.headers.get("authorization", "")):
+        raise HTTPException(401, {"code": "forbidden", "message": "Неверная подпись"})
+    return bot
+
+
+@router.post("/express/command", status_code=202, include_in_schema=False)
+async def express_command(request: Request, background: BackgroundTasks, session: AsyncSession = Depends(get_session)):
+    bot = await _express_bot(request, session)
+    if event := messenger.parse_express(bot, await request.json()):
+        text = await messenger.handle(session, bot, event)
+        await session.commit()
+        background.add_task(messenger.reply, bot, event, text)
+    return {"result": "accepted"}
+
+
+@router.get("/express/status", include_in_schema=False)
+async def express_status(request: Request, session: AsyncSession = Depends(get_session)):
+    await _express_bot(request, session)
+    return {"status": "ok", "result": {"enabled": True, "status_message": "MFA Gate", "commands": []}}
+
+
+@router.post("/express/notification/callback", status_code=202, include_in_schema=False)
+async def express_callback(request: Request, session: AsyncSession = Depends(get_session)):
+    """Итог доставки от CTS. Нам не нужен: ошибку отправки возвращает сам вызов."""
+    await _express_bot(request, session)
+    return {"result": "accepted"}
+
+
 @router.post("/enroll")
 async def enroll(body: EnrollIn, request: Request, session: AsyncSession = Depends(get_session)):
     await enroll_limiter.check(session, client_ip(request))
@@ -98,8 +130,9 @@ async def enroll(body: EnrollIn, request: Request, session: AsyncSession = Depen
             "server": {"name": cfg.server_name, "url": cfg.device_url}, "poll_interval": 25, "push_config": push_config()}
 
 
-def _item(req: AuthRequest, with_challenge: bool) -> dict:
-    return {"id": str(req.id), "login": req.login, "resource": req.resource_name, "source_ip": req.source_ip, "location": None,
+def _item(req: AuthRequest, with_challenge: bool, hide_login: bool) -> dict:
+    return {"id": str(req.id), "login": "" if hide_login else req.login, "resource": req.resource_name, "source_ip": req.source_ip,
+            "device": req.device, "location": None,
             "client": req.client_name, "created_at": req.created_at.isoformat(), "expires_at": req.expires_at.isoformat() if req.expires_at else None,
             "challenge": req.challenge if with_challenge and req.status == "pending" else None, "status": req.status,
             "number_required": req.number is not None and req.status == "pending"}   # само число — только на экране входа
@@ -110,7 +143,8 @@ async def _pending(device: Device) -> list[dict]:
         rows = (await session.scalars(select(AuthRequest).where(
             AuthRequest.user_id == device.user_id, AuthRequest.status == "pending", AuthRequest.method == "push",
             AuthRequest.expires_at > datetime.now(UTC)).order_by(AuthRequest.created_at))).all()
-    return [_item(r, True) for r in rows]
+        hide = await authflow.organization_flag(session, "hide_login")
+    return [_item(r, True, hide) for r in rows]
 
 
 @router.get("/requests")
@@ -126,7 +160,8 @@ async def requests(status: str | None = Query(None, pattern="^pending$"), wait: 
         return {"items": items, "server_time": datetime.now(UTC).isoformat()}
     rows = (await session.scalars(select(AuthRequest).where(AuthRequest.user_id == device.user_id, AuthRequest.method == "push")
                                   .order_by(AuthRequest.created_at.desc()).limit(limit))).all()
-    return {"items": [_item(r, False) for r in rows], "server_time": datetime.now(UTC).isoformat()}
+    hide = await authflow.organization_flag(session, "hide_login")
+    return {"items": [_item(r, False, hide) for r in rows], "server_time": datetime.now(UTC).isoformat()}
 
 
 @router.get("/requests/{request_id}")
@@ -134,7 +169,7 @@ async def request_one(request_id: uuid.UUID, device: Device = Depends(device_aut
     req = await session.get(AuthRequest, request_id)
     if req is None or req.user_id != device.user_id or req.method != "push":
         raise HTTPException(404, {"code": "not_found", "message": "Запрос не найден"})
-    return {**_item(req, True), "server_time": datetime.now(UTC).isoformat()}
+    return {**_item(req, True, await authflow.organization_flag(session, "hide_login")), "server_time": datetime.now(UTC).isoformat()}
 
 
 @router.post("/requests/{request_id}/decision")

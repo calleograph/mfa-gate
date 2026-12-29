@@ -11,16 +11,17 @@ import re
 import ssl
 import time
 import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlsplit
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import DESK_PORT, WEB_CONTROL_PORT, WEB_PORT, settings
-from ..models import AdminSession, OneTimeToken, Resource, SsoApp, User
+from ..models import ActiveSyncDevice, AdminSession, LdapDirectory, OneTimeToken, Resource, SsoApp, User
 from ..security.crypto import new_token, same_hash, sha256_hex
-from . import authflow, sso
+from . import authflow, limits, sso
 from .audit import audit
 from .policy import norm_name
 
@@ -37,6 +38,19 @@ PATH_RE = re.compile(r"/[\w\-./~%]*\*?", re.ASCII)
 AMBIGUOUS = r"(?i)^[^?]*(\\|%5c|%2f|%2e|%25|%00|\.\.|//|;)"
 # выход из разрешённого раздела: IIS читает обратную черту как прямую, Tomcat отбрасывает «;…» после двух точек
 ESCAPES = r"(?i)^[^?]*(\\|%5c|%00|(\.|%2e){2}(;|%3b))"
+# Exchange ActiveSync: почтовая программа шлёт логин и пароль сама, второго фактора в протоколе нет — его заменяет одобренное устройство
+AS_PATH = "/Microsoft-Server-ActiveSync"
+AS_NEW_PER_USER = 5           # новых устройств одному сотруднику в час: дальше запросы отклоняются без записи
+AS_PENDING = 5                # ожидающих устройств сотрудника с одного адреса
+AS_PENDING_TOTAL = 20         # и всего
+AS_NEW_PER_IP = 20            # и новых устройств с одного адреса в час
+AS_DENIED = "Устройство ждёт подтверждения в личном кабинете MFA Gate"
+# ответ на OPTIONS даёт сам шлюз: без пароля Exchange не обращается никогда, версии протокола не секрет (MS-ASHTTP)
+AS_VERSIONS = "14.1,14.0,12.1,12.0,2.5"
+AS_COMMANDS = ("Sync,SendMail,SmartForward,SmartReply,GetAttachment,GetHierarchy,CreateCollection,DeleteCollection,MoveCollection,FolderSync,"
+               "FolderCreate,FolderDelete,FolderUpdate,MoveItems,GetItemEstimate,MeetingResponse,Search,Settings,Ping,ItemOperations,Provision,"
+               "ResolveRecipients,ValidateCert")
+DEVICE_RE = re.compile(r"[\w.\-]{1,64}", re.ASCII)
 
 
 def enabled() -> bool:
@@ -88,12 +102,15 @@ def _to_api(port: int, service: str = "api") -> dict:
                                     "delete": ["Forwarded", "X-Real-Ip"]}}}
 
 
-def _auth(site: str) -> dict:
-    """Проверка входа. Ответ 2xx — запрос идёт дальше с именем сотрудника, любой другой возвращается браузеру."""
+def _auth(site: str, activesync: bool = False) -> dict:
+    """Проверка входа. Ответ 2xx — запрос идёт дальше с именем сотрудника, любой другой возвращается браузеру.
+    Запрос к проверке уходит методом GET без тела (как у Caddy forward_auth): тело ActiveSync уйдёт Exchange."""
     ask = _to_api(WEB_CONTROL_PORT)
-    ask["rewrite"] = {"method": "GET", "uri": "/gate/check"}
+    ask["rewrite"] = {"method": "GET", "uri": "/gate/check-activesync" if activesync else "/gate/check"}
     ask["headers"]["request"]["set"] |= {"X-Gate-Site": [site], "X-Gate-Uri": ["{http.request.orig_uri}"], "X-Gate-Method": ["{http.request.method}"]}
     ask["headers"]["request"]["delete"] += ["Connection", "Upgrade", "Authorization"]
+    if activesync:   # логин и пароль — только в этом заголовке; проверка пароля — у Exchange, здесь пароль не разбирается и не хранится
+        ask["headers"]["request"]["set"]["X-Gate-Auth"] = ["{http.request.header.Authorization}"]
     copy = [{"handle": [{"handler": "headers", "request": {"set": {h: ["{http.reverse_proxy.header." + h + "}"]}}}],
              "match": [{"not": [{"vars": {"{http.reverse_proxy.header." + h + "}": [""]}}]}]} for h in IDENTITY]
     ask["handle_response"] = [{"match": {"status_code": [2]}, "routes": copy}]
@@ -136,6 +153,12 @@ def _site_route(app: SsoApp) -> dict:
     if g.get("open_paths"):
         routes.append({"match": [{"path": g["open_paths"], "not": [{"vars_regexp": {"{http.request.orig_uri}": {"pattern": AMBIGUOUS}}}]}],
                        "handle": [clean, _upstream(app)], "terminal": True})
+    if g.get("activesync"):
+        plain = [{"path": [AS_PATH], "not": [{"vars_regexp": {"{http.request.orig_uri}": {"pattern": AMBIGUOUS}}}]}]
+        # OPTIONS отвечает шлюз: Authorization на Exchange не уходит ни для одного неодобренного запроса
+        routes.append({"match": [*plain, {"method": ["OPTIONS"]}], "terminal": True, "handle": [{"handler": "static_response", "status_code": 200, "body": "",
+                       "headers": {"MS-ASProtocolVersions": [AS_VERSIONS], "MS-ASProtocolCommands": [AS_COMMANDS], "Allow": ["OPTIONS,POST"]}}]})
+        routes.append({"match": plain, "handle": [clean, _auth(site, activesync=True), _upstream(app)], "terminal": True})
     routes.append({"handle": [strip, _auth(site)]})
     if g.get("paths"):
         routes.append({"match": [{"not": [{"path": g["paths"]}]}, {"vars_regexp": {"{http.request.orig_uri}": {"pattern": ESCAPES}}}], "terminal": True,
@@ -283,3 +306,144 @@ async def _enter(session: AsyncSession, app: SsoApp, uri: str, cookies: dict[str
     audit(session, "site.opened", actor=row.created_by, target=app.resource.name, ip=ip)
     await session.commit()
     return 303, [("location", home + data.get("state", "/")), _set_cookie("mfa_gate_site", token, hours * 3600), _set_cookie("mfa_gate_try", "", 0)], ""
+
+
+# ------------------------------------------------------------------------------------------------- ActiveSync
+def basic_login(authorization: str) -> str | None:
+    """Логин из Basic-авторизации. Пароль сюда не попадает: его проверяет Exchange, мы только сверяем устройство."""
+    scheme, _, token = authorization.strip().partition(" ")
+    if scheme.lower() != "basic" or not token:
+        return None
+    try:
+        raw = base64.b64decode(token.strip(), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    login, sep, _ = raw.partition(":")
+    return login.strip() or None if sep else None
+
+
+def activesync_request(uri: str) -> tuple[str | None, str | None] | None:
+    """(DeviceId, User) из адреса — так, как их прочитает Exchange. None — адрес неоднозначен: отказ.
+    Параметры: имена без учёта регистра; два DeviceId или два User — отказ. Base64 (MS-ASHTTP): DeviceId — байт 4 — длина, дальше сам
+    идентификатор; User в этой форме не разбирается и берётся из Basic."""
+    query = unquote(uri.partition("?")[2])   # не unquote_plus: «+» в base64 — не пробел
+    if not query:
+        return None, None
+    pairs = parse_qsl(query, keep_blank_values=True)
+    names = {k.lower() for k, _ in pairs}
+    if "&" in query or names & {"cmd", "deviceid", "user"}:
+        devices = [v for k, v in pairs if k.lower() == "deviceid"]
+        users = [v for k, v in pairs if k.lower() == "user"]
+        if len(devices) > 1 or len(users) > 1 or (devices and not DEVICE_RE.fullmatch(devices[0])):
+            return None
+        return (devices[0] if devices else None), (users[0] if users else None)
+    if not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", query, re.ASCII):
+        return None
+    try:
+        blob = base64.b64decode(query, validate=True)
+    except ValueError:
+        return None
+    if len(blob) < 5 or len(blob) < 5 + blob[4]:
+        return None
+    device = blob[5:5 + blob[4]].decode("ascii", "replace")
+    return (device if DEVICE_RE.fullmatch(device) else None), None
+
+
+async def _new_device_allowed(session: AsyncSession, user: User, ip: str) -> bool:
+    """Счётчики считают только новые записи: повтор того же устройства их не трогает. Предел на сотрудника — отдельно для каждого адреса:
+    посторонний, знающий логин, не тратит его за настоящий телефон."""
+    by_user = await limits.hit(session, f"activesync:user:{user.id}:{ip}", 3600)
+    by_ip = await limits.hit(session, f"activesync:ip:{ip}", 3600)
+    return by_user <= AS_NEW_PER_USER and by_ip <= AS_NEW_PER_IP
+
+
+async def _same_account(session: AsyncSession, user: User, login: str) -> bool:
+    """Exchange получит строку логина как есть, поэтому «чужой-домен\\ivan» и «ivan@чужой» не должны сводиться к ivan."""
+    login = login.strip().lower()
+    if login in (user.login.lower(), (user.email or "").lower()):
+        return True
+    directory = await session.get(LdapDirectory, user.directory_id) if user.directory_id else None
+    if directory is None:
+        return False
+    labels = [part[3:] for part in directory.base_dn.lower().replace(" ", "").split(",") if part.startswith("dc=")]
+    if not labels:
+        return False
+    short = (directory.netbios or labels[0]).lower()   # NetBIOS-имя домена не обязано совпадать с первой частью DNS-имени
+    return login in (f"{short}\\{user.login}".lower(), f"{user.login}@{'.'.join(labels)}".lower())
+
+
+def stale_pending(rows: list, ip: str, now: datetime) -> list:
+    """Какие ожидающие записи убрать перед новой с адреса ip: старше суток, лишние этого же адреса и, при переполнении, самые новые у
+    адреса, приславшего больше всех. Одиночную запись настоящего телефона чужой адрес не вытесняет."""
+    rows = sorted(rows, key=lambda r: r.created_at, reverse=True)
+    drop = [r for r in rows if r.created_at <= now - timedelta(days=1)]
+    live = [r for r in rows if r not in drop]
+    drop += [r for r in live if r.source_ip == ip][AS_PENDING - 1:]
+    live = [r for r in live if r not in drop]
+    while len(live) >= AS_PENDING_TOTAL:
+        crowd = Counter(r.source_ip for r in live)
+        victim = max(live, key=lambda r: (crowd[r.source_ip], r.created_at))
+        live.remove(victim)
+        drop.append(victim)
+    return drop
+
+
+async def _trim_pending(session: AsyncSession, user: User, ip: str) -> None:
+    rows = (await session.scalars(select(ActiveSyncDevice).where(ActiveSyncDevice.user_id == user.id, ActiveSyncDevice.approved_at.is_(None)))).all()
+    for row in stale_pending(rows, ip, datetime.now(UTC)):
+        await session.delete(row)
+
+
+async def check_activesync(session: AsyncSession, site: str, uri: str, authorization: str, ip: str) -> Reply:
+    """Пускать ли запрос ActiveSync: одобрена ли пара (сотрудник из Basic, DeviceId). Неизвестное устройство — «ожидает», без пароля."""
+    try:
+        app = await session.scalar(select(SsoApp).where(SsoApp.resource_id == uuid.UUID(site), SsoApp.protocol == "web"))
+    except ValueError:
+        app = None
+    if app is None or not app.resource.enabled or not (app.gateway or {}).get("activesync"):
+        return 404, [], "Not found"
+    login = basic_login(authorization)
+    if login is None:
+        return 401, [("www-authenticate", 'Basic realm="MFA Gate"')], ""
+    request = activesync_request(uri)
+    device, as_user = request if request else (None, None)
+    if device is None:   # POST без DeviceId и любой неразборчивый адрес: без записи и без Exchange
+        return 403, [], AS_DENIED
+    user = await authflow.find_user(session, login)
+    if user is None:
+        return 403, [], AS_DENIED
+    reason = await authflow.lock_user(session, user) or ("password_change_required" if user.must_change_password else None)
+    if not reason and (not await _same_account(session, user, login) or (as_user is not None and as_user.lower() != login.lower())):
+        # User в адресе должен совпадать с логином из Basic: иначе Exchange откроет чужой ящик по делегированию
+        reason = "login_form"
+    if not reason:
+        groups, decide = await authflow.rules(session, user, ip)
+        decision = decide(app.resource_id)
+        if not visible(app, groups) or decision.action == "deny" or authflow.requires_both(decision.policy):
+            reason = "policy_deny"
+    if reason:
+        if await limits.hit(session, f"activesync:refused:{user.id}", 3600) == 1:   # в журнал — раз в час: телефоны повторяют часто
+            audit(session, "activesync.refused", actor=user.login, target=app.resource.name, ip=ip, result="fail", severity="warning",
+                  reason=reason, login=login[:128])
+        await session.commit()
+        return 403, [], AS_DENIED
+    row = await session.scalar(select(ActiveSyncDevice).where(ActiveSyncDevice.resource_id == app.resource_id, ActiveSyncDevice.user_id == user.id,
+                                                              ActiveSyncDevice.device_id == device))
+    if row is not None and row.approved_at is not None:
+        return 200, [], ""
+    if row is None:
+        if await _new_device_allowed(session, user, ip):
+            await _trim_pending(session, user, ip)
+            session.add(ActiveSyncDevice(resource_id=app.resource_id, user_id=user.id, device_id=device, source_ip=ip))
+            audit(session, "activesync.pending", actor=user.login, target=app.resource.name, ip=ip, device=device)
+        await session.commit()   # и отказ тоже: счётчики должны помнить попытку
+    return 403, [], AS_DENIED
+
+
+async def owned_activesync(session: AsyncSession, user: User, device_id: uuid.UUID) -> ActiveSyncDevice | None:
+    return await session.scalar(select(ActiveSyncDevice).where(ActiveSyncDevice.id == device_id, ActiveSyncDevice.user_id == user.id))
+
+
+def activesync_out(row: ActiveSyncDevice, resource: str) -> dict:
+    return {"id": str(row.id), "resource": resource, "device_id": row.device_id, "source_ip": row.source_ip, "approved": row.approved_at is not None,
+            "created_at": row.created_at.isoformat(), "approved_at": row.approved_at.isoformat() if row.approved_at else None}

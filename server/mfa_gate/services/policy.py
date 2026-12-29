@@ -14,9 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Group, Policy, Setting
 
-METHODS = ("push", "telegram", "max", "totp", "sms", "webauthn")   # порядок — предпочтение, когда шлюз не умеет спросить сотрудника; webauthn — только в браузере
-# мессенджеры доступны, только когда администратор подключил бота; SMS слабее и стоит денег — только там, где отмечена в правиле
-DEFAULT_METHODS = [m for m in METHODS if m != "sms"]
+METHODS = ("push", "telegram", "max", "express", "totp", "sms", "webauthn")   # порядок — предпочтение, когда шлюз не умеет спросить сотрудника
+# webauthn — только в браузере
+# мессенджеры доступны, только когда администратор подключил бота; SMS слабее и стоит денег — только там, где отмечена в правиле;
+# eXpress в новых правилах не включается по умолчанию: администратор отмечает его сам
+DEFAULT_METHODS = [m for m in METHODS if m not in ("sms", "express")]
 
 
 @dataclass
@@ -41,6 +43,27 @@ def norm_device(value: str) -> str:
     """Calling-Station-Id для сравнения: MAC без регистра и разделителей («AA-BB-…», «aabb.ccdd.…» — одно и то же), остальное — имя без регистра."""
     compact = re.sub(r"[:.\-\s]", "", value.strip()).lower()
     return compact if re.fullmatch(r"[0-9a-f]{12}", compact) else value.strip().lower()
+
+
+DEVICE_MAX = 255
+_BROWSERS = ((r"Edg\w*/", "Edge"), (r"OPR/", "Opera"), (r"Firefox/", "Firefox"), (r"Chrome/", "Chrome"), (r"Version/.*Safari/", "Safari"))
+_SYSTEMS = ((r"Android", "Android"), (r"iPhone|iPad|iPod", "iOS"), (r"Windows NT", "Windows"), (r"Mac OS X", "macOS"), (r"CrOS", "ChromeOS"), (r"Linux", "Linux"))
+
+
+def device_text(raw: str | None) -> str | None:
+    """Устройство из чужой строки (Calling-Station-Id, User-Agent): без управляющих символов, не длиннее колонки."""
+    text = "".join(ch for ch in (raw or "")[:1024] if ch.isprintable()).strip()
+    return text[:DEVICE_MAX] or None
+
+
+def browser_and_system(user_agent: str | None) -> str | None:
+    """«Chrome · Windows» из User-Agent; неизвестное — сама строка после очистки, чтобы администратор видел, что пришло."""
+    ua = device_text(user_agent)
+    if ua is None:
+        return None
+    browser = next((name for pattern, name in _BROWSERS if re.search(pattern, ua)), None)
+    system = next((name for pattern, name in _SYSTEMS if re.search(pattern, ua)), None)
+    return " · ".join(part for part in (browser, system) if part) or ua
 
 
 def effective_groups(local: Iterable[Group], directory_groups: Iterable[str], mapped: Iterable[Group]) -> set[str]:

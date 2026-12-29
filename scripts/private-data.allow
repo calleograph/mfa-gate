@@ -29,6 +29,7 @@ domain semver.org
 domain schemastore.org
 domain json-schema.org
 domain openapis.org
+domain wixtoolset.org   # пространство имён схемы WiX (сборка MSI)
 domain swagger.io
 
 # Код, пакеты, CI
@@ -94,3 +95,6 @@ domain max.ru
 domain yandex.ru
 domain mail.ru
 domain gmail.com
+
+# Microsoft Entra ID: адреса протокола внешнего метода второго фактора (публичный сервис, не инфраструктура организации)
+domain microsoftonline.com

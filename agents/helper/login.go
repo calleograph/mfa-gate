@@ -247,6 +247,9 @@ func login(c *client, t *caller, user, source, password string) error {
 		if a.Status == "accepted" {
 			return nil
 		}
+		if a.Reason == "no_factor" && len(c.urls) > 0 { // экран входа должен сказать, где подключить телефон
+			return fmt.Errorf("%s Адрес кабинета: %s", a.Message, c.urls[0])
+		}
 		if a.Reason != "invalid_otp" || try >= attempts {
 			return errors.New(a.Message)
 		}

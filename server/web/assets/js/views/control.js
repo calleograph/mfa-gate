@@ -37,7 +37,7 @@ async function numberDialog(ctx) {
     title: 'Сверка числа', subtitle: 'Экран входа показывает двузначное число, а телефон просит его ввести. Чужой запрос так случайно не подтвердить.',
     fields: [
       { name: 'number_match', type: 'switch', label: 'Спрашивать число на телефоне', hint: 'Действует сразу для всех входов через приложение MFA Gate. Три неверных числа — запрос закрывается.' },
-      { name: 'hide_login', type: 'switch', label: 'Не писать логин в Telegram и MAX', hint: 'Сообщение бота покажет, куда и откуда входят, но не учётную запись.' },
+      { name: 'hide_login', type: 'switch', label: 'Не писать логин в Telegram, MAX, eXpress и приложении', hint: 'Запрос покажет, куда и откуда входят, но не учётную запись.' },
       { type: 'node', node: h('div', { class: 'stack-s' },
         o.old_phones ? notice('warning', `Телефонов со старым приложением: ${num(o.old_phones)}. Если у сотрудника все телефоны такие, он подтверждает вход по-старому, без числа. Обновите приложение — сверка включится сама. Такие телефоны отмечены в разделе «Сотрудники → Телефоны».`)
           : notice('ok', 'Все привязанные телефоны умеют спрашивать число.'),
@@ -49,13 +49,26 @@ async function numberDialog(ctx) {
   });
 }
 
+async function powDialog(ctx) {
+  let o;
+  try { o = await get('/organization'); } catch (err) { toastError(err); return; }
+  formDialog({
+    title: 'Защита входа от ботов', subtitle: 'Вход, сброс пароля и вход в кабинет без участия человека.',
+    fields: [
+      { name: 'login_pow', type: 'switch', label: 'Просить задачу в браузере после неудач', hint: 'После 5 неверных входов под одним логином или 20 с одного адреса за 15 минут браузер сотрудника решает короткую задачу (несколько секунд). Бот без задачи не входит. Работает только по HTTPS: на HTTP браузер задачу не решит, и вход будет закрыт. Существующие блокировки не меняются.' },
+    ],
+    values: { login_pow: o.login_pow },
+    async onSubmit(v) { await put('/organization', v); toast('Защита входа сохранена'); ctx.reload(); },
+  });
+}
+
 export function policiesPage(ctx) {
   return crudPage(ctx, {
     area: 'policies', endpoint: '/policies', title: 'Правила входа',
     desc: 'Кому, куда и как можно входить. Правила проверяются по порядку номеров, действует первое подходящее. Если ни одно не подошло, нужно подтверждение входа.',
     createLabel: 'Добавить правило', createTitle: 'Новое правило', createdText: 'Правило добавлено', formSize: 'lg',
     name: (p) => p.name,
-    headActions: (c) => (c.can('policies:write') ? [button('Сверка числа', { iconName: 'smartphone', onClick: () => numberDialog(c) }), button('Часовой пояс', { iconName: 'clock', onClick: () => timezoneDialog(c) })] : []),
+    headActions: (c) => (c.can('policies:write') ? [button('Сверка числа', { iconName: 'smartphone', onClick: () => numberDialog(c) }), button('Защита входа', { iconName: 'shield', onClick: () => powDialog(c) }), button('Часовой пояс', { iconName: 'clock', onClick: () => timezoneDialog(c) })] : []),
     extras: async (c) => {
       const [res, org] = await Promise.all([c.can('resources:read') ? get('/resources') : { items: [] }, get('/organization')]);
       return { resources: res.items, zone: org.timezone };
@@ -83,8 +96,9 @@ export function policiesPage(ctx) {
       { name: 'methods', type: 'checks', label: 'Разрешённые способы', default: ['push', 'telegram', 'max', 'totp', 'webauthn'], options: [
         { value: 'push', label: 'Уведомление на телефон', hint: 'Подтверждение одним нажатием в приложении MFA Gate.' },
         { value: 'totp', label: 'Код из приложения', hint: 'Шесть цифр из приложения на телефоне, работает без интернета.' },
-        { value: 'telegram', label: 'Telegram', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Telegram и MAX».' },
-        { value: 'max', label: 'MAX', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Telegram и MAX».' },
+        { value: 'telegram', label: 'Telegram', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Мессенджеры».' },
+        { value: 'max', label: 'MAX', hint: 'Кнопка в сообщении бота, если он подключён в «Настройки → Мессенджеры».' },
+        { value: 'express', label: 'eXpress', hint: 'Кнопка в сообщении бота eXpress, если он подключён в «Настройки → Мессенджеры». Не входит в способы по умолчанию.' },
         { value: 'webauthn', label: 'Ключ безопасности', hint: 'USB-ключ, отпечаток или ПИН-код компьютера. Только там, где вход идёт в браузере: кабинет, сайты, панель.' },
         { value: 'sms', label: 'Код по SMS', hint: 'Слабее остальных: номер можно перевыпустить, а сообщение перехватить. Каждый код платный. Работает, если шлюз настроен в «Настройки → Код по SMS».' },
       ] },

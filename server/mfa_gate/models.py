@@ -103,6 +103,19 @@ class Device(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class ActiveSyncDevice(Base):
+    """Почтовое устройство (Exchange ActiveSync) у сайта с режимом «ActiveSync»: пара сотрудник + DeviceId. Пока не одобрено — «ожидает» (services/webgate.py)."""
+    __tablename__ = "activesync_devices"
+    __table_args__ = (UniqueConstraint("resource_id", "user_id", "device_id"),)
+    id: Mapped[uuid.UUID] = _id()
+    resource_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    device_id: Mapped[str] = mapped_column(String(64))
+    source_ip: Mapped[str | None] = mapped_column(String(64))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+
+
 class TotpFactor(Base):
     __tablename__ = "totp_factors"
     id: Mapped[uuid.UUID] = _id()
@@ -131,14 +144,15 @@ class SecurityKey(Base):
 
 
 class MessengerLink(Base):
-    """Учётная запись Telegram или MAX, которой сотрудник подтверждает вход. Одна запись мессенджера — один сотрудник."""
+    """Учётная запись Telegram, MAX или eXpress, которой сотрудник подтверждает вход. Одна запись мессенджера — один сотрудник."""
     __tablename__ = "messenger_links"
     __table_args__ = (UniqueConstraint("kind", "external_id"),)
     id: Mapped[uuid.UUID] = _id()
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String(16))                              # telegram | max
+    kind: Mapped[str] = mapped_column(String(16))                              # telegram | max | express
     external_id: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(128), default="")
+    chat_id: Mapped[str | None] = mapped_column(String(64))                    # eXpress: личная переписка с ботом, куда шлются запросы
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
 
@@ -271,6 +285,11 @@ class LdapDirectory(Base):
     # личный кабинет: смена пароля (в том числе истёкшего) и сброс забытого — services/ldap.py, api/portal.py
     password_change: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     password_reset: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # вход по Kerberos: keytab службы HTTP/<имя> (шифруется как bind_password_enc), область домена (realm) — принципалы только из неё
+    netbios: Mapped[str] = mapped_column(String(64), default="", server_default="")   # краткое имя домена для ДОМЕН\логин; пусто — первая часть Base DN
+    kerberos: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    kerberos_realm: Mapped[str | None] = mapped_column(String(255))
+    kerberos_keytab_enc: Mapped[str | None] = mapped_column(Text)
     # синхронизация пользователей с группами (services/dirsync.py); 0 часов — выключена
     sync_groups: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     sync_hours: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -318,6 +337,7 @@ class AuthRequest(Base):
     client_name: Mapped[str] = mapped_column(String(255), default="")
     api_client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_clients.id", ondelete="SET NULL"))   # результат видит только он
     source_ip: Mapped[str | None] = mapped_column(String(64))                  # адрес пользователя (Calling-Station-Id)
+    device: Mapped[str | None] = mapped_column(String(255))                    # устройство: браузер и ОС из User-Agent или Calling-Station-Id (RADIUS)
     nas_ip: Mapped[str | None] = mapped_column(String(64))                     # шлюз RADIUS или программа LDAP
     status: Mapped[str] = mapped_column(String(24), index=True)                # pending | approved | denied | expired | rejected | allowed
     method: Mapped[str | None] = mapped_column(String(16))                     # push | totp | telegram | max | sms | choice | setup | policy
@@ -410,12 +430,46 @@ class Setting(Base):
     value: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
+class EntraEam(Base):
+    """Microsoft Entra ID как внешний метод второго фактора. Одна строка (id = 1); нет строки или enabled = false — выключено."""
+    __tablename__ = "entra_eam"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    tenant_id: Mapped[str] = mapped_column(String(64), default="", server_default="")          # арендатор, из которого приходят пользователи
+    client_id: Mapped[str] = mapped_column(String(64), default="", server_default="")          # приложение, которое Entra выдаёт как client_id
+    match_claim: Mapped[str] = mapped_column(String(32), default="preferred_username", server_default="preferred_username")   # claim подсказки
+    match_field: Mapped[str] = mapped_column(String(8), default="email", server_default="email")   # login | email сотрудника
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class RateLimit(Base):
     """Счётчик попыток в окне времени — общий для всех экземпляров api (в памяти процесса лимит умножался бы)."""
     __tablename__ = "rate_limits"
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     hits: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class PowSpent(Base):
+    """Погашенные задачи проверки браузера: каждая принимается один раз до истечения срока."""
+    __tablename__ = "pow_spent"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class SamlRequest(Base):
+    """Запрос входа в кабинет через внешний SAML-поставщик: погасится при ответе (один раз), срок — несколько минут."""
+    __tablename__ = "saml_requests"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)              # SHA-256 ID запроса
+    browser: Mapped[str] = mapped_column(String(64))                           # SHA-256 cookie браузера, который начал вход
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class SamlAssertion(Base):
+    """Принятые утверждения внешнего поставщика: повтор того же ответа отклоняется. Живёт до конца срока утверждения."""
+    __tablename__ = "saml_assertions"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)              # SHA-256 издателя и ID утверждения
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class Heartbeat(Base):
@@ -427,4 +481,5 @@ class Heartbeat(Base):
 
 __all__ = ["Base", "User", "Group", "AdminRole", "UserGroup", "Device", "TotpFactor", "OneTimeToken", "Resource", "SsoApp", "RadiusClient", "LdapProxyClient",
            "ApiClient",
-           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit", "Heartbeat"]
+           "LdapDirectory", "Policy", "AuthRequest", "PushOutbox", "NotifyOutbox", "NotifyDigest", "AdminSession", "AuditEvent", "Setting", "RateLimit",
+           "PowSpent", "SamlRequest", "SamlAssertion", "Heartbeat", "EntraEam"]

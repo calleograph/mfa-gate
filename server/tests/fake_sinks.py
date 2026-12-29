@@ -1,6 +1,7 @@
 """Поддельные почтовый сервер, приёмник syslog и SMS-шлюз на средствах стандартной библиотеки."""
 from __future__ import annotations
 
+import contextlib
 import base64
 import datetime
 import ipaddress
@@ -143,8 +144,16 @@ class FakeSyslog(_Sink):
                         fake.add(data)
                 except OSError:
                     pass
-            threading.Thread(target=listen, daemon=True).start()
-            self.stop = self.sock.close
+            thread = threading.Thread(target=listen, daemon=True)
+            thread.start()
+
+            def stop() -> None:
+                # close() при потоке в recv оставляет порт открытым: сначала разбудить поток
+                with contextlib.suppress(OSError):
+                    self.sock.shutdown(socket.SHUT_RDWR)
+                thread.join(5)
+                self.sock.close()
+            self.stop = stop
             return
 
         class Handler(socketserver.BaseRequestHandler):

@@ -194,6 +194,10 @@ def staff_text(e: AuditEvent) -> tuple[str, str] | None:
               "messenger.linked": messenger.TITLES.get((e.target or "").partition(":")[0], "мессенджер")}.get(e.event)
     if factor:
         return "Подключён новый способ входа", f"К вашей учётной записи подключён новый способ входа: {factor}.\n\n{_facts(e)}\n\n{alarm}"
+    if e.event == "activesync.pending":
+        return ("Новое почтовое устройство ждёт подтверждения",
+                f"Почта «{e.target}» получила запрос с нового устройства. Пока вы его не подтвердите в личном кабинете, оно не получит почту.\n\n"
+                f"{_facts(e, ('Устройство', e.details.get('device')))}\n\n{alarm}")
     if e.event in ("portal.password_changed", "portal.password_reset"):
         return "Изменён пароль", f"Пароль вашей учётной записи изменён через личный кабинет.\n\n{_facts(e)}\n\n{alarm}"
     if e.event == "portal.backup_code_used":

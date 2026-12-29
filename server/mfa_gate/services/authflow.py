@@ -273,6 +273,27 @@ async def trusted_identity(session: AsyncSession, login: str) -> tuple[User | No
     return None, "directory_unavailable" if directories and not reachable else "unknown_user"
 
 
+async def kerberos_identity(session: AsyncSession, directory: LdapDirectory, login: str) -> tuple[User | None, str | None]:
+    """Билет Kerberos проверил KDC домена: пароль уже проверен, поэтому запись берётся из этого каталога свежей (как в trusted_identity).
+    Локальная запись с тем же логином — другой человек, её не отдаём. Каталог не ответил или без сервисной записи — отказ."""
+    from . import ldap as ldap_service   # noqa: PLC0415
+
+    await session.commit()   # как в primary: не держать соединение с БД, пока отвечает каталог
+    try:
+        found = await ldap_service.lookup(directory, login, check=True)
+    except ldap_service.LdapError as exc:
+        if exc.code in ("unavailable", "tls_error", "config_error"):
+            log.warning("каталог %s: поиск по билету невозможен: %s", directory.name, exc.code)
+            return None, "directory_unavailable"
+        return None, "unknown_user" if exc.code == "not_found" else "directory_denied"
+    if found is None:
+        return None, "unknown_user"
+    provisioned = await _provision(session, directory, found)
+    if provisioned is None:
+        return None, "directory_denied"
+    return provisioned, await lock_user(session, provisioned)
+
+
 async def _groups(session: AsyncSession, user: User) -> set[str]:
     mapped = (await session.scalars(select(Group).where(Group.directory_group.is_not(None)))).all()
     return effective_groups(user.groups, user.directory_groups or [], mapped)
@@ -352,7 +373,7 @@ async def push_flooded(session: AsyncSession, user: User) -> bool:
     if limit <= 0:
         return False
     recent = await session.scalar(select(func.count()).select_from(AuthRequest).where(
-        AuthRequest.user_id == user.id, AuthRequest.method.in_(("push", "telegram", "max")), AuthRequest.status.in_(("pending", "denied", "expired")),
+        AuthRequest.user_id == user.id, AuthRequest.method.in_(("push", "telegram", "max", "express")), AuthRequest.status.in_(("pending", "denied", "expired")),
         AuthRequest.created_at > _now() - timedelta(minutes=10)))
     return recent >= limit
 
@@ -386,10 +407,11 @@ async def start_push(session: AsyncSession, user: User, req: AuthRequest, device
     audit(session, "auth.push_sent", actor=req.login, target=req.resource_name, ip=req.source_ip, request_id=str(req.id), devices=len(devices))
 
 
-WAITING = {"push": "Подтвердите вход в приложении MFA Gate", "telegram": "Подтвердите вход в Telegram", "max": "Подтвердите вход в MAX"}
+WAITING = {"push": "Подтвердите вход в приложении MFA Gate", "telegram": "Подтвердите вход в Telegram", "max": "Подтвердите вход в MAX",
+           "express": "Подтвердите вход в eXpress"}
 
 
-WAYS = {"push": "запрос на телефон", "telegram": "Telegram", "max": "MAX", "sms": "код по SMS"}
+WAYS = {"push": "запрос на телефон", "telegram": "Telegram", "max": "MAX", "express": "eXpress", "sms": "код по SMS"}
 
 
 def choice_text(methods: tuple[str, ...]) -> str:
@@ -484,7 +506,7 @@ async def _open_request(session: AsyncSession, user: User, req: AuthRequest, met
 async def begin(session: AsyncSession, *, login: str, password: str | None, resource: Resource | None, channel: str,
                 client_name: str = "", source_ip: str | None = None, nas_ip: str | None = None, otp: str | None = None,
                 api_client_id: uuid.UUID | None = None, choose: bool = False, number: bool = False, setup: bool = False,
-                prompt: bool = True, directory: LdapDirectory | None = None) -> Outcome:
+                prompt: bool = True, directory: LdapDirectory | None = None, device: str | None = None) -> Outcome:
     """Новая попытка входа. password=None — первый фактор уже проверен шлюзом (режим «только второй фактор» REST API).
     choose — клиент умеет спросить: если доступно несколько способов, выбирает сотрудник (answer_challenge), а не сервер.
     number — клиент покажет сотруднику число для сверки. setup — вместо отказа «нет способа» клиент покажет, где его настроить.
@@ -492,7 +514,7 @@ async def begin(session: AsyncSession, *, login: str, password: str | None, reso
     # id задаётся сразу: ответ (в том числе отказ) ссылается на транзакцию до записи в БД
     req = AuthRequest(id=uuid.uuid4(), login=login.strip().lower(), channel=channel, client_name=client_name, source_ip=source_ip, nas_ip=nas_ip,
                       resource_id=resource.id if resource else None, resource_name=resource.name if resource else "", status="pending",
-                      api_client_id=api_client_id)
+                      api_client_id=api_client_id, device=device)
 
     def reject(reason: str) -> Outcome:
         session.add(req)
@@ -616,11 +638,11 @@ async def _both(session: AsyncSession, user: User, req: AuthRequest, decision: D
 
 
 async def refuse(session: AsyncSession, reason: str, *, login: str, resource: Resource, channel: str, client_name: str,
-                 source_ip: str | None, nas_ip: str | None) -> Outcome:
+                 source_ip: str | None, nas_ip: str | None, device: str | None = None) -> Outcome:
     """Отказ до второго фактора, который решил не MFA Gate: попадает в историю входов вместе с остальными."""
     user = await find_user(session, login)
     req = AuthRequest(id=uuid.uuid4(), user_id=user.id if user else None, login=login.strip().lower()[:255], channel=channel, client_name=client_name,
-                      source_ip=source_ip, nas_ip=nas_ip, resource_id=resource.id, resource_name=resource.name, status="pending")
+                      source_ip=source_ip, nas_ip=nas_ip, device=device, resource_id=resource.id, resource_name=resource.name, status="pending")
     session.add(req)
     _finish(session, req, "rejected", reason)
     return Outcome("reject", reason, req.id, public_message(reason))
@@ -642,7 +664,8 @@ async def factor_activated(session: AsyncSession, user: User) -> None:
     await session.execute(update(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == "reenroll",
                                                      OneTimeToken.used_at.is_(None)).values(used_at=_now()))
     # ссылки привязки, выпущенные самим сотрудником (в том числе в сессии «только пароль»), не переживают подтверждение фактора
-    await session.execute(update(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose.in_(("enroll_device", "link_telegram", "link_max")),
+    purposes = ("enroll_device", "link_telegram", "link_max", "link_express")
+    await session.execute(update(OneTimeToken).where(OneTimeToken.user_id == user.id, OneTimeToken.purpose.in_(purposes),
                                                      OneTimeToken.created_by == user.login, OneTimeToken.used_at.is_(None))
                           .values(used_at=_now()))
 
@@ -803,7 +826,8 @@ async def _settle(session: AsyncSession, req: AuthRequest, approve: bool, device
     audit(session, "auth.accept" if status == "approved" else "auth.reject", actor=req.login, target=req.resource_name, ip=req.source_ip,
           result="ok" if status == "approved" else "fail", severity="info" if status == "approved" and not admin else "warning",
           request_id=str(req.id), channel=req.channel, method=req.method, reason=reason, **({"device": str(device_id)} if device_id else {}))
-    if status == "approved" and req.user_id:
+    # channel=first — вход в кабинет до пароля: счётчик блокировки сбрасывает только проверенный пароль
+    if status == "approved" and req.user_id and req.channel != "first":
         user = await session.get(User, req.user_id)
         if user is not None:
             await _login_ok(session, user)
