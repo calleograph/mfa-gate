@@ -7,15 +7,15 @@
     <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия MFA Gate — вход в Windows." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Property Id="MFA_URL" Secure="yes" />
-    <Property Id="MFA_KEY" Secure="yes" Hidden="yes" />
-    <Property Id="MFA_CA" Secure="yes" />
-    <Property Id="MFA_UNAVAILABLE" Value="deny" Secure="yes" />
-    <Property Id="MFA_SKIP_USERS" Secure="yes" />
-    <Property Id="MFA_SKIP_NETWORKS" Secure="yes" />
-    <Property Id="MFA_CONSOLE" Value="skip" Secure="yes" />
-    <Property Id="MFA_UAC" Value="skip" Secure="yes" />
-    <Property Id="MFA_SMARTCARD" Value="false" Secure="yes" />
+    <Property Id="URL" Secure="yes" />
+    <Property Id="KEY" Secure="yes" Hidden="yes" />
+    <Property Id="CA" Secure="yes" />
+    <Property Id="UNAVAILABLE" Value="deny" Secure="yes" />
+    <Property Id="SKIP_USERS" Secure="yes" />
+    <Property Id="SKIP_NETWORKS" Secure="yes" />
+    <Property Id="CONSOLE" Value="skip" Secure="yes" />
+    <Property Id="UAC" Value="skip" Secure="yes" />
+    <Property Id="SMARTCARD" Value="false" Secure="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="MFA Gate">
@@ -30,9 +30,9 @@
     </Feature>
 
     <Property Id="LoginSetup" Hidden="yes" />
-    <SetProperty Id="LoginSetup" Value="&quot;[INSTALLFOLDER]mfa-gate-login.exe&quot; setup --url &quot;[MFA_URL]&quot; --key &quot;[MFA_KEY]&quot; --ca &quot;[MFA_CA]&quot; --unavailable [MFA_UNAVAILABLE] --skip-users &quot;[MFA_SKIP_USERS]&quot; --skip-networks &quot;[MFA_SKIP_NETWORKS]&quot; --console [MFA_CONSOLE] --uac [MFA_UAC] --allow-smartcard=[MFA_SMARTCARD]" Before="LoginSetup" Sequence="execute" Condition="NOT REMOVE AND MFA_URL &lt;&gt; &quot;&quot; AND MFA_KEY &lt;&gt; &quot;&quot;" />
+    <SetProperty Id="LoginSetup" Value="&quot;[INSTALLFOLDER]mfa-gate-login.exe&quot; setup --url &quot;[URL]&quot; --key &quot;[KEY]&quot; --ca &quot;[CA]&quot; --unavailable [UNAVAILABLE] --skip-users &quot;[SKIP_USERS]&quot; --skip-networks &quot;[SKIP_NETWORKS]&quot; --console [CONSOLE] --uac [UAC] --allow-smartcard=[SMARTCARD]" Before="LoginSetup" Sequence="execute" Condition="NOT REMOVE AND URL &lt;&gt; &quot;&quot; AND KEY &lt;&gt; &quot;&quot;" />
     <CustomAction Id="LoginSetup" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
-    <InstallExecuteSequence><Custom Action="LoginSetup" After="InstallFiles" Condition="NOT REMOVE AND MFA_URL &lt;&gt; &quot;&quot; AND MFA_KEY &lt;&gt; &quot;&quot;" /></InstallExecuteSequence>
+    <InstallExecuteSequence><Custom Action="LoginSetup" After="InstallFiles" Condition="NOT REMOVE AND URL &lt;&gt; &quot;&quot; AND KEY &lt;&gt; &quot;&quot;" /></InstallExecuteSequence>
 
     <SetProperty Id="LoginRemove" Value="&quot;[INSTALLFOLDER]mfa-gate-login.exe&quot; remove" Before="LoginRemove" Sequence="execute" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     <CustomAction Id="LoginRemove" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
